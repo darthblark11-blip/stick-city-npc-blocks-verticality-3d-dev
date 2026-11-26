@@ -22095,21 +22095,24 @@ const CITY_UNIQUE_NPCS = Object.freeze([
     eType: 'CITY_CITIZEN_M', cityClass: 'PASSIVE', gender: 'M', age: 62, bodyType: 'STOCKY',
     bodyW: 24, bodyH: 28, skin: [194, 143, 95], hair: [176, 178, 182], hairStyle: 1, hairLength: 0,
     clothingStyle: 0, shirt: [91, 129, 80], pants: [131, 115, 90], accent: [218, 208, 186],
-    activity: 'PHONE', gangId: 0
+    activity: 'PHONE', gangId: 0,
+    mesh3D: Object.freeze({ hatMesh: 'npc_cap_fitted', hatCol: [64, 96, 58], hatTrim: [218, 208, 186] })
   }),
   Object.freeze({
     id: 'U01_NADIA_BROOKS', name: 'Nadia Brooks', blockPlan: 23, slot: 1,
     eType: 'CITY_NEUTRAL_M', cityClass: 'NEUTRAL', gender: 'F', age: 29, bodyType: 'SLIM',
     bodyW: 19, bodyH: 27, skin: [90, 58, 42], hair: [32, 27, 26], hairStyle: 3, hairLength: 2,
     clothingStyle: 1, shirt: [188, 82, 59], pants: [46, 65, 91], accent: [228, 171, 59],
-    activity: 'BOTTLE', gangId: 0
+    activity: 'BOTTLE', gangId: 0,
+    mesh3D: Object.freeze({ hairMesh: 'npc_hair_braids', apron: true, apronCol: [232, 214, 176] })
   }),
   Object.freeze({
     id: 'U01_DARIUS_CARTER', name: 'Darius "D-Loc" Carter', blockPlan: 23, slot: 2,
     eType: 'CITY_THUG_M', cityClass: 'THUG', gender: 'M', age: 34, bodyType: 'BROAD',
     bodyW: 25, bodyH: 29, skin: [72, 46, 35], hair: [28, 24, 24], hairStyle: 2, hairLength: 0,
     clothingStyle: 0, shirt: [28, 30, 36], pants: [24, 24, 28], accent: [196, 42, 48],
-    activity: 'SMOKE', gangId: 2
+    activity: 'SMOKE', gangId: 2,
+    mesh3D: Object.freeze({ hairMesh: 'npc_hair_fade', shades: true, bandana: true, chain: true })
   }),
   // Update #2: 3 unique NPCs anchored to Block #24 (Weekend Night Market & Domino Courtyard).
   Object.freeze({
@@ -22117,21 +22120,24 @@ const CITY_UNIQUE_NPCS = Object.freeze([
     eType: 'CITY_CITIZEN_M', cityClass: 'PASSIVE', gender: 'M', age: 68, bodyType: 'AVG',
     bodyW: 21, bodyH: 27, skin: [176, 121, 83], hair: [174, 175, 179], hairStyle: 6, hairLength: 0,
     clothingStyle: 0, shirt: [213, 206, 180], pants: [83, 66, 51], accent: [146, 124, 95],
-    activity: 'BOTTLE', gangId: 0
+    activity: 'BOTTLE', gangId: 0,
+    mesh3D: Object.freeze({ hatMesh: 'frontier_straw_hat', hatCol: [216, 192, 134], hatTrim: [120, 74, 48] })
   }),
   Object.freeze({
     id: 'U02_KEISHA_VANCE', name: 'Keisha Vance', blockPlan: 24, slot: 1,
     eType: 'CITY_NEUTRAL_M', cityClass: 'NEUTRAL', gender: 'F', age: 24, bodyType: 'STOCKY',
     bodyW: 21, bodyH: 28, skin: [103, 66, 47], hair: [32, 27, 26], hairStyle: 5, hairLength: 2,
     clothingStyle: 1, shirt: [228, 171, 59], pants: [53, 58, 62], accent: [239, 199, 168],
-    activity: 'PHONE', gangId: 0
+    activity: 'PHONE', gangId: 0,
+    mesh3D: Object.freeze({ hairMesh: 'npc_hair_afro', chain: true })
   }),
   Object.freeze({
     id: 'U02_MARCO_SANTOS', name: 'Marco "Verde" Santos', blockPlan: 24, slot: 2,
     eType: 'CITY_THUG_M', cityClass: 'THUG', gender: 'M', age: 41, bodyType: 'STOCKY',
     bodyW: 23, bodyH: 28, skin: [145, 94, 62], hair: [46, 38, 34], hairStyle: 4, hairLength: 1,
     clothingStyle: 0, shirt: [86, 98, 62], pants: [56, 60, 48], accent: [218, 208, 186],
-    activity: 'SMOKE', gangId: 3
+    activity: 'SMOKE', gangId: 3,
+    mesh3D: Object.freeze({ hatMesh: 'npc_beanie', hatCol: [74, 86, 54], hatTrim: [218, 208, 186], shades: true, bandana: true })
   })
 ]);
 if (typeof window !== 'undefined') {
@@ -22173,6 +22179,7 @@ function applyCityUniqueNpc(e, spec) {
   e.pantsCol = color(...spec.pants);
   e.cityAccentCol = color(...spec.accent);
   if (spec.gangId) e.cityGangId = spec.gangId;
+  if (spec.mesh3D) e.cityMesh3D = spec.mesh3D;
   if (e.cityClass !== "PASSIVE") {
     e.cityActivity = { kind: spec.activity || "PHONE", phase: "WAIT", timeMs: 0, durationMs: 2200 + ((e.citySeed || 0) % 5400), cycle: 0 };
   }
@@ -77791,9 +77798,10 @@ function player3DPose(actor, options = {}) {
     // Tip the new residents' hairline back on the round scalp. This reveals
     // the forehead from the overhead camera without scaling or moving the head.
     const scalp=nativeFrames&&CITY3D_GARMENTS[c.eType]?M.postureFrame(p.chestHeading,pitch-.56):headBasis;
-    if(assetMeshes&&assetMeshes['citizen_hair_'+hair])
+    const custom3DHead=!!(c.cityMesh3D&&(c.cityMesh3D.hairMesh||c.cityMesh3D.hatMesh));
+    if(!custom3DHead&&assetMeshes&&assetMeshes['citizen_hair_'+hair])
       oval('citizen_hair_'+hair,p.head,headRadius,headRadius,headRadius,hairColor,'civilian_hair',scalp);
-    if(streetResident && length>0 && hair!==3)
+    if(!custom3DHead&&streetResident && length>0 && hair!==3)
       oval('city_nape',p.head,headRadius*(length===1?.82:1),headRadius,headRadius,hairColor,'civilian_nape',scalp);
   }
   const frontierGarment=FRONTIER3D_GARMENTS[c.eType];
@@ -78026,6 +78034,11 @@ function player3DPose(actor, options = {}) {
         headRadius,R,widthScale,options,selected,hitFlash,
         armored,chemist,ninja,cowboy,assetMeshes,
         hudFaceState:typeof _hudHead==='object'&&_hudHead?_hudHead.state:0
+      });
+    } else if(!c.isPlayer&&c.isCityCivilian&&typeof Player3DRefinement==='object'&&Player3DRefinement&&typeof Player3DRefinement.appendNpcDetailParts==='function') {
+      Player3DRefinement.appendNpcDetailParts({
+        c,p,parts,sockets,palette,basis,hipBasis,headBasis,
+        headRadius,R,widthScale,options,selected,hitFlash,assetMeshes
       });
     }
   }

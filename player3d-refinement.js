@@ -762,6 +762,95 @@
       out.player_jean_cuff = mb.build();
     }
 
+    // 13. NPC 3D Fitted Street Cap (sculpted crown + curved visor + accent band)
+    {
+      const mb = createMeshBuilder('shirt');
+      mb.addEllipsoid(-0.04, 0.0, 0.30, 1.10, 1.08, 0.86, 'shirt', 16, 8, 0.0, Math.PI * 0.56);
+      mb.addRingTube(1.06, 1.04, 0.24, 0.11, 'trim', 16, 6);
+      // Curved forward brim (+X)
+      mb.addBox(0.92, 0.0, 0.22, 1.05, 1.48, 0.14, 'trim', 0, 0.12, 0);
+      mb.addEllipsoid(1.26, 0.0, 0.18, 0.50, 0.72, 0.09, 'trim', 12, 5);
+      // Top crown button
+      mb.addEllipsoid(-0.04, 0.0, 1.14, 0.16, 0.16, 0.08, 'trim', 8, 4);
+      out.npc_cap_fitted = mb.build();
+    }
+
+    // 14. NPC 3D Knit Beanie (ribbed cuff + domed crown)
+    {
+      const mb = createMeshBuilder('shirt');
+      mb.addEllipsoid(-0.08, 0.0, 0.34, 1.12, 1.10, 0.96, 'shirt', 16, 8, 0.0, Math.PI * 0.58);
+      mb.addRingBand(0.06, 0.44, 1.13, 1.11, 1.14, 1.12, 'trim', 18, -0.06, 0, true);
+      mb.addRingTube(1.13, 1.11, 0.08, 0.10, 'trim', 16, 6, null, -0.06, 0);
+      out.npc_beanie = mb.build();
+    }
+
+    // 15. NPC 3D Wraparound Street Shades (dual tinted lenses + bridge + arms)
+    {
+      const mb = createMeshBuilder('armor');
+      mb.addBox(0.96, -0.40, 0.10, 0.16, 0.58, 0.34, 'armor', 0, 0, -0.14);
+      mb.addBox(0.96,  0.40, 0.10, 0.16, 0.58, 0.34, 'armor', 0, 0,  0.14);
+      mb.addBox(1.00,  0.00, 0.15, 0.12, 0.28, 0.10, 'metal');
+      mb.addBox(0.32, -0.96, 0.14, 1.24, 0.09, 0.12, 'armor');
+      mb.addBox(0.32,  0.96, 0.14, 1.24, 0.09, 0.12, 'armor');
+      out.npc_shades = mb.build();
+    }
+
+    // 16. NPC 3D Neck Bandana (folded gang kerchief + front knot triangle)
+    {
+      const mb = createMeshBuilder('trim');
+      mb.addRingBand(0.46, 0.66, 0.56, 0.58, 0.50, 0.52, 'trim', 16, 0.04, 0, true);
+      mb.addBox(0.56, 0.0, 0.38, 0.24, 0.56, 0.38, 'trim', 0, 0.36, 0);
+      mb.addEllipsoid(0.60, 0.0, 0.22, 0.16, 0.24, 0.22, 'trim', 8, 5);
+      out.npc_bandana_neck = mb.build();
+    }
+
+    // 17. NPC 3D Cuban-Link Chain resting on upper chest
+    {
+      const mb = createMeshBuilder('metal');
+      mb.addRingTube(0.50, 0.42, 0.44, 0.065, 'metal', 18, 6, (u) => -0.22 * Math.max(0, Math.cos(u)), 0.16, 0);
+      mb.addEllipsoid(0.66, 0.0, 0.20, 0.10, 0.12, 0.12, 'metal', 8, 5);
+      out.npc_chain = mb.build();
+    }
+
+    // 18. NPC 3D Restaurant / Market Apron (bib + waist tie + front pocket)
+    {
+      const mb = createMeshBuilder('trim');
+      mb.addBox(0.56, 0.0, -0.02, 0.18, 0.88, 0.92, 'trim');
+      mb.addBox(0.66, 0.0, -0.18, 0.08, 0.56, 0.32, 'shirt');
+      mb.addRingBand(-0.40, -0.24, 0.62, 0.66, 0.60, 0.64, 'trim', 16, 0, 0, true);
+      out.npc_apron = mb.build();
+    }
+
+    // 19. NPC 3D Volumetric Afro Hair
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(-0.14, 0.0, 0.38, 1.36, 1.38, 1.24, 'hair', 16, 10, 0.0, Math.PI * 0.72);
+      mb.addEllipsoid(-0.56, -0.68, 0.30, 0.66, 0.64, 0.62, 'hair', 10, 6);
+      mb.addEllipsoid(-0.56,  0.68, 0.30, 0.66, 0.64, 0.62, 'hair', 10, 6);
+      mb.addEllipsoid(-0.10,  0.00, 1.26, 0.72, 0.78, 0.32, 'hair_hi', 10, 5);
+      out.npc_hair_afro = mb.build();
+    }
+
+    // 20. NPC 3D Braided Crown + Twin Rear Braids with Ties
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(-0.06, 0.0, 0.24, 1.08, 1.07, 0.94, 'hair', 16, 8, 0.0, Math.PI * 0.58);
+      for (const side of [-1, 1]) {
+        mb.addEllipsoid(-0.78, side * 0.42, -0.10, 0.34, 0.30, 0.56, 'hair', 10, 6);
+        mb.addEllipsoid(-0.92, side * 0.48, -0.68, 0.28, 0.26, 0.52, 'hair', 10, 6);
+        mb.addEllipsoid(-0.96, side * 0.50, -1.12, 0.22, 0.22, 0.16, 'trim', 8, 5);
+      }
+      out.npc_hair_braids = mb.build();
+    }
+
+    // 21. NPC 3D Clean Fade / Waves Cut
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(-0.08, 0.0, 0.34, 1.05, 1.04, 0.80, 'hair', 16, 8, 0.0, Math.PI * 0.50);
+      mb.addEllipsoid(-0.18, 0.0, 0.06, 1.02, 1.02, 0.52, 'hair_hi', 14, 6, 0.25, Math.PI * 0.58);
+      out.npc_hair_fade = mb.build();
+    }
+
     return out;
   }
 
@@ -2513,6 +2602,170 @@ void main() {
       s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
       return s / 4294967296;
     };
+  }
+
+  function appendNpcDetailParts(ctx) {
+    const {
+      c, p, parts, palette, basis, hipBasis, headBasis,
+      headRadius, R, widthScale, selected, hitFlash, assetMeshes
+    } = ctx;
+    if (!c || c.isPlayer || !c.isCityCivilian || !assetMeshes) return;
+
+    const shirt = palette.shirt || [110, 118, 128];
+    const pants = palette.pants || [52, 58, 66];
+    const accent = Array.isArray(c.cityAccentCol && c.cityAccentCol.levels)
+      ? [c.cityAccentCol.levels[0], c.cityAccentCol.levels[1], c.cityAccentCol.levels[2]]
+      : (Array.isArray(c.cityAccentCol) ? c.cityAccentCol : [218, 208, 186]);
+    const hairBase = Array.isArray(c.hairCol && c.hairCol.levels)
+      ? [c.hairCol.levels[0], c.hairCol.levels[1], c.hairCol.levels[2]]
+      : (Array.isArray(c.hairCol) ? c.hairCol : [38, 30, 26]);
+    const hairHi = scaleRgb(hairBase, 1.32);
+    const darkShirt = scaleRgb(shirt, 0.68);
+    const metalCol = [212, 186, 108];
+    const mesh3D = c.cityMesh3D || null;
+    const isThug = c.cityClass === 'THUG' || c.eType === 'CITY_THUG_M';
+
+    // 1. 3D Sculpted Facial Expression (idle / alert / combat)
+    const faceKey = (c.cityThugHostile || c.cityStreetFight)
+      ? 'player_face_combat'
+      : (c.cityThugChecking ? 'player_face_alert' : 'player_face_idle');
+    if (p.head && headBasis && assetMeshes[faceKey] && selected('head')) {
+      const facePitch = -0.34;
+      const cf = Math.cos(facePitch), sf = Math.sin(facePitch);
+      const faceX = norm(add(mul(headBasis.x, cf), mul(headBasis.z, sf)));
+      const faceZ = norm(add(mul(headBasis.x, -sf), mul(headBasis.z, cf)));
+      parts.push({
+        mesh: faceKey,
+        color: [18, 20, 24],
+        materials: {
+          sclera: rgbNorm([252, 251, 250], false),
+          pupil: rgbNorm([16, 20, 26], false),
+          catchlight: rgbNorm([255, 255, 255], false),
+          brow: rgbNorm(scaleRgb(hairBase, 0.72), false),
+          mouth: rgbNorm([34, 22, 22], false),
+          teeth: rgbNorm([248, 248, 246], false),
+          accent: rgbNorm(accent, false),
+        },
+        matrix: mat4(p.head, faceX, headBasis.y, faceZ, headRadius, headRadius, headRadius),
+        part: 'npc_face_expr',
+        noInk: true,
+      });
+    }
+
+    // 2. 3D Custom Hair or Headwear (cap, beanie, afro, braids, fade, straw/flat cap)
+    if (p.head && headBasis && selected('head')) {
+      const hairMesh = mesh3D && mesh3D.hairMesh;
+      const hatMesh = mesh3D && mesh3D.hatMesh;
+      if (hairMesh && assetMeshes[hairMesh]) {
+        parts.push({
+          mesh: hairMesh,
+          color: hairBase,
+          materials: {
+            hair: rgbNorm(hairBase, false),
+            hair_hi: rgbNorm(hairHi, false),
+            trim: rgbNorm(accent, false),
+          },
+          matrix: mat4(p.head, headBasis.x, headBasis.y, headBasis.z, headRadius, headRadius, headRadius),
+          part: 'civilian_hair',
+        });
+      }
+      if (hatMesh && assetMeshes[hatMesh]) {
+        const hatCol = (mesh3D && mesh3D.hatCol) || shirt;
+        const hatTrim = (mesh3D && mesh3D.hatTrim) || accent;
+        const isFrontierHat = hatMesh.startsWith('frontier_');
+        const headPart = parts.find((q) => q.part === 'head');
+        parts.push({
+          mesh: hatMesh,
+          color: hatCol,
+          materials: {
+            shirt: rgbNorm(hatCol, hitFlash),
+            trim: rgbNorm(hatTrim, hitFlash),
+            armor: rgbNorm(hatTrim, hitFlash),
+          },
+          matrix: (isFrontierHat && headPart && headPart.matrix)
+            ? new Float32Array(headPart.matrix)
+            : mat4(p.head, headBasis.x, headBasis.y, headBasis.z, headRadius * 1.03, headRadius * 1.03, headRadius * 1.03),
+          part: 'hat',
+        });
+      }
+      if (mesh3D && mesh3D.shades && assetMeshes.npc_shades) {
+        parts.push({
+          mesh: 'npc_shades',
+          color: [22, 24, 30],
+          materials: {
+            armor: rgbNorm([22, 24, 30], false),
+            metal: rgbNorm(metalCol, false),
+          },
+          matrix: mat4(p.head, headBasis.x, headBasis.y, headBasis.z, headRadius, headRadius, headRadius),
+          part: 'npc_shades',
+        });
+      }
+    }
+
+    // 3. 3D Torso Details (collar, apron, gang neck bandana, Cuban chain)
+    const torsoPart = parts.find((q) => q.part === 'torso');
+    if (torsoPart && selected('torso')) {
+      if (assetMeshes.player_collar) {
+        parts.push({
+          mesh: 'player_collar',
+          color: shirt,
+          materials: {
+            shirt: rgbNorm(shirt, hitFlash),
+            armor: rgbNorm(accent, hitFlash),
+            trim: rgbNorm(darkShirt, hitFlash),
+          },
+          matrix: new Float32Array(torsoPart.matrix),
+          part: 'npc_collar',
+        });
+      }
+      if (mesh3D && mesh3D.apron && assetMeshes.npc_apron) {
+        const apronCol = mesh3D.apronCol || accent;
+        parts.push({
+          mesh: 'npc_apron',
+          color: apronCol,
+          materials: {
+            trim: rgbNorm(apronCol, hitFlash),
+            shirt: rgbNorm(scaleRgb(apronCol, 0.78), hitFlash),
+          },
+          matrix: new Float32Array(torsoPart.matrix),
+          part: 'npc_apron',
+        });
+      }
+      if (((mesh3D && mesh3D.bandana) || isThug) && assetMeshes.npc_bandana_neck) {
+        parts.push({
+          mesh: 'npc_bandana_neck',
+          color: accent,
+          materials: { trim: rgbNorm(accent, hitFlash) },
+          matrix: new Float32Array(torsoPart.matrix),
+          part: 'npc_bandana',
+        });
+      }
+      if (mesh3D && mesh3D.chain && assetMeshes.npc_chain) {
+        parts.push({
+          mesh: 'npc_chain',
+          color: metalCol,
+          materials: { metal: rgbNorm(metalCol, false) },
+          matrix: new Float32Array(torsoPart.matrix),
+          part: 'npc_chain',
+        });
+      }
+    }
+
+    // 4. 3D Waist Belt on Pelvis
+    const pelvisPart = parts.find((q) => q.part === 'pelvis');
+    if (pelvisPart && assetMeshes.player_belt && selected('pelvis')) {
+      const beltCol = isThug ? [28, 28, 32] : [56, 44, 34];
+      parts.push({
+        mesh: 'player_belt',
+        color: beltCol,
+        materials: {
+          armor: rgbNorm(beltCol, false),
+          metal: rgbNorm(isThug ? accent : metalCol, false),
+        },
+        matrix: new Float32Array(pelvisPart.matrix),
+        part: 'npc_belt',
+      });
+    }
   }
 
   function ensurePlayerCorpseSeed(c, explicitSeed) {
@@ -4595,6 +4848,7 @@ void main() {
     solvePlayerStandingLegs,
     refinePlayerVerticalPose,
     appendPlayerDetailParts,
+    appendNpcDetailParts,
     ensurePlayerCorpseSeed,
     createCorpseFloorPhysics,
     stepCorpseFloorPhysics,

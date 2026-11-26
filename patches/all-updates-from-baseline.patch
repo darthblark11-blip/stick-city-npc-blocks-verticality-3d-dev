@@ -1,0 +1,890 @@
+--- /working_dir/c_5fb8db986e96cf7b/snapshots/player3d-refinement.before.js	2026-11-24 04:17:03.877014977 +0000
++++ player3d-refinement.js	2026-11-26 21:06:54.165442105 +0000
+@@ -762,6 +762,95 @@
+       out.player_jean_cuff = mb.build();
+     }
+ 
++    // 13. NPC 3D Fitted Street Cap (sculpted crown + curved visor + accent band)
++    {
++      const mb = createMeshBuilder('shirt');
++      mb.addEllipsoid(-0.04, 0.0, 0.30, 1.10, 1.08, 0.86, 'shirt', 16, 8, 0.0, Math.PI * 0.56);
++      mb.addRingTube(1.06, 1.04, 0.24, 0.11, 'trim', 16, 6);
++      // Curved forward brim (+X)
++      mb.addBox(0.92, 0.0, 0.22, 1.05, 1.48, 0.14, 'trim', 0, 0.12, 0);
++      mb.addEllipsoid(1.26, 0.0, 0.18, 0.50, 0.72, 0.09, 'trim', 12, 5);
++      // Top crown button
++      mb.addEllipsoid(-0.04, 0.0, 1.14, 0.16, 0.16, 0.08, 'trim', 8, 4);
++      out.npc_cap_fitted = mb.build();
++    }
++
++    // 14. NPC 3D Knit Beanie (ribbed cuff + domed crown)
++    {
++      const mb = createMeshBuilder('shirt');
++      mb.addEllipsoid(-0.08, 0.0, 0.34, 1.12, 1.10, 0.96, 'shirt', 16, 8, 0.0, Math.PI * 0.58);
++      mb.addRingBand(0.06, 0.44, 1.13, 1.11, 1.14, 1.12, 'trim', 18, -0.06, 0, true);
++      mb.addRingTube(1.13, 1.11, 0.08, 0.10, 'trim', 16, 6, null, -0.06, 0);
++      out.npc_beanie = mb.build();
++    }
++
++    // 15. NPC 3D Wraparound Street Shades (dual tinted lenses + bridge + arms)
++    {
++      const mb = createMeshBuilder('armor');
++      mb.addBox(0.96, -0.40, 0.10, 0.16, 0.58, 0.34, 'armor', 0, 0, -0.14);
++      mb.addBox(0.96,  0.40, 0.10, 0.16, 0.58, 0.34, 'armor', 0, 0,  0.14);
++      mb.addBox(1.00,  0.00, 0.15, 0.12, 0.28, 0.10, 'metal');
++      mb.addBox(0.32, -0.96, 0.14, 1.24, 0.09, 0.12, 'armor');
++      mb.addBox(0.32,  0.96, 0.14, 1.24, 0.09, 0.12, 'armor');
++      out.npc_shades = mb.build();
++    }
++
++    // 16. NPC 3D Neck Bandana (folded gang kerchief + front knot triangle)
++    {
++      const mb = createMeshBuilder('trim');
++      mb.addRingBand(0.46, 0.66, 0.56, 0.58, 0.50, 0.52, 'trim', 16, 0.04, 0, true);
++      mb.addBox(0.56, 0.0, 0.38, 0.24, 0.56, 0.38, 'trim', 0, 0.36, 0);
++      mb.addEllipsoid(0.60, 0.0, 0.22, 0.16, 0.24, 0.22, 'trim', 8, 5);
++      out.npc_bandana_neck = mb.build();
++    }
++
++    // 17. NPC 3D Cuban-Link Chain resting on upper chest
++    {
++      const mb = createMeshBuilder('metal');
++      mb.addRingTube(0.50, 0.42, 0.44, 0.065, 'metal', 18, 6, (u) => -0.22 * Math.max(0, Math.cos(u)), 0.16, 0);
++      mb.addEllipsoid(0.66, 0.0, 0.20, 0.10, 0.12, 0.12, 'metal', 8, 5);
++      out.npc_chain = mb.build();
++    }
++
++    // 18. NPC 3D Restaurant / Market Apron (bib + waist tie + front pocket)
++    {
++      const mb = createMeshBuilder('trim');
++      mb.addBox(0.56, 0.0, -0.02, 0.18, 0.88, 0.92, 'trim');
++      mb.addBox(0.66, 0.0, -0.18, 0.08, 0.56, 0.32, 'shirt');
++      mb.addRingBand(-0.40, -0.24, 0.62, 0.66, 0.60, 0.64, 'trim', 16, 0, 0, true);
++      out.npc_apron = mb.build();
++    }
++
++    // 19. NPC 3D Volumetric Afro Hair
++    {
++      const mb = createMeshBuilder('hair');
++      mb.addEllipsoid(-0.14, 0.0, 0.38, 1.36, 1.38, 1.24, 'hair', 16, 10, 0.0, Math.PI * 0.72);
++      mb.addEllipsoid(-0.56, -0.68, 0.30, 0.66, 0.64, 0.62, 'hair', 10, 6);
++      mb.addEllipsoid(-0.56,  0.68, 0.30, 0.66, 0.64, 0.62, 'hair', 10, 6);
++      mb.addEllipsoid(-0.10,  0.00, 1.26, 0.72, 0.78, 0.32, 'hair_hi', 10, 5);
++      out.npc_hair_afro = mb.build();
++    }
++
++    // 20. NPC 3D Braided Crown + Twin Rear Braids with Ties
++    {
++      const mb = createMeshBuilder('hair');
++      mb.addEllipsoid(-0.06, 0.0, 0.24, 1.08, 1.07, 0.94, 'hair', 16, 8, 0.0, Math.PI * 0.58);
++      for (const side of [-1, 1]) {
++        mb.addEllipsoid(-0.78, side * 0.42, -0.10, 0.34, 0.30, 0.56, 'hair', 10, 6);
++        mb.addEllipsoid(-0.92, side * 0.48, -0.68, 0.28, 0.26, 0.52, 'hair', 10, 6);
++        mb.addEllipsoid(-0.96, side * 0.50, -1.12, 0.22, 0.22, 0.16, 'trim', 8, 5);
++      }
++      out.npc_hair_braids = mb.build();
++    }
++
++    // 21. NPC 3D Clean Fade / Waves Cut
++    {
++      const mb = createMeshBuilder('hair');
++      mb.addEllipsoid(-0.08, 0.0, 0.34, 1.05, 1.04, 0.80, 'hair', 16, 8, 0.0, Math.PI * 0.50);
++      mb.addEllipsoid(-0.18, 0.0, 0.06, 1.02, 1.02, 0.52, 'hair_hi', 14, 6, 0.25, Math.PI * 0.58);
++      out.npc_hair_fade = mb.build();
++    }
++
+     return out;
+   }
+ 
+@@ -2515,6 +2604,170 @@
+     };
+   }
+ 
++  function appendNpcDetailParts(ctx) {
++    const {
++      c, p, parts, palette, basis, hipBasis, headBasis,
++      headRadius, R, widthScale, selected, hitFlash, assetMeshes
++    } = ctx;
++    if (!c || c.isPlayer || !c.isCityCivilian || !assetMeshes) return;
++
++    const shirt = palette.shirt || [110, 118, 128];
++    const pants = palette.pants || [52, 58, 66];
++    const accent = Array.isArray(c.cityAccentCol && c.cityAccentCol.levels)
++      ? [c.cityAccentCol.levels[0], c.cityAccentCol.levels[1], c.cityAccentCol.levels[2]]
++      : (Array.isArray(c.cityAccentCol) ? c.cityAccentCol : [218, 208, 186]);
++    const hairBase = Array.isArray(c.hairCol && c.hairCol.levels)
++      ? [c.hairCol.levels[0], c.hairCol.levels[1], c.hairCol.levels[2]]
++      : (Array.isArray(c.hairCol) ? c.hairCol : [38, 30, 26]);
++    const hairHi = scaleRgb(hairBase, 1.32);
++    const darkShirt = scaleRgb(shirt, 0.68);
++    const metalCol = [212, 186, 108];
++    const mesh3D = c.cityMesh3D || null;
++    const isThug = c.cityClass === 'THUG' || c.eType === 'CITY_THUG_M';
++
++    // 1. 3D Sculpted Facial Expression (idle / alert / combat)
++    const faceKey = (c.cityThugHostile || c.cityStreetFight)
++      ? 'player_face_combat'
++      : (c.cityThugChecking ? 'player_face_alert' : 'player_face_idle');
++    if (p.head && headBasis && assetMeshes[faceKey] && selected('head')) {
++      const facePitch = -0.34;
++      const cf = Math.cos(facePitch), sf = Math.sin(facePitch);
++      const faceX = norm(add(mul(headBasis.x, cf), mul(headBasis.z, sf)));
++      const faceZ = norm(add(mul(headBasis.x, -sf), mul(headBasis.z, cf)));
++      parts.push({
++        mesh: faceKey,
++        color: [18, 20, 24],
++        materials: {
++          sclera: rgbNorm([252, 251, 250], false),
++          pupil: rgbNorm([16, 20, 26], false),
++          catchlight: rgbNorm([255, 255, 255], false),
++          brow: rgbNorm(scaleRgb(hairBase, 0.72), false),
++          mouth: rgbNorm([34, 22, 22], false),
++          teeth: rgbNorm([248, 248, 246], false),
++          accent: rgbNorm(accent, false),
++        },
++        matrix: mat4(p.head, faceX, headBasis.y, faceZ, headRadius, headRadius, headRadius),
++        part: 'npc_face_expr',
++        noInk: true,
++      });
++    }
++
++    // 2. 3D Custom Hair or Headwear (cap, beanie, afro, braids, fade, straw/flat cap)
++    if (p.head && headBasis && selected('head')) {
++      const hairMesh = mesh3D && mesh3D.hairMesh;
++      const hatMesh = mesh3D && mesh3D.hatMesh;
++      if (hairMesh && assetMeshes[hairMesh]) {
++        parts.push({
++          mesh: hairMesh,
++          color: hairBase,
++          materials: {
++            hair: rgbNorm(hairBase, false),
++            hair_hi: rgbNorm(hairHi, false),
++            trim: rgbNorm(accent, false),
++          },
++          matrix: mat4(p.head, headBasis.x, headBasis.y, headBasis.z, headRadius, headRadius, headRadius),
++          part: 'civilian_hair',
++        });
++      }
++      if (hatMesh && assetMeshes[hatMesh]) {
++        const hatCol = (mesh3D && mesh3D.hatCol) || shirt;
++        const hatTrim = (mesh3D && mesh3D.hatTrim) || accent;
++        const isFrontierHat = hatMesh.startsWith('frontier_');
++        const headPart = parts.find((q) => q.part === 'head');
++        parts.push({
++          mesh: hatMesh,
++          color: hatCol,
++          materials: {
++            shirt: rgbNorm(hatCol, hitFlash),
++            trim: rgbNorm(hatTrim, hitFlash),
++            armor: rgbNorm(hatTrim, hitFlash),
++          },
++          matrix: (isFrontierHat && headPart && headPart.matrix)
++            ? new Float32Array(headPart.matrix)
++            : mat4(p.head, headBasis.x, headBasis.y, headBasis.z, headRadius * 1.03, headRadius * 1.03, headRadius * 1.03),
++          part: 'hat',
++        });
++      }
++      if (mesh3D && mesh3D.shades && assetMeshes.npc_shades) {
++        parts.push({
++          mesh: 'npc_shades',
++          color: [22, 24, 30],
++          materials: {
++            armor: rgbNorm([22, 24, 30], false),
++            metal: rgbNorm(metalCol, false),
++          },
++          matrix: mat4(p.head, headBasis.x, headBasis.y, headBasis.z, headRadius, headRadius, headRadius),
++          part: 'npc_shades',
++        });
++      }
++    }
++
++    // 3. 3D Torso Details (collar, apron, gang neck bandana, Cuban chain)
++    const torsoPart = parts.find((q) => q.part === 'torso');
++    if (torsoPart && selected('torso')) {
++      if (assetMeshes.player_collar) {
++        parts.push({
++          mesh: 'player_collar',
++          color: shirt,
++          materials: {
++            shirt: rgbNorm(shirt, hitFlash),
++            armor: rgbNorm(accent, hitFlash),
++            trim: rgbNorm(darkShirt, hitFlash),
++          },
++          matrix: new Float32Array(torsoPart.matrix),
++          part: 'npc_collar',
++        });
++      }
++      if (mesh3D && mesh3D.apron && assetMeshes.npc_apron) {
++        const apronCol = mesh3D.apronCol || accent;
++        parts.push({
++          mesh: 'npc_apron',
++          color: apronCol,
++          materials: {
++            trim: rgbNorm(apronCol, hitFlash),
++            shirt: rgbNorm(scaleRgb(apronCol, 0.78), hitFlash),
++          },
++          matrix: new Float32Array(torsoPart.matrix),
++          part: 'npc_apron',
++        });
++      }
++      if (((mesh3D && mesh3D.bandana) || isThug) && assetMeshes.npc_bandana_neck) {
++        parts.push({
++          mesh: 'npc_bandana_neck',
++          color: accent,
++          materials: { trim: rgbNorm(accent, hitFlash) },
++          matrix: new Float32Array(torsoPart.matrix),
++          part: 'npc_bandana',
++        });
++      }
++      if (mesh3D && mesh3D.chain && assetMeshes.npc_chain) {
++        parts.push({
++          mesh: 'npc_chain',
++          color: metalCol,
++          materials: { metal: rgbNorm(metalCol, false) },
++          matrix: new Float32Array(torsoPart.matrix),
++          part: 'npc_chain',
++        });
++      }
++    }
++
++    // 4. 3D Waist Belt on Pelvis
++    const pelvisPart = parts.find((q) => q.part === 'pelvis');
++    if (pelvisPart && assetMeshes.player_belt && selected('pelvis')) {
++      const beltCol = isThug ? [28, 28, 32] : [56, 44, 34];
++      parts.push({
++        mesh: 'player_belt',
++        color: beltCol,
++        materials: {
++          armor: rgbNorm(beltCol, false),
++          metal: rgbNorm(isThug ? accent : metalCol, false),
++        },
++        matrix: new Float32Array(pelvisPart.matrix),
++        part: 'npc_belt',
++      });
++    }
++  }
++
+   function ensurePlayerCorpseSeed(c, explicitSeed) {
+     if (Number.isFinite(explicitSeed)) return (explicitSeed >>> 0) || 1;
+     if (c && Number.isFinite(c._playerCorpseSeed)) return c._playerCorpseSeed >>> 0;
+@@ -4595,6 +4848,7 @@
+     solvePlayerStandingLegs,
+     refinePlayerVerticalPose,
+     appendPlayerDetailParts,
++    appendNpcDetailParts,
+     ensurePlayerCorpseSeed,
+     createCorpseFloorPhysics,
+     stepCorpseFloorPhysics,
+--- /working_dir/c_5fb8db986e96cf7b/snapshots/game.before.js	2026-11-24 04:17:03.876014977 +0000
++++ game.js	2026-11-26 21:06:54.164442106 +0000
+@@ -22053,12 +22053,149 @@
+ const CITY_STREET_SKIN = [[72,46,35],[103,66,47],[145,94,62],[176,121,83],[200,156,112],[220,183,145],[239,199,168]];
+ const CITY_NM0_CLEARANCE = 3000; // HUD distances use 10 world units per metre.
+ let cityNoise = [], cityPeopleFrame = -99;
+-function cityAppearance(e, seed) {
++const STREET_GANGS = Object.freeze({
++  1: Object.freeze({
++    id: 1, name: 'PURPLE_YELLOW', title: 'CORONA MORADA', demo: 'LATINO',
++    shirt: [105, 56, 151], accent: [244, 197, 54], pants: [48, 39, 65],
++    hudBg: [53, 41, 68], hudBorder: [244, 197, 54], bubbleBg: [254, 241, 180], bubbleStroke: [64, 39, 85], bubbleText: [43, 29, 55],
++    gunDrawChance: 0.09,
++    labels: Object.freeze(['Show respect', 'Keep moving', 'Press back']),
++    skins: [[176,121,83],[194,143,95],[200,156,112],[220,183,145]],
++    phrases: Object.freeze(["what you iz?", "what you claim?", "you know where you at?", "ey check it out!", "on 4nem bring that ahh over here"])
++  }),
++  2: Object.freeze({
++    id: 2, name: 'BLACK_RED', title: 'REDLINE CREW', demo: 'AFRICAN_AMERICAN',
++    shirt: [28, 30, 36], accent: [196, 42, 48], pants: [24, 24, 28],
++    hudBg: [32, 26, 30], hudBorder: [214, 54, 60], bubbleBg: [248, 228, 228], bubbleStroke: [120, 24, 30], bubbleText: [36, 16, 18],
++    gunDrawChance: 0.12,
++    labels: Object.freeze(['Dap & vouch', 'Step off', 'Square up']),
++    skins: [[72,46,35],[90,58,42],[103,66,47],[126,80,55]],
++    phrases: Object.freeze(["who you with?", "what block you from?", "hold up, check in.", "you lost out here?", "step over here real quick"])
++  }),
++  3: Object.freeze({
++    id: 3, name: 'OLIVE_TAN', title: 'OLIVE BLOCK', demo: 'MIXED_AA_LATINO',
++    shirt: [86, 98, 62], accent: [218, 208, 186], pants: [56, 60, 48],
++    hudBg: [44, 50, 36], hudBorder: [218, 208, 186], bubbleBg: [242, 238, 220], bubbleStroke: [58, 68, 44], bubbleText: [34, 40, 26],
++    gunDrawChance: 0.10,
++    labels: Object.freeze(['Talk peace', 'Walk on', 'Stand ground']),
++    skins: CITY_STREET_SKIN,
++    phrases: Object.freeze(["whose side you on?", "talk to us, who you know?", "watch where you walking.", "check in before you pass.", "ey, hold it right there"])
++  })
++});
++const CITY_BODY_TYPES = Object.freeze([
++  Object.freeze({ id: 'SLIM',   w: 19, h: 27 }),
++  Object.freeze({ id: 'AVG',    w: 21, h: 27 }),
++  Object.freeze({ id: 'STOCKY', w: 23, h: 28 }),
++  Object.freeze({ id: 'BROAD',  w: 25, h: 29 })
++]);
++// Update #1: First 3 unique NPCs anchored to Block #23 (Parkside Soccer & Dining Commons).
++const CITY_UNIQUE_NPCS = Object.freeze([
++  Object.freeze({
++    id: 'U01_MATEO_VEGA', name: 'Mateo "El Profe" Vega', blockPlan: 23, slot: 0,
++    eType: 'CITY_CITIZEN_M', cityClass: 'PASSIVE', gender: 'M', age: 62, bodyType: 'STOCKY',
++    bodyW: 24, bodyH: 28, skin: [194, 143, 95], hair: [176, 178, 182], hairStyle: 1, hairLength: 0,
++    clothingStyle: 0, shirt: [91, 129, 80], pants: [131, 115, 90], accent: [218, 208, 186],
++    activity: 'PHONE', gangId: 0,
++    mesh3D: Object.freeze({ hatMesh: 'npc_cap_fitted', hatCol: [64, 96, 58], hatTrim: [218, 208, 186] })
++  }),
++  Object.freeze({
++    id: 'U01_NADIA_BROOKS', name: 'Nadia Brooks', blockPlan: 23, slot: 1,
++    eType: 'CITY_NEUTRAL_M', cityClass: 'NEUTRAL', gender: 'F', age: 29, bodyType: 'SLIM',
++    bodyW: 19, bodyH: 27, skin: [90, 58, 42], hair: [32, 27, 26], hairStyle: 3, hairLength: 2,
++    clothingStyle: 1, shirt: [188, 82, 59], pants: [46, 65, 91], accent: [228, 171, 59],
++    activity: 'BOTTLE', gangId: 0,
++    mesh3D: Object.freeze({ hairMesh: 'npc_hair_braids', apron: true, apronCol: [232, 214, 176] })
++  }),
++  Object.freeze({
++    id: 'U01_DARIUS_CARTER', name: 'Darius "D-Loc" Carter', blockPlan: 23, slot: 2,
++    eType: 'CITY_THUG_M', cityClass: 'THUG', gender: 'M', age: 34, bodyType: 'BROAD',
++    bodyW: 25, bodyH: 29, skin: [72, 46, 35], hair: [28, 24, 24], hairStyle: 2, hairLength: 0,
++    clothingStyle: 0, shirt: [28, 30, 36], pants: [24, 24, 28], accent: [196, 42, 48],
++    activity: 'SMOKE', gangId: 2,
++    mesh3D: Object.freeze({ hairMesh: 'npc_hair_fade', shades: true, bandana: true, chain: true })
++  }),
++  // Update #2: 3 unique NPCs anchored to Block #24 (Weekend Night Market & Domino Courtyard).
++  Object.freeze({
++    id: 'U02_HECTOR_MORALES', name: 'Hector "Don Tito" Morales', blockPlan: 24, slot: 0,
++    eType: 'CITY_CITIZEN_M', cityClass: 'PASSIVE', gender: 'M', age: 68, bodyType: 'AVG',
++    bodyW: 21, bodyH: 27, skin: [176, 121, 83], hair: [174, 175, 179], hairStyle: 6, hairLength: 0,
++    clothingStyle: 0, shirt: [213, 206, 180], pants: [83, 66, 51], accent: [146, 124, 95],
++    activity: 'BOTTLE', gangId: 0,
++    mesh3D: Object.freeze({ hatMesh: 'frontier_straw_hat', hatCol: [216, 192, 134], hatTrim: [120, 74, 48] })
++  }),
++  Object.freeze({
++    id: 'U02_KEISHA_VANCE', name: 'Keisha Vance', blockPlan: 24, slot: 1,
++    eType: 'CITY_NEUTRAL_M', cityClass: 'NEUTRAL', gender: 'F', age: 24, bodyType: 'STOCKY',
++    bodyW: 21, bodyH: 28, skin: [103, 66, 47], hair: [32, 27, 26], hairStyle: 5, hairLength: 2,
++    clothingStyle: 1, shirt: [228, 171, 59], pants: [53, 58, 62], accent: [239, 199, 168],
++    activity: 'PHONE', gangId: 0,
++    mesh3D: Object.freeze({ hairMesh: 'npc_hair_afro', chain: true })
++  }),
++  Object.freeze({
++    id: 'U02_MARCO_SANTOS', name: 'Marco "Verde" Santos', blockPlan: 24, slot: 2,
++    eType: 'CITY_THUG_M', cityClass: 'THUG', gender: 'M', age: 41, bodyType: 'STOCKY',
++    bodyW: 23, bodyH: 28, skin: [145, 94, 62], hair: [46, 38, 34], hairStyle: 4, hairLength: 1,
++    clothingStyle: 0, shirt: [86, 98, 62], pants: [56, 60, 48], accent: [218, 208, 186],
++    activity: 'SMOKE', gangId: 3,
++    mesh3D: Object.freeze({ hatMesh: 'npc_beanie', hatCol: [74, 86, 54], hatTrim: [218, 208, 186], shades: true, bandana: true })
++  })
++]);
++if (typeof window !== 'undefined') {
++  window.STREET_GANGS = STREET_GANGS;
++  window.CITY_UNIQUE_NPCS = CITY_UNIQUE_NPCS;
++}
++function streetThugGangIdForGroup(groupKey) {
++  return (streetThugSeed(String(groupKey || '0,0')) % 3) + 1;
++}
++function streetThugGangId(e) {
++  if (!e) return 1;
++  if (e.cityGangId === 1 || e.cityGangId === 2 || e.cityGangId === 3) return e.cityGangId;
++  return (e.cityGangId = streetThugGangIdForGroup(streetThugGroupKey(e)));
++}
++function cityUniqueNpcSpec(cx, cy, slot) {
++  const plan = typeof cityUniqueBlockPlan === 'function' ? cityUniqueBlockPlan(cx, cy) : null;
++  if (plan === null) return null;
++  for (let i = 0; i < CITY_UNIQUE_NPCS.length; i++) {
++    const u = CITY_UNIQUE_NPCS[i];
++    if (u.blockPlan === plan && u.slot === slot) return u;
++  }
++  return null;
++}
++function applyCityUniqueNpc(e, spec) {
++  if (!e || !spec) return;
++  e.cityUniqueNpcId = spec.id;
++  e.cityNpcName = spec.name;
++  e.cityGender = spec.gender;
++  e.cityAge = spec.age;
++  e.cityBodyType = spec.bodyType;
++  e.cityClass = spec.cityClass;
++  e.bodyW = spec.bodyW; e.bodyH = spec.bodyH;
++  e.skinCol = color(...spec.skin);
++  e.hairCol = color(...spec.hair);
++  e.hairStyle = spec.hairStyle;
++  e.cityHairLength = spec.hairLength;
++  e.clothingStyle = spec.clothingStyle;
++  e.shirtCol = color(...spec.shirt);
++  e.pantsCol = color(...spec.pants);
++  e.cityAccentCol = color(...spec.accent);
++  if (spec.gangId) e.cityGangId = spec.gangId;
++  if (spec.mesh3D) e.cityMesh3D = spec.mesh3D;
++  if (e.cityClass !== "PASSIVE") {
++    e.cityActivity = { kind: spec.activity || "PHONE", phase: "WAIT", timeMs: 0, durationMs: 2200 + ((e.citySeed || 0) % 5400), cycle: 0 };
++  }
++}
++function cityAppearance(e, seed, cx, cy) {
+   let n = seed >>> 0; const pick = a => { n=(n+0x6D2B79F5)|0;let t=Math.imul(n^(n>>>15),1|n);t^=t+Math.imul(t^(t>>>7),61|t);return a[Math.floor(((t^(t>>>14))>>>0)/4294967296*a.length)]; };
+   e.isCityCivilian=true; e.isNeutral=true; e.isFriendly=true; e.isUnarmed=true; e.isArmed=false;
+-  e.bodyW=e.eType===CITY_CIVILIANS[1]?19:21; e.bodyH=27;
++  e.cityGender = e.eType === CITY_CIVILIANS[1] ? 'F' : (pick([0,1,2,3]) === 0 && e.eType !== 'CITY_THUG_M' ? 'F' : 'M');
++  e.cityAge = 20 + (pick([0,1,2,3,4,5,6,7,8,9,10]) * 5); // 20..70
++  const body = pick(CITY_BODY_TYPES);
++  e.cityBodyType = body.id;
++  e.bodyW = e.cityGender === 'F' ? Math.max(18, body.w - 2) : body.w;
++  e.bodyH = body.h;
+   e.skinCol=color(...pick(CITY_SKIN));
+-  e.hairCol=color(...pick([[32,27,26],[76,45,30],[146,78,39],[216,180,99],[174,175,179]]));
++  const baseHair = e.cityAge >= 55 ? pick([[174,175,179],[152,154,158],[112,108,106]]) : pick([[32,27,26],[76,45,30],[146,78,39],[216,180,99],[174,175,179]]);
++  e.hairCol=color(...baseHair);
+   e.hairStyle=pick([0,1,2,3,4,5,6]); e.clothingStyle=pick([0,1,2,3]);
+   e.shirtCol=color(...pick([[40,139,163],[228,171,59],[153,71,102],[91,129,80],[213,206,180],[72,91,143],[188,82,59],[101,83,136]]));
+   e.pantsCol=color(...pick([[46,65,91],[83,66,51],[53,58,62],[131,115,90]]));
+@@ -22066,9 +22203,17 @@
+   e.citySeed=seed>>>0;
+   e.cityClass=e.eType==="CITY_THUG_M"?"THUG":e.eType==="CITY_NEUTRAL_M"?"NEUTRAL":"PASSIVE";
+   if(e.cityClass!=="PASSIVE"){
+-    e.bodyW=22;e.bodyH=28;e.cityHairLength=pick([0,1,2]);e.clothingStyle=pick([0,1]);
++    e.cityHairLength=pick([0,1,2]);e.clothingStyle=pick([0,1]);
+     if(e.cityClass==="NEUTRAL")e.skinCol=color(...pick(CITY_STREET_SKIN));
+-    else {e.skinCol=color(194,143,95);e.shirtCol=color(105,56,151);e.pantsCol=color(48,39,65);e.cityAccentCol=color(244,197,54);}
++    else {
++      if (Number.isFinite(cx) && Number.isFinite(cy)) { e.cityCx = cx; e.cityCy = cy; }
++      const gang = STREET_GANGS[streetThugGangId(e)] || STREET_GANGS[1];
++      e.cityGangId = gang.id;
++      e.skinCol = color(...pick(gang.skins));
++      e.shirtCol = color(...gang.shirt);
++      e.pantsCol = color(...gang.pants);
++      e.cityAccentCol = color(...gang.accent);
++    }
+     e.cityActivity={kind:e.cityClass==="THUG"?"SMOKE":pick(["PHONE","SMOKE","BOTTLE"]),phase:"WAIT",
+       timeMs:0,durationMs:1800+(seed%7200),cycle:0};
+   }
+@@ -22224,16 +22369,22 @@
+       !shovelActorsVisible(a.leader, player) || streetThugGunThreat(a.leader))) streetThugStopEncounter();
+   return _streetThugActive;
+ }
++function streetThugCheckRadius() {
++  const cal = typeof worldCalendar === 'function' ? worldCalendar() : null;
++  // Weekend nights (Days 5 & 6 of the 7-day cycle) expand street-corner check vigilance.
++  return cal && (cal.weekDay === 5 || cal.weekDay === 6) ? 405 : 360;
++}
+ function streetThugCanChallenge(e) {
+   return streetThugIsGang(e) && streetThugPlayAllowed() && streetThugNight() && !nm0AmbushActive &&
+     e.hp > 0 && !e.dead && !(e.stunTimer > 0) && !(e.panicTimer > 0) && !e.cityStreetFight &&
+     !streetThugCombatProtected(e) && !e.cityThugHostile && !(streetThugGroup(e).cooldown > 0) &&
+-    !boxingActive(player) && Math.hypot(e.x - player.x, e.y - player.y) < 360 &&
++    !boxingActive(player) && Math.hypot(e.x - player.x, e.y - player.y) < streetThugCheckRadius() &&
+     cityCivilianAllowed(e.x, e.y) && cityCivilianAllowed(player.x, player.y) && inView(e.x, e.y, 40) &&
+     shovelActorLOS(e, player) && !streetThugGunThreat(e);
+ }
+ function streetThugBeginEncounter(e) {
+   const groupKey = streetThugGroupKey(e), g = streetThugGroup(e), members = [e];
++  const gangId = streetThugGangId(e), gangDef = STREET_GANGS[gangId] || STREET_GANGS[1];
+   // The civilian budget remains unchanged: a check uses at most four already
+   // resident neighbours, and never spawns an escort in the player's view.
+   for (let i = 0; i < enemiesList.length && members.length < 4; i++) {
+@@ -22243,14 +22394,16 @@
+         Math.hypot(m.x - e.x, m.y - e.y) < 480 && shovelActorsVisible(m, e)) members.push(m);
+   }
+   g.encounters = (g.encounters || 0) + 1;
+-  const phrase = STREET_THUG_PHRASES[(streetThugSeed(groupKey) + g.encounters - 1) % STREET_THUG_PHRASES.length];
++  const phrasePool = gangDef.phrases || STREET_THUG_PHRASES;
++  const phrase = phrasePool[(streetThugSeed(groupKey) + g.encounters - 1) % phrasePool.length];
+   for (const m of members) { m.cityThugChecking = true; m.cityPause = 0; }
+-  _streetThugActive = { leader: e, members, phrase, phase: 'APPROACH', ready: false, groupKey };
++  _streetThugActive = { leader: e, members, phrase, phase: 'APPROACH', ready: false, groupKey, gangId };
+ }
+ function chooseStreetThugResponse(choice) {
+   const a = streetThugEncounter();
+   if (!a || !a.ready || !['POSITIVE', 'NEUTRAL', 'NEGATIVE'].includes(choice)) return false;
+   const g = streetThugGroup(a.leader), members = a.members.filter(e => e.hp > 0 && !e.dead && !(e.stunTimer > 0));
++  const gangDef = STREET_GANGS[a.gangId || streetThugGangId(a.leader)] || STREET_GANGS[1];
+   streetThugStopEncounter(choice === 'NEUTRAL' ? 2400 : 1800);
+   if (choice === 'POSITIVE') {
+     g.relationship = 'ALLY';
+@@ -22261,11 +22414,13 @@
+   } else if (choice === 'NEUTRAL') {
+     for (const e of members) e.cityThugWalkAway = 180;
+   } else if (choice === 'NEGATIVE') {
+-    // Exactly one independent district RNG sample for this response. Neither
+-    // walking, drawing speech, nor a later punch can reroll the nine percent.
++    // Exactly one independent district RNG sample for this response.
+     let n = g.rng >>> 0; n ^= n << 13; n ^= n >>> 17; n ^= n << 5; g.rng = (n >>> 0) || 1;
+     g.gunRolls = (g.gunRolls || 0) + 1;
+-    const drawsGun = g.rng / 4294967296 < .09;
++    const cal = typeof worldCalendar === 'function' ? worldCalendar() : null;
++    const summerBoost = cal && cal.season === 'SUMMER' ? 0.02 : 0;
++    const gunChance = (gangDef.gunDrawChance || 0.09) + summerBoost;
++    const drawsGun = g.rng / 4294967296 < gunChance;
+     for (let i = 0; i < members.length; i++) {
+       const e = members[i]; e.cityThugHostile = true; e.cityThugHostileTicks = 1800;
+       e.cityThugGunDrawn = drawsGun && i === 0; streetThugSetDisposition(e);
+@@ -22374,13 +22529,15 @@
+ function streetThugRecord(e) {
+   if (!streetThugIsGang(e)) return {};
+   const g = streetThugGroup(e);
+-  return { streetThugGroup: streetThugGroupKey(e), streetThugRelationship: g.relationship,
++  return { streetThugGroup: streetThugGroupKey(e), streetThugGangId: streetThugGangId(e),
++    streetThugRelationship: g.relationship,
+     streetThugCooldown: g.cooldown || 0, streetThugHostile: !!e.cityThugHostile,
+     streetThugHostileTicks: e.cityThugHostileTicks || 0, streetThugGunDrawn: !!e.cityThugGunDrawn };
+ }
+ function restoreStreetThugRecord(e, old = null) {
+   if (!streetThugIsGang(e)) return;
+   if (old && typeof old.streetThugGroup === 'string') e.cityThugGroup = old.streetThugGroup;
++  if (old && (old.streetThugGangId === 1 || old.streetThugGangId === 2 || old.streetThugGangId === 3)) e.cityGangId = old.streetThugGangId;
+   const g = streetThugGroup(e);
+   if (old && old.streetThugRelationship === 'ALLY') g.relationship = 'ALLY';
+   if (old) g.cooldown = Math.max(g.cooldown || 0, Math.max(0, Math.min(3600, Number(old.streetThugCooldown) || 0)));
+@@ -22508,9 +22665,13 @@
+       if(Math.hypot(point.x-player.x,point.y-player.y)>3000)continue;
+       if(!cityPersonOffscreen(point.x,point.y)||(isCiv&&(!cityCivilianAllowed(point.x,point.y)||!cityCivilianBattleSafe(point.x,point.y)))||
+          (!isCiv&&hostileSpawnExcluded(1,point.x,point.y,60)))continue;
+-      const e=new Character(point.x,point.y,false,isCiv?cityCivilianType(cx,cy,n,old):"NM0_CITY_GUARD");
+-      if(isCiv)cityAppearance(e,old&&Number.isFinite(old.citySeed)?old.citySeed:seed);
++      const uniqueNpc=isCiv?cityUniqueNpcSpec(cx,cy,n):null;
++      const e=new Character(point.x,point.y,false,isCiv?(uniqueNpc?uniqueNpc.eType:cityCivilianType(cx,cy,n,old)):"NM0_CITY_GUARD");
+       e.cityPersonKey=k;e.cityCx=cx;e.cityCy=cy;e.cityDistance=old&&old.d!==undefined?old.d:d;
++      if(isCiv){
++        cityAppearance(e,old&&Number.isFinite(old.citySeed)?old.citySeed:seed,cx,cy);
++        if(uniqueNpc)applyCityUniqueNpc(e,uniqueNpc);
++      }
+       restoreStreetThugRecord(e,old);
+       if(e.checkCol(e.x,e.y))continue;
+       if(!isCiv){const other=enemiesList.find(g=>g.isCityPatrol&&g.cityCx===cx&&g.cityCy===cy&&g.cityFormation);
+@@ -31618,23 +31779,28 @@
+   const encounter=streetThugEncounter();if(!encounter)return;
+   const e=encounter.leader,sx=(e.x-camX)*zoom,sy=(e.y-camY)*zoom;
+   if(!inView(e.x,e.y,100))return;
++  const gangDef=STREET_GANGS[encounter.gangId||streetThugGangId(e)]||STREET_GANGS[1];
++  const bBg=gangDef.bubbleBg||[254,241,180],bSt=gangDef.bubbleStroke||[64,39,85],bTx=gangDef.bubbleText||[43,29,55];
++  const hBg=gangDef.hudBg||[53,41,68],hBd=gangDef.hudBorder||[238,201,85];
+   push();textFont('sans-serif');textStyle(NORMAL);textSize(12);textAlign(CENTER,CENTER);
+   const bubbleW=Math.min(width-24,Math.max(120,textWidth(encounter.phrase)+28));
+   const bx=Math.max(12,Math.min(width-bubbleW-12,sx-bubbleW/2));
+   const by=Math.max(12,Math.min(height-(encounter.ready?215:54),sy-68*zoom-34));
+-  stroke(64,39,85);strokeWeight(1.6);fill(254,241,180);rect(bx,by,bubbleW,34,8);
++  stroke(bSt[0],bSt[1],bSt[2]);strokeWeight(1.6);fill(bBg[0],bBg[1],bBg[2]);rect(bx,by,bubbleW,34,8);
+   triangle(Math.max(bx+10,Math.min(bx+bubbleW-10,sx))-5,by+34,
+     Math.max(bx+10,Math.min(bx+bubbleW-10,sx))+5,by+34,sx,by+42);
+-  noStroke();fill(43,29,55);text(encounter.phrase,bx+bubbleW/2,by+17);
++  noStroke();fill(bTx[0],bTx[1],bTx[2]);text(encounter.phrase,bx+bubbleW/2,by+17);
+   if(encounter.ready){
+-    const buttons=streetThugDialogueButtons(),labels=['Make friends','Walk away','Fight'];
+-    fill(25,23,30,230);rect(buttons[0].x-8,height-163,buttons[2].x+buttons[2].w-buttons[0].x+16,90,9);
+-    fill(235,224,177);textSize(11);text(connectedGamepad()?'D-PAD · A CONFIRM · B WALK AWAY':window.isDesktop?'RESPOND · 1 / 2 / 3':'RESPOND',width/2,height-150);
++    const buttons=streetThugDialogueButtons(),labels=gangDef.labels||['Make friends','Walk away','Fight'];
++    const title=(gangDef.title||'STREET CREW')+' · '+(connectedGamepad()?'D-PAD · A CONFIRM · B WALK AWAY':window.isDesktop?'RESPOND · 1 / 2 / 3':'RESPOND');
++    fill(20,20,26,232);rect(buttons[0].x-8,height-163,buttons[2].x+buttons[2].w-buttons[0].x+16,90,9);
++    fill(hBd[0],hBd[1],hBd[2]);textSize(11);text(title,width/2,height-150);
+     for(let i=0;i<buttons.length;i++){
+-      const b=buttons[i];stroke(i===_cityStreetSelection?238:133,i===_cityStreetSelection?201:106,i===_cityStreetSelection?85:155);
+-      strokeWeight(i===_cityStreetSelection?2:1);fill(53,41,68);rect(b.x,b.y,b.w,b.h,6);
+-      noStroke();fill(249,229,158);textSize(Math.min(12,b.w/8));text(b.response,b.x+b.w/2,b.y+17);
+-      fill(216,207,226);textSize(10);text(labels[i],b.x+b.w/2,b.y+36);
++      const b=buttons[i],sel=i===_cityStreetSelection;
++      stroke(sel?hBd[0]:118,sel?hBd[1]:116,sel?hBd[2]:126);
++      strokeWeight(sel?2.2:1);fill(hBg[0],hBg[1],hBg[2]);rect(b.x,b.y,b.w,b.h,6);
++      noStroke();fill(hBd[0],hBd[1],hBd[2]);textSize(Math.min(12,b.w/8));text(b.response,b.x+b.w/2,b.y+17);
++      fill(224,222,228);textSize(10);text(labels[i],b.x+b.w/2,b.y+36);
+     }
+   }
+   pop();
+@@ -41410,11 +41576,24 @@
+ 
+ // Twenty-three street-address plans. Rectangular wings keep collision, occlusion and
+ // projectile cover identical to the projected architecture; courtyards are air.
++// Sequential unique authored city blocks (Plan ID 23+ — one new block per update).
++// Update #1 (Plan 23): Parkside Soccer & Dining Commons (cx=4, cy=6, or cy=7 if canal).
++// Update #2 (Plan 24): Weekend Night Market & Domino Courtyard (cx=-5, cy=6, or cy=7 if canal).
++function cityUniqueBlockPlan(cx, cy) {
++  if (!cityHasCanal(1, cy)) {
++    const targetCy = cityHasCanal(1, 6) ? 7 : 6;
++    if (cx === 4 && cy === targetCy) return 23;
++    if (cx === -5 && cy === targetCy) return 24;
++  }
++  return null;
++}
+ function cityBlockPlan(cx, cy, zone) {
+   const downtown=cityDowntownBlockPlan(cx,cy);
+   if(downtown!==null)return downtown;
+   const leisure=cityLeisureBlockPlan(cx,cy);
+   if(leisure!==null)return leisure;
++  const unique=cityUniqueBlockPlan(cx,cy);
++  if(unique!==null)return unique;
+   const n = chunkHash(1, cx, cy, 8173) >>> 0;
+   const expansion = chunkHash(1, cx, cy, 8231) >>> 0;
+   if (cityOuterExpansionAllowed(cx,cy) && expansion % 5 < 2)
+@@ -41445,11 +41624,16 @@
+   if(downtown!==null)return downtown;
+   const leisure=cityLeisureBlockPlan(cx,cy);
+   if(leisure!==null)return leisure;
++  const unique=cityUniqueBlockPlan(cx,cy);
++  if(unique!==null)return unique;
+   if (zone === 'INDUSTRIAL') return cityIndustrialParking(cx,cy) ? null : cityBlockPlan(cx,cy,zone);
+   if (zone !== 'RESIDENTIAL' && zone !== 'COMMERCIAL') return null;
+   return cityBlockPlan(cx, cy, zone);
+ }
+ function cityRecreationCourtBounds(cx,cy) {
++  const unique=cityUniqueBlockPlan(cx,cy);
++  if(unique===23)return {x:cx*CHUNK_W+600,y:cy*CHUNK_W+700,w:420,h:500};
++  if(unique===24)return {x:cx*CHUNK_W+600,y:cy*CHUNK_W+630,w:440,h:420};
+   const zone=cityZoneAt(1,cx*CHUNK_W,cy*CHUNK_W);
+   if(!cityOuterExpansionAllowed(cx,cy)||cityDistrictGroundPlan(cx,cy,zone)!==13)return null;
+   const orientation=chunkHash(1,cx,cy,8175)>>>0;
+@@ -41457,6 +41641,7 @@
+ }
+ function buildCityDistrict(solid, ox, oy, zone, nearAnchor, planOverride = null) {
+   const plan = planOverride === null ? cityBlockPlan(ox / CHUNK_W, oy / CHUNK_W, zone) : planOverride;
++  if(plan>=23){buildCityUniqueBlock(solid,null,ox,oy,plan,nearAnchor);return;}
+   if(plan>=17){buildCityLeisureDistrict(solid,ox,oy,plan,nearAnchor);return;}
+   const rng = makeRng(chunkHash(1, ox / CHUNK_W, oy / CHUNK_W, 8174));
+   const orientation=chunkHash(1,ox/CHUNK_W,oy/CHUNK_W,8175)>>>0;
+@@ -41580,6 +41765,101 @@
+ // An address is a venue, not a generic roof with a different label. The public
+ // door faces a generous court; all secondary masses and furniture leave its
+ // central approach open. Entrance data is ready for an interior scene later.
++function buildCityUniqueBlock(solid,decor,ox,oy,plan,nearAnchor) {
++  const cx=ox/CHUNK_W,cy=oy/CHUNK_W;
++  const rng=makeRng(chunkHash(1,cx,cy,8311));
++  const furnish=(dx,dy,w,h,propType,extra={})=>{
++    const x=ox+600+dx,y=oy+600+dy;
++    if(nearAnchor(x,y,Math.max(w,h)/2+90)||!solidsClearAt(solid,x,y,w,h,16))return;
++    solid.push({x,y,w,h,isBiomeProp:true,propType,cityPlan:plan,tint:rng(),...extra});
++  };
++  if(plan===23){
++    // Block #23: Parkside Soccer & Dining Commons (Park + Soccer Field + Restaurants + Picnic Areas)
++    const addEatery=(dx,dy,w,h,name)=>{
++      const x=ox+600+dx,y=oy+600+dy;
++      if(nearAnchor(x,y,Math.max(w,h)/2+130))return;
++      const b={x,y,w,h,isBlockBuilding:true,cityArchitecture:16,cityPlan:23,
++        cityVenue:'RESTAURANT',cityVenueName:name,cityVenueSecondary:false,cityFrontSign:1,
++        style:2,cityStoreys:1,cityAccent:rngInt(rng,0,4),_rise:24,details:[]};
++      b.cityEntrance={x:b.x,y:b.y+h/2+26,face:1};
++      solid.push(b);
++    };
++    // Two parkside restaurants flanking the north promenade
++    addEatery(-245,-335,230,130,'PARKSIDE GRILL');
++    addEatery(245,-335,230,130,'LA CANCHA CAFE');
++    // Restaurant patio seating & signage
++    for(const dx of [-300,-190,190,300]) furnish(dx,-215,54,54,'CITYCAFETABLE',{cityVenue:'RESTAURANT'});
++    for(const dx of [-380,380]) furnish(dx,-265,56,56,'TERRACEPLANTER');
++    furnish(-110,-255,26,18,'CITYVENUESIGN',{cityVenueLabel:'GRILL',cityVenueName:'PARKSIDE GRILL'});
++    furnish(110,-255,26,18,'CITYVENUESIGN',{cityVenueLabel:'CAFE',cityVenueName:'LA CANCHA CAFE'});
++    // Central soccer field goals (north & south) + team sideline benches
++    furnish(0,-135,128,8,'CITYTENNISNET',{cityVenue:'SOCCER'});
++    furnish(0,335,128,8,'CITYTENNISNET',{cityVenue:'SOCCER'});
++    for(const dy of [30,170]) {
++      furnish(-225,dy,84,26,'BENCH',{cityVenue:'SOCCER'});
++      furnish(225,dy,84,26,'BENCH',{cityVenue:'SOCCER'});
++    }
++    // East & West shaded picnic groves
++    for(const side of [-1,1]) {
++      furnish(side*335,15,58,58,'CITYCAFETABLE',{cityVenue:'PICNIC'});
++      furnish(side*335,155,58,58,'CITYCAFETABLE',{cityVenue:'PICNIC'});
++      furnish(side*335,295,84,26,'BENCH',{cityVenue:'PICNIC'});
++    }
++    if(decor){
++      for(const [dx,dy] of [[-385,-70],[385,-70],[-385,95],[385,95],[-385,250],[385,250],[-280,385],[280,385]]){
++        const x=ox+600+dx,y=oy+600+dy;
++        if(nearAnchor(x,y,90)||!solidsClearAt(solid,x,y,18,18,22))continue;
++        solid.push({x,y,w:18,h:18,isTreeTrunk:true,cityPlan:23});
++        decor.push({t:'TREE',x,y,s:0.88+rng()*0.22,r:rng()*TWO_PI,c:rng()});
++      }
++    }
++    return;
++  }
++  if(plan===24){
++    // Block #24: Weekend Night Market & Domino Courtyard (Bodega + Soul Grill + Music/Barber Row + Domino Plaza)
++    const addHall=(dx,dy,w,h,name,venue,arch,style,rise,face=1)=>{
++      const x=ox+600+dx,y=oy+600+dy;
++      if(nearAnchor(x,y,Math.max(w,h)/2+130))return;
++      const b={x,y,w,h,isBlockBuilding:true,cityArchitecture:arch,cityPlan:24,
++        cityVenue:venue,cityVenueName:name,cityVenueSecondary:false,cityFrontSign:face,
++        style,cityStoreys:2,cityAccent:rngInt(rng,0,4),_rise:rise,details:[]};
++      b.cityEntrance={x:b.x,y:b.y+face*(h/2+26),face};
++      solid.push(b);
++    };
++    // North cultural market halls & East/West arcade stalls framing the domino courtyard
++    addHall(-235,-330,240,140,'BODEGA DEL SOL','RESTAURANT',16,2,28,1);
++    addHall(235,-330,240,140,'SMOKE & SOUL GRILL','RESTAURANT',17,0,30,1);
++    addHall(-345,75,130,360,'BARBERIA & VINYL','LOUNGE',18,3,26,1);
++    addHall(345,75,130,360,'MERCADO NOCTURNO','BAR',17,1,26,1);
++    //Venue signage
++    furnish(-110,-245,26,18,'CITYVENUESIGN',{cityVenueLabel:'BODEGA',cityVenueName:'BODEGA DEL SOL'});
++    furnish(110,-245,26,18,'CITYVENUESIGN',{cityVenueLabel:'GRILL',cityVenueName:'SMOKE & SOUL GRILL'});
++    furnish(-255,-125,26,18,'CITYVENUESIGN',{cityVenueLabel:'VINYL',cityVenueName:'BARBERIA & VINYL'});
++    furnish(255,-125,26,18,'CITYVENUESIGN',{cityVenueLabel:'MARKET',cityVenueName:'MERCADO NOCTURNO'});
++    // Central Domino Courtyard tables (2x2 social cluster) + spectator benches
++    for(const dx of [-115,115])for(const dy of [-25,125]){
++      furnish(dx,dy,58,58,'CITYCAFETABLE',{cityVenue:'DOMINO'});
++    }
++    for(const dx of [-145,145]){
++      furnish(dx,-150,84,26,'BENCH',{cityVenue:'DOMINO'});
++      furnish(dx,255,84,26,'BENCH',{cityVenue:'DOMINO'});
++    }
++    // Market crate stacks & terrace planters framing the south archway entrance
++    for(const side of [-1,1]){
++      furnish(side*235,335,62,62,'TERRACEPLANTER');
++      furnish(side*335,320,44,44,'CRATE');
++    }
++    if(decor){
++      for(const [dx,dy] of [[-380,-195],[380,-195],[-380,385],[380,385],[-155,390],[155,390]]){
++        const x=ox+600+dx,y=oy+600+dy;
++        if(nearAnchor(x,y,90)||!solidsClearAt(solid,x,y,18,18,22))continue;
++        solid.push({x,y,w:18,h:18,isTreeTrunk:true,cityPlan:24});
++        decor.push({t:'TREE',x,y,s:0.85+rng()*0.2,r:rng()*TWO_PI,c:rng()});
++      }
++    }
++    return;
++  }
++}
+ function buildCityLeisureDistrict(solid,ox,oy,plan,nearAnchor) {
+   const cx=ox/CHUNK_W,cy=oy/CHUNK_W,orientation=chunkHash(1,cx,cy,8175)>>>0;
+   const mx=orientation&1?-1:1,my=orientation&2?-1:1;
+@@ -41707,6 +41987,56 @@
+     g.stroke(75,92,94,105);g.strokeWeight(2);
+     for(let x=200;x<1040;x+=56)joint(x,565,x,635);
+     g.noStroke();
++  }else if(plan===23){
++    // Park lawn base
++    g.fill(58,104,66); g.rect(ox+168,oy+168,864,864,14);
++    // North restaurant patio promenade & central connector walk
++    pad(190,190,820,245,[175,163,136]);
++    pad(556,435,88,585,[168,159,134]);
++    pad(190,565,820,66,[168,159,134]);
++    // East & West picnic grove pads
++    pad(212,560,126,390,[148,136,108]);
++    pad(862,560,126,390,[148,136,108]);
++    // Central Soccer Pitch (x: 420..780, y: 465..935) with alternating mowed turf stripes
++    g.fill(54,126,64); g.rect(ox+412,oy+457,376,486,6);
++    for(let s=0;s<8;s++){
++      g.fill(s%2===0?62:52, s%2===0?138:120, s%2===0?70:60);
++      g.rect(ox+424,oy+469+s*57.75,352,57.75);
++    }
++    // Crisp white soccer pitch markings
++    g.stroke(236,240,228); g.strokeWeight(3); g.noFill();
++    g.rect(ox+424,oy+469,352,462);
++    g.line(ox+424,oy+700,ox+776,oy+700);
++    g.ellipse(ox+600,oy+700,88,88);
++    g.rect(ox+504,oy+469,192,72);
++    g.rect(ox+548,oy+469,104,28);
++    g.rect(ox+504,oy+859,192,72);
++    g.rect(ox+548,oy+903,104,28);
++    g.noStroke();
++    g.fill(236,240,228); g.ellipse(ox+600,oy+700,6,6);
++  }else if(plan===24){
++    // Block #24: Warm terracotta & cobblestone market court with central domino plaza mosaic
++    pad(175,180,850,840,[138,124,108]);
++    // North market hall apron & East/West stall colonnade runners
++    pad(195,195,810,210,[168,146,118]);
++    pad(195,415,155,540,[156,136,112]);
++    pad(850,415,155,540,[156,136,112]);
++    // Central Domino Courtyard checkerboard mosaic apron (x: 375..825, y: 430..870)
++    pad(375,430,450,440,[182,164,132]);
++    g.fill(152,92,68); g.rect(ox+395,oy+450,410,400,8);
++    g.fill(196,178,144); g.rect(ox+411,oy+466,378,368,6);
++    // Decorative compass & domino court tile lines
++    g.stroke(118,88,68,135); g.strokeWeight(2);
++    for(let k=435;k<=765;k+=55) g.line(ox+k,oy+468,ox+k,oy+832);
++    for(let k=490;k<=810;k+=55) g.line(ox+413,oy+k,ox+787,oy+k);
++    g.noStroke();
++    // Center domino medallion emblem
++    g.fill(86,98,62); g.rect(ox+556,oy+606,88,88,6);
++    g.fill(228,218,192); g.rect(ox+564,oy+614,72,72,4);
++    g.stroke(56,60,48); g.strokeWeight(2.5);
++    g.line(ox+568,oy+650,ox+632,oy+650);
++    g.noStroke(); g.fill(56,60,48);
++    for(const [px,py] of [[582,630],[600,630],[618,630],[586,668],[614,668]]) g.ellipse(ox+px,oy+py,6,6);
+   }else if(plan>=17){
+     if(plan===20){
+       pad(330,430,540,560,[62,115,111]);pad(390,470,420,480,[57,99,155]);
+@@ -42320,6 +42650,9 @@
+     const downtown=cityDowntownBlockPlan(ox/CHUNK_W,oy/CHUNK_W);
+     if(downtown!==null)return downtown===16?'PARK':'COMMERCIAL';
+     if(cityLeisureBlockPlan(ox/CHUNK_W,oy/CHUNK_W)!==null)return 'COMMERCIAL';
++    const unique=cityUniqueBlockPlan(ox/CHUNK_W,oy/CHUNK_W);
++    if(unique===23)return 'PARK';
++    if(unique===24)return 'COMMERCIAL';
+   }
+   const n = bnoise(biome, ox, oy, 0.00035);
+   if (n < 0.20) return "PARK";
+@@ -47276,6 +47609,8 @@
+           }
+         }
+ 
++      } else if (biome===1 && cityUniqueBlockPlan(cx,cy)!==null) {
++        buildCityUniqueBlock(solid,decor,ox,oy,cityUniqueBlockPlan(cx,cy),nearAnchor);
+       } else if (biome===1 && cityDowntownBlockPlan(cx,cy)===16) {
+         buildCityDowntownPark(solid,decor,ox,oy,nearAnchor);
+       } else if (hasCivicTerrace(biome, cx, cy)) {
+@@ -65989,7 +66324,8 @@
+   if (SUN.solar) {
+     const deg = Math.round(Math.abs(SUN.lat * 180 / Math.PI));
+     fill(200, 214, 230); textSize(10);
+-    text(seasonName() + "  " + deg + "°" + (SUN.lat >= 0 ? "N" : "S"), climateX, 70);
++    const _cal = worldCalendar();
++    text(_cal.season + " M" + _cal.month + "·D" + _cal.monthDay + " W" + _cal.weekDay + "  " + deg + "°" + (SUN.lat >= 0 ? "N" : "S"), climateX, 70);
+   }
+ 
+   // WHAT THE LIGHT RIG IS ACTUALLY DOING. Off by default; set window.SHOW_RIG
+@@ -66185,7 +66521,11 @@
+ //  The two alien worlds (6, 7) and the closed interiors have no latitude: they
+ //  keep the camera-chosen arc in _skyTerms unchanged (see THE SUN TRAVELS).
+ // ###########################################################################
+-const SEASON_YEAR_DAYS   = 28;            // in-game days per year: seven per season
++const SEASON_DAYS_PER_WEEK     = 7;             // cyclical 7-day week repeating on day 8
++const SEASON_MONTH_DAYS        = 28;            // 4 weeks of 7 days per in-game month
++const SEASON_MONTHS_PER_SEASON = 3;             // 4 equal seasons of 3 months each
++const SEASON_YEAR_MONTHS       = 12;
++const SEASON_YEAR_DAYS         = SEASON_MONTH_DAYS * SEASON_YEAR_MONTHS; // 336 in-game days per year
+ const SEASON_EQUINOX_DAY = 79;            // calendar day of the March equinox (0 = 1 January)
+ const SEASON_NAMES = ['SPRING', 'SUMMER', 'AUTUMN', 'WINTER'];
+ const SOLAR_TILT   = 23.44 * Math.PI / 180;
+@@ -66300,10 +66640,29 @@
+   return setSeason(seasonProgress + (Number(days) || 0) / SEASON_YEAR_DAYS);
+ }
+ function lockSeason(on) { seasonLocked = on === undefined ? true : !!on; return seasonLocked; }
++const _worldCal = { yearDay: 1, month: 1, monthDay: 1, weekDay: 1, season: 'SPRING', seasonMonth: 1, hour: 8 };
++function worldCalendar() {
++  const q = _wrapSeason(seasonProgress + 0.125);
++  const yearDay0 = Math.floor(q * SEASON_YEAR_DAYS) % SEASON_YEAR_DAYS;
++  const month0 = Math.floor(yearDay0 / SEASON_MONTH_DAYS) % SEASON_YEAR_MONTHS;
++  const monthDay0 = yearDay0 % SEASON_MONTH_DAYS;
++  const elapsedDays = Math.floor((typeof worldTimeMs === 'number' && Number.isFinite(worldTimeMs) ? worldTimeMs : 0) / DAY_MS);
++  const weekDay0 = ((elapsedDays % SEASON_DAYS_PER_WEEK) + SEASON_DAYS_PER_WEEK) % SEASON_DAYS_PER_WEEK;
++  const h = (typeof worldTimeMs === 'number' && Number.isFinite(worldTimeMs))
++    ? (((worldTimeMs / DAY_MS * 24) % 24) + 24) % 24 : 8;
++  _worldCal.yearDay = yearDay0 + 1;
++  _worldCal.month = month0 + 1;
++  _worldCal.monthDay = monthDay0 + 1;
++  _worldCal.weekDay = weekDay0 + 1;
++  _worldCal.season = seasonName();
++  _worldCal.seasonMonth = (month0 % SEASON_MONTHS_PER_SEASON) + 1;
++  _worldCal.hour = h;
++  return _worldCal;
++}
+ if (typeof window !== 'undefined') {
+   window.setSeason = setSeason; window.setSeasonDay = setSeasonDay;
+   window.advanceSeason = advanceSeason; window.lockSeason = lockSeason;
+-  window.seasonName = seasonName; window.SUN = SUN;
++  window.seasonName = seasonName; window.worldCalendar = worldCalendar; window.SUN = SUN;
+ }
+ 
+ let worldTimeMs   = DAY_MS * (8 / 24);   // replaced by seedWorldClock() on run start
+@@ -77439,9 +77798,10 @@
+     // Tip the new residents' hairline back on the round scalp. This reveals
+     // the forehead from the overhead camera without scaling or moving the head.
+     const scalp=nativeFrames&&CITY3D_GARMENTS[c.eType]?M.postureFrame(p.chestHeading,pitch-.56):headBasis;
+-    if(assetMeshes&&assetMeshes['citizen_hair_'+hair])
++    const custom3DHead=!!(c.cityMesh3D&&(c.cityMesh3D.hairMesh||c.cityMesh3D.hatMesh));
++    if(!custom3DHead&&assetMeshes&&assetMeshes['citizen_hair_'+hair])
+       oval('citizen_hair_'+hair,p.head,headRadius,headRadius,headRadius,hairColor,'civilian_hair',scalp);
+-    if(streetResident && length>0 && hair!==3)
++    if(!custom3DHead&&streetResident && length>0 && hair!==3)
+       oval('city_nape',p.head,headRadius*(length===1?.82:1),headRadius,headRadius,hairColor,'civilian_nape',scalp);
+   }
+   const frontierGarment=FRONTIER3D_GARMENTS[c.eType];
+@@ -77675,6 +78035,11 @@
+         armored,chemist,ninja,cowboy,assetMeshes,
+         hudFaceState:typeof _hudHead==='object'&&_hudHead?_hudHead.state:0
+       });
++    } else if(!c.isPlayer&&c.isCityCivilian&&typeof Player3DRefinement==='object'&&Player3DRefinement&&typeof Player3DRefinement.appendNpcDetailParts==='function') {
++      Player3DRefinement.appendNpcDetailParts({
++        c,p,parts,sockets,palette,basis,hipBasis,headBasis,
++        headRadius,R,widthScale,options,selected,hitFlash,assetMeshes
++      });
+     }
+   }
+   // Socket positions are actor-local, never absolute world coordinates. The
