@@ -1,0 +1,279 @@
+--- /working_dir/c_5fb8db986e96cf7b/snapshots/game.01-update01.js	2026-11-24 04:19:19.045968123 +0000
++++ /working_dir/c_5fb8db986e96cf7b/snapshots/game.02-update02.js	2026-11-24 06:04:17.316751767 +0000
+@@ -22055,20 +22055,29 @@
+ let cityNoise = [], cityPeopleFrame = -99;
+ const STREET_GANGS = Object.freeze({
+   1: Object.freeze({
+-    id: 1, name: 'PURPLE_YELLOW', demo: 'LATINO',
++    id: 1, name: 'PURPLE_YELLOW', title: 'CORONA MORADA', demo: 'LATINO',
+     shirt: [105, 56, 151], accent: [244, 197, 54], pants: [48, 39, 65],
++    hudBg: [53, 41, 68], hudBorder: [244, 197, 54], bubbleBg: [254, 241, 180], bubbleStroke: [64, 39, 85], bubbleText: [43, 29, 55],
++    gunDrawChance: 0.09,
++    labels: Object.freeze(['Show respect', 'Keep moving', 'Press back']),
+     skins: [[176,121,83],[194,143,95],[200,156,112],[220,183,145]],
+     phrases: Object.freeze(["what you iz?", "what you claim?", "you know where you at?", "ey check it out!", "on 4nem bring that ahh over here"])
+   }),
+   2: Object.freeze({
+-    id: 2, name: 'BLACK_RED', demo: 'AFRICAN_AMERICAN',
++    id: 2, name: 'BLACK_RED', title: 'REDLINE CREW', demo: 'AFRICAN_AMERICAN',
+     shirt: [28, 30, 36], accent: [196, 42, 48], pants: [24, 24, 28],
++    hudBg: [32, 26, 30], hudBorder: [214, 54, 60], bubbleBg: [248, 228, 228], bubbleStroke: [120, 24, 30], bubbleText: [36, 16, 18],
++    gunDrawChance: 0.12,
++    labels: Object.freeze(['Dap & vouch', 'Step off', 'Square up']),
+     skins: [[72,46,35],[90,58,42],[103,66,47],[126,80,55]],
+     phrases: Object.freeze(["who you with?", "what block you from?", "hold up, check in.", "you lost out here?", "step over here real quick"])
+   }),
+   3: Object.freeze({
+-    id: 3, name: 'OLIVE_TAN', demo: 'MIXED_AA_LATINO',
++    id: 3, name: 'OLIVE_TAN', title: 'OLIVE BLOCK', demo: 'MIXED_AA_LATINO',
+     shirt: [86, 98, 62], accent: [218, 208, 186], pants: [56, 60, 48],
++    hudBg: [44, 50, 36], hudBorder: [218, 208, 186], bubbleBg: [242, 238, 220], bubbleStroke: [58, 68, 44], bubbleText: [34, 40, 26],
++    gunDrawChance: 0.10,
++    labels: Object.freeze(['Talk peace', 'Walk on', 'Stand ground']),
+     skins: CITY_STREET_SKIN,
+     phrases: Object.freeze(["whose side you on?", "talk to us, who you know?", "watch where you walking.", "check in before you pass.", "ey, hold it right there"])
+   })
+@@ -22101,6 +22110,28 @@
+     bodyW: 25, bodyH: 29, skin: [72, 46, 35], hair: [28, 24, 24], hairStyle: 2, hairLength: 0,
+     clothingStyle: 0, shirt: [28, 30, 36], pants: [24, 24, 28], accent: [196, 42, 48],
+     activity: 'SMOKE', gangId: 2
++  }),
++  // Update #2: 3 unique NPCs anchored to Block #24 (Weekend Night Market & Domino Courtyard).
++  Object.freeze({
++    id: 'U02_HECTOR_MORALES', name: 'Hector "Don Tito" Morales', blockPlan: 24, slot: 0,
++    eType: 'CITY_CITIZEN_M', cityClass: 'PASSIVE', gender: 'M', age: 68, bodyType: 'AVG',
++    bodyW: 21, bodyH: 27, skin: [176, 121, 83], hair: [174, 175, 179], hairStyle: 6, hairLength: 0,
++    clothingStyle: 0, shirt: [213, 206, 180], pants: [83, 66, 51], accent: [146, 124, 95],
++    activity: 'BOTTLE', gangId: 0
++  }),
++  Object.freeze({
++    id: 'U02_KEISHA_VANCE', name: 'Keisha Vance', blockPlan: 24, slot: 1,
++    eType: 'CITY_NEUTRAL_M', cityClass: 'NEUTRAL', gender: 'F', age: 24, bodyType: 'STOCKY',
++    bodyW: 21, bodyH: 28, skin: [103, 66, 47], hair: [32, 27, 26], hairStyle: 5, hairLength: 2,
++    clothingStyle: 1, shirt: [228, 171, 59], pants: [53, 58, 62], accent: [239, 199, 168],
++    activity: 'PHONE', gangId: 0
++  }),
++  Object.freeze({
++    id: 'U02_MARCO_SANTOS', name: 'Marco "Verde" Santos', blockPlan: 24, slot: 2,
++    eType: 'CITY_THUG_M', cityClass: 'THUG', gender: 'M', age: 41, bodyType: 'STOCKY',
++    bodyW: 23, bodyH: 28, skin: [145, 94, 62], hair: [46, 38, 34], hairStyle: 4, hairLength: 1,
++    clothingStyle: 0, shirt: [86, 98, 62], pants: [56, 60, 48], accent: [218, 208, 186],
++    activity: 'SMOKE', gangId: 3
+   })
+ ]);
+ if (typeof window !== 'undefined') {
+@@ -22331,16 +22362,22 @@
+       !shovelActorsVisible(a.leader, player) || streetThugGunThreat(a.leader))) streetThugStopEncounter();
+   return _streetThugActive;
+ }
++function streetThugCheckRadius() {
++  const cal = typeof worldCalendar === 'function' ? worldCalendar() : null;
++  // Weekend nights (Days 5 & 6 of the 7-day cycle) expand street-corner check vigilance.
++  return cal && (cal.weekDay === 5 || cal.weekDay === 6) ? 405 : 360;
++}
+ function streetThugCanChallenge(e) {
+   return streetThugIsGang(e) && streetThugPlayAllowed() && streetThugNight() && !nm0AmbushActive &&
+     e.hp > 0 && !e.dead && !(e.stunTimer > 0) && !(e.panicTimer > 0) && !e.cityStreetFight &&
+     !streetThugCombatProtected(e) && !e.cityThugHostile && !(streetThugGroup(e).cooldown > 0) &&
+-    !boxingActive(player) && Math.hypot(e.x - player.x, e.y - player.y) < 360 &&
++    !boxingActive(player) && Math.hypot(e.x - player.x, e.y - player.y) < streetThugCheckRadius() &&
+     cityCivilianAllowed(e.x, e.y) && cityCivilianAllowed(player.x, player.y) && inView(e.x, e.y, 40) &&
+     shovelActorLOS(e, player) && !streetThugGunThreat(e);
+ }
+ function streetThugBeginEncounter(e) {
+   const groupKey = streetThugGroupKey(e), g = streetThugGroup(e), members = [e];
++  const gangId = streetThugGangId(e), gangDef = STREET_GANGS[gangId] || STREET_GANGS[1];
+   // The civilian budget remains unchanged: a check uses at most four already
+   // resident neighbours, and never spawns an escort in the player's view.
+   for (let i = 0; i < enemiesList.length && members.length < 4; i++) {
+@@ -22350,16 +22387,16 @@
+         Math.hypot(m.x - e.x, m.y - e.y) < 480 && shovelActorsVisible(m, e)) members.push(m);
+   }
+   g.encounters = (g.encounters || 0) + 1;
+-  const gangDef = STREET_GANGS[streetThugGangId(e)] || STREET_GANGS[1];
+   const phrasePool = gangDef.phrases || STREET_THUG_PHRASES;
+   const phrase = phrasePool[(streetThugSeed(groupKey) + g.encounters - 1) % phrasePool.length];
+   for (const m of members) { m.cityThugChecking = true; m.cityPause = 0; }
+-  _streetThugActive = { leader: e, members, phrase, phase: 'APPROACH', ready: false, groupKey };
++  _streetThugActive = { leader: e, members, phrase, phase: 'APPROACH', ready: false, groupKey, gangId };
+ }
+ function chooseStreetThugResponse(choice) {
+   const a = streetThugEncounter();
+   if (!a || !a.ready || !['POSITIVE', 'NEUTRAL', 'NEGATIVE'].includes(choice)) return false;
+   const g = streetThugGroup(a.leader), members = a.members.filter(e => e.hp > 0 && !e.dead && !(e.stunTimer > 0));
++  const gangDef = STREET_GANGS[a.gangId || streetThugGangId(a.leader)] || STREET_GANGS[1];
+   streetThugStopEncounter(choice === 'NEUTRAL' ? 2400 : 1800);
+   if (choice === 'POSITIVE') {
+     g.relationship = 'ALLY';
+@@ -22370,11 +22407,13 @@
+   } else if (choice === 'NEUTRAL') {
+     for (const e of members) e.cityThugWalkAway = 180;
+   } else if (choice === 'NEGATIVE') {
+-    // Exactly one independent district RNG sample for this response. Neither
+-    // walking, drawing speech, nor a later punch can reroll the nine percent.
++    // Exactly one independent district RNG sample for this response.
+     let n = g.rng >>> 0; n ^= n << 13; n ^= n >>> 17; n ^= n << 5; g.rng = (n >>> 0) || 1;
+     g.gunRolls = (g.gunRolls || 0) + 1;
+-    const drawsGun = g.rng / 4294967296 < .09;
++    const cal = typeof worldCalendar === 'function' ? worldCalendar() : null;
++    const summerBoost = cal && cal.season === 'SUMMER' ? 0.02 : 0;
++    const gunChance = (gangDef.gunDrawChance || 0.09) + summerBoost;
++    const drawsGun = g.rng / 4294967296 < gunChance;
+     for (let i = 0; i < members.length; i++) {
+       const e = members[i]; e.cityThugHostile = true; e.cityThugHostileTicks = 1800;
+       e.cityThugGunDrawn = drawsGun && i === 0; streetThugSetDisposition(e);
+@@ -31733,23 +31772,28 @@
+   const encounter=streetThugEncounter();if(!encounter)return;
+   const e=encounter.leader,sx=(e.x-camX)*zoom,sy=(e.y-camY)*zoom;
+   if(!inView(e.x,e.y,100))return;
++  const gangDef=STREET_GANGS[encounter.gangId||streetThugGangId(e)]||STREET_GANGS[1];
++  const bBg=gangDef.bubbleBg||[254,241,180],bSt=gangDef.bubbleStroke||[64,39,85],bTx=gangDef.bubbleText||[43,29,55];
++  const hBg=gangDef.hudBg||[53,41,68],hBd=gangDef.hudBorder||[238,201,85];
+   push();textFont('sans-serif');textStyle(NORMAL);textSize(12);textAlign(CENTER,CENTER);
+   const bubbleW=Math.min(width-24,Math.max(120,textWidth(encounter.phrase)+28));
+   const bx=Math.max(12,Math.min(width-bubbleW-12,sx-bubbleW/2));
+   const by=Math.max(12,Math.min(height-(encounter.ready?215:54),sy-68*zoom-34));
+-  stroke(64,39,85);strokeWeight(1.6);fill(254,241,180);rect(bx,by,bubbleW,34,8);
++  stroke(bSt[0],bSt[1],bSt[2]);strokeWeight(1.6);fill(bBg[0],bBg[1],bBg[2]);rect(bx,by,bubbleW,34,8);
+   triangle(Math.max(bx+10,Math.min(bx+bubbleW-10,sx))-5,by+34,
+     Math.max(bx+10,Math.min(bx+bubbleW-10,sx))+5,by+34,sx,by+42);
+-  noStroke();fill(43,29,55);text(encounter.phrase,bx+bubbleW/2,by+17);
++  noStroke();fill(bTx[0],bTx[1],bTx[2]);text(encounter.phrase,bx+bubbleW/2,by+17);
+   if(encounter.ready){
+-    const buttons=streetThugDialogueButtons(),labels=['Make friends','Walk away','Fight'];
+-    fill(25,23,30,230);rect(buttons[0].x-8,height-163,buttons[2].x+buttons[2].w-buttons[0].x+16,90,9);
+-    fill(235,224,177);textSize(11);text(connectedGamepad()?'D-PAD · A CONFIRM · B WALK AWAY':window.isDesktop?'RESPOND · 1 / 2 / 3':'RESPOND',width/2,height-150);
++    const buttons=streetThugDialogueButtons(),labels=gangDef.labels||['Make friends','Walk away','Fight'];
++    const title=(gangDef.title||'STREET CREW')+' · '+(connectedGamepad()?'D-PAD · A CONFIRM · B WALK AWAY':window.isDesktop?'RESPOND · 1 / 2 / 3':'RESPOND');
++    fill(20,20,26,232);rect(buttons[0].x-8,height-163,buttons[2].x+buttons[2].w-buttons[0].x+16,90,9);
++    fill(hBd[0],hBd[1],hBd[2]);textSize(11);text(title,width/2,height-150);
+     for(let i=0;i<buttons.length;i++){
+-      const b=buttons[i];stroke(i===_cityStreetSelection?238:133,i===_cityStreetSelection?201:106,i===_cityStreetSelection?85:155);
+-      strokeWeight(i===_cityStreetSelection?2:1);fill(53,41,68);rect(b.x,b.y,b.w,b.h,6);
+-      noStroke();fill(249,229,158);textSize(Math.min(12,b.w/8));text(b.response,b.x+b.w/2,b.y+17);
+-      fill(216,207,226);textSize(10);text(labels[i],b.x+b.w/2,b.y+36);
++      const b=buttons[i],sel=i===_cityStreetSelection;
++      stroke(sel?hBd[0]:118,sel?hBd[1]:116,sel?hBd[2]:126);
++      strokeWeight(sel?2.2:1);fill(hBg[0],hBg[1],hBg[2]);rect(b.x,b.y,b.w,b.h,6);
++      noStroke();fill(hBd[0],hBd[1],hBd[2]);textSize(Math.min(12,b.w/8));text(b.response,b.x+b.w/2,b.y+17);
++      fill(224,222,228);textSize(10);text(labels[i],b.x+b.w/2,b.y+36);
+     }
+   }
+   pop();
+@@ -41527,10 +41571,12 @@
+ // projectile cover identical to the projected architecture; courtyards are air.
+ // Sequential unique authored city blocks (Plan ID 23+ — one new block per update).
+ // Update #1 (Plan 23): Parkside Soccer & Dining Commons (cx=4, cy=6, or cy=7 if canal).
++// Update #2 (Plan 24): Weekend Night Market & Domino Courtyard (cx=-5, cy=6, or cy=7 if canal).
+ function cityUniqueBlockPlan(cx, cy) {
+-  if (cx === 4 && !cityHasCanal(1, cy)) {
++  if (!cityHasCanal(1, cy)) {
+     const targetCy = cityHasCanal(1, 6) ? 7 : 6;
+-    if (cy === targetCy) return 23;
++    if (cx === 4 && cy === targetCy) return 23;
++    if (cx === -5 && cy === targetCy) return 24;
+   }
+   return null;
+ }
+@@ -41578,6 +41624,9 @@
+   return cityBlockPlan(cx, cy, zone);
+ }
+ function cityRecreationCourtBounds(cx,cy) {
++  const unique=cityUniqueBlockPlan(cx,cy);
++  if(unique===23)return {x:cx*CHUNK_W+600,y:cy*CHUNK_W+700,w:420,h:500};
++  if(unique===24)return {x:cx*CHUNK_W+600,y:cy*CHUNK_W+630,w:440,h:420};
+   const zone=cityZoneAt(1,cx*CHUNK_W,cy*CHUNK_W);
+   if(!cityOuterExpansionAllowed(cx,cy)||cityDistrictGroundPlan(cx,cy,zone)!==13)return null;
+   const orientation=chunkHash(1,cx,cy,8175)>>>0;
+@@ -41759,6 +41808,50 @@
+     }
+     return;
+   }
++  if(plan===24){
++    // Block #24: Weekend Night Market & Domino Courtyard (Bodega + Soul Grill + Music/Barber Row + Domino Plaza)
++    const addHall=(dx,dy,w,h,name,venue,arch,style,rise,face=1)=>{
++      const x=ox+600+dx,y=oy+600+dy;
++      if(nearAnchor(x,y,Math.max(w,h)/2+130))return;
++      const b={x,y,w,h,isBlockBuilding:true,cityArchitecture:arch,cityPlan:24,
++        cityVenue:venue,cityVenueName:name,cityVenueSecondary:false,cityFrontSign:face,
++        style,cityStoreys:2,cityAccent:rngInt(rng,0,4),_rise:rise,details:[]};
++      b.cityEntrance={x:b.x,y:b.y+face*(h/2+26),face};
++      solid.push(b);
++    };
++    // North cultural market halls & East/West arcade stalls framing the domino courtyard
++    addHall(-235,-330,240,140,'BODEGA DEL SOL','RESTAURANT',16,2,28,1);
++    addHall(235,-330,240,140,'SMOKE & SOUL GRILL','RESTAURANT',17,0,30,1);
++    addHall(-345,75,130,360,'BARBERIA & VINYL','LOUNGE',18,3,26,1);
++    addHall(345,75,130,360,'MERCADO NOCTURNO','BAR',17,1,26,1);
++    //Venue signage
++    furnish(-110,-245,26,18,'CITYVENUESIGN',{cityVenueLabel:'BODEGA',cityVenueName:'BODEGA DEL SOL'});
++    furnish(110,-245,26,18,'CITYVENUESIGN',{cityVenueLabel:'GRILL',cityVenueName:'SMOKE & SOUL GRILL'});
++    furnish(-255,-125,26,18,'CITYVENUESIGN',{cityVenueLabel:'VINYL',cityVenueName:'BARBERIA & VINYL'});
++    furnish(255,-125,26,18,'CITYVENUESIGN',{cityVenueLabel:'MARKET',cityVenueName:'MERCADO NOCTURNO'});
++    // Central Domino Courtyard tables (2x2 social cluster) + spectator benches
++    for(const dx of [-115,115])for(const dy of [-25,125]){
++      furnish(dx,dy,58,58,'CITYCAFETABLE',{cityVenue:'DOMINO'});
++    }
++    for(const dx of [-145,145]){
++      furnish(dx,-150,84,26,'BENCH',{cityVenue:'DOMINO'});
++      furnish(dx,255,84,26,'BENCH',{cityVenue:'DOMINO'});
++    }
++    // Market crate stacks & terrace planters framing the south archway entrance
++    for(const side of [-1,1]){
++      furnish(side*235,335,62,62,'TERRACEPLANTER');
++      furnish(side*335,320,44,44,'CRATE');
++    }
++    if(decor){
++      for(const [dx,dy] of [[-380,-195],[380,-195],[-380,385],[380,385],[-155,390],[155,390]]){
++        const x=ox+600+dx,y=oy+600+dy;
++        if(nearAnchor(x,y,90)||!solidsClearAt(solid,x,y,18,18,22))continue;
++        solid.push({x,y,w:18,h:18,isTreeTrunk:true,cityPlan:24});
++        decor.push({t:'TREE',x,y,s:0.85+rng()*0.2,r:rng()*TWO_PI,c:rng()});
++      }
++    }
++    return;
++  }
+ }
+ function buildCityLeisureDistrict(solid,ox,oy,plan,nearAnchor) {
+   const cx=ox/CHUNK_W,cy=oy/CHUNK_W,orientation=chunkHash(1,cx,cy,8175)>>>0;
+@@ -41914,6 +42007,29 @@
+     g.rect(ox+548,oy+903,104,28);
+     g.noStroke();
+     g.fill(236,240,228); g.ellipse(ox+600,oy+700,6,6);
++  }else if(plan===24){
++    // Block #24: Warm terracotta & cobblestone market court with central domino plaza mosaic
++    pad(175,180,850,840,[138,124,108]);
++    // North market hall apron & East/West stall colonnade runners
++    pad(195,195,810,210,[168,146,118]);
++    pad(195,415,155,540,[156,136,112]);
++    pad(850,415,155,540,[156,136,112]);
++    // Central Domino Courtyard checkerboard mosaic apron (x: 375..825, y: 430..870)
++    pad(375,430,450,440,[182,164,132]);
++    g.fill(152,92,68); g.rect(ox+395,oy+450,410,400,8);
++    g.fill(196,178,144); g.rect(ox+411,oy+466,378,368,6);
++    // Decorative compass & domino court tile lines
++    g.stroke(118,88,68,135); g.strokeWeight(2);
++    for(let k=435;k<=765;k+=55) g.line(ox+k,oy+468,ox+k,oy+832);
++    for(let k=490;k<=810;k+=55) g.line(ox+413,oy+k,ox+787,oy+k);
++    g.noStroke();
++    // Center domino medallion emblem
++    g.fill(86,98,62); g.rect(ox+556,oy+606,88,88,6);
++    g.fill(228,218,192); g.rect(ox+564,oy+614,72,72,4);
++    g.stroke(56,60,48); g.strokeWeight(2.5);
++    g.line(ox+568,oy+650,ox+632,oy+650);
++    g.noStroke(); g.fill(56,60,48);
++    for(const [px,py] of [[582,630],[600,630],[618,630],[586,668],[614,668]]) g.ellipse(ox+px,oy+py,6,6);
+   }else if(plan>=17){
+     if(plan===20){
+       pad(330,430,540,560,[62,115,111]);pad(390,470,420,480,[57,99,155]);
+@@ -42527,7 +42643,9 @@
+     const downtown=cityDowntownBlockPlan(ox/CHUNK_W,oy/CHUNK_W);
+     if(downtown!==null)return downtown===16?'PARK':'COMMERCIAL';
+     if(cityLeisureBlockPlan(ox/CHUNK_W,oy/CHUNK_W)!==null)return 'COMMERCIAL';
+-    if(cityUniqueBlockPlan(ox/CHUNK_W,oy/CHUNK_W)===23)return 'PARK';
++    const unique=cityUniqueBlockPlan(ox/CHUNK_W,oy/CHUNK_W);
++    if(unique===23)return 'PARK';
++    if(unique===24)return 'COMMERCIAL';
+   }
+   const n = bnoise(biome, ox, oy, 0.00035);
+   if (n < 0.20) return "PARK";
