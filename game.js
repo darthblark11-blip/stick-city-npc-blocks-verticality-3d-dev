@@ -22053,12 +22053,111 @@ const CITY_SKIN = [[103,66,47],[176,121,83],[239,199,168]];
 const CITY_STREET_SKIN = [[72,46,35],[103,66,47],[145,94,62],[176,121,83],[200,156,112],[220,183,145],[239,199,168]];
 const CITY_NM0_CLEARANCE = 3000; // HUD distances use 10 world units per metre.
 let cityNoise = [], cityPeopleFrame = -99;
-function cityAppearance(e, seed) {
+const STREET_GANGS = Object.freeze({
+  1: Object.freeze({
+    id: 1, name: 'PURPLE_YELLOW', demo: 'LATINO',
+    shirt: [105, 56, 151], accent: [244, 197, 54], pants: [48, 39, 65],
+    skins: [[176,121,83],[194,143,95],[200,156,112],[220,183,145]],
+    phrases: Object.freeze(["what you iz?", "what you claim?", "you know where you at?", "ey check it out!", "on 4nem bring that ahh over here"])
+  }),
+  2: Object.freeze({
+    id: 2, name: 'BLACK_RED', demo: 'AFRICAN_AMERICAN',
+    shirt: [28, 30, 36], accent: [196, 42, 48], pants: [24, 24, 28],
+    skins: [[72,46,35],[90,58,42],[103,66,47],[126,80,55]],
+    phrases: Object.freeze(["who you with?", "what block you from?", "hold up, check in.", "you lost out here?", "step over here real quick"])
+  }),
+  3: Object.freeze({
+    id: 3, name: 'OLIVE_TAN', demo: 'MIXED_AA_LATINO',
+    shirt: [86, 98, 62], accent: [218, 208, 186], pants: [56, 60, 48],
+    skins: CITY_STREET_SKIN,
+    phrases: Object.freeze(["whose side you on?", "talk to us, who you know?", "watch where you walking.", "check in before you pass.", "ey, hold it right there"])
+  })
+});
+const CITY_BODY_TYPES = Object.freeze([
+  Object.freeze({ id: 'SLIM',   w: 19, h: 27 }),
+  Object.freeze({ id: 'AVG',    w: 21, h: 27 }),
+  Object.freeze({ id: 'STOCKY', w: 23, h: 28 }),
+  Object.freeze({ id: 'BROAD',  w: 25, h: 29 })
+]);
+// Update #1: First 3 unique NPCs anchored to Block #23 (Parkside Soccer & Dining Commons).
+const CITY_UNIQUE_NPCS = Object.freeze([
+  Object.freeze({
+    id: 'U01_MATEO_VEGA', name: 'Mateo "El Profe" Vega', blockPlan: 23, slot: 0,
+    eType: 'CITY_CITIZEN_M', cityClass: 'PASSIVE', gender: 'M', age: 62, bodyType: 'STOCKY',
+    bodyW: 24, bodyH: 28, skin: [194, 143, 95], hair: [176, 178, 182], hairStyle: 1, hairLength: 0,
+    clothingStyle: 0, shirt: [91, 129, 80], pants: [131, 115, 90], accent: [218, 208, 186],
+    activity: 'PHONE', gangId: 0
+  }),
+  Object.freeze({
+    id: 'U01_NADIA_BROOKS', name: 'Nadia Brooks', blockPlan: 23, slot: 1,
+    eType: 'CITY_NEUTRAL_M', cityClass: 'NEUTRAL', gender: 'F', age: 29, bodyType: 'SLIM',
+    bodyW: 19, bodyH: 27, skin: [90, 58, 42], hair: [32, 27, 26], hairStyle: 3, hairLength: 2,
+    clothingStyle: 1, shirt: [188, 82, 59], pants: [46, 65, 91], accent: [228, 171, 59],
+    activity: 'BOTTLE', gangId: 0
+  }),
+  Object.freeze({
+    id: 'U01_DARIUS_CARTER', name: 'Darius "D-Loc" Carter', blockPlan: 23, slot: 2,
+    eType: 'CITY_THUG_M', cityClass: 'THUG', gender: 'M', age: 34, bodyType: 'BROAD',
+    bodyW: 25, bodyH: 29, skin: [72, 46, 35], hair: [28, 24, 24], hairStyle: 2, hairLength: 0,
+    clothingStyle: 0, shirt: [28, 30, 36], pants: [24, 24, 28], accent: [196, 42, 48],
+    activity: 'SMOKE', gangId: 2
+  })
+]);
+if (typeof window !== 'undefined') {
+  window.STREET_GANGS = STREET_GANGS;
+  window.CITY_UNIQUE_NPCS = CITY_UNIQUE_NPCS;
+}
+function streetThugGangIdForGroup(groupKey) {
+  return (streetThugSeed(String(groupKey || '0,0')) % 3) + 1;
+}
+function streetThugGangId(e) {
+  if (!e) return 1;
+  if (e.cityGangId === 1 || e.cityGangId === 2 || e.cityGangId === 3) return e.cityGangId;
+  return (e.cityGangId = streetThugGangIdForGroup(streetThugGroupKey(e)));
+}
+function cityUniqueNpcSpec(cx, cy, slot) {
+  const plan = typeof cityUniqueBlockPlan === 'function' ? cityUniqueBlockPlan(cx, cy) : null;
+  if (plan === null) return null;
+  for (let i = 0; i < CITY_UNIQUE_NPCS.length; i++) {
+    const u = CITY_UNIQUE_NPCS[i];
+    if (u.blockPlan === plan && u.slot === slot) return u;
+  }
+  return null;
+}
+function applyCityUniqueNpc(e, spec) {
+  if (!e || !spec) return;
+  e.cityUniqueNpcId = spec.id;
+  e.cityNpcName = spec.name;
+  e.cityGender = spec.gender;
+  e.cityAge = spec.age;
+  e.cityBodyType = spec.bodyType;
+  e.cityClass = spec.cityClass;
+  e.bodyW = spec.bodyW; e.bodyH = spec.bodyH;
+  e.skinCol = color(...spec.skin);
+  e.hairCol = color(...spec.hair);
+  e.hairStyle = spec.hairStyle;
+  e.cityHairLength = spec.hairLength;
+  e.clothingStyle = spec.clothingStyle;
+  e.shirtCol = color(...spec.shirt);
+  e.pantsCol = color(...spec.pants);
+  e.cityAccentCol = color(...spec.accent);
+  if (spec.gangId) e.cityGangId = spec.gangId;
+  if (e.cityClass !== "PASSIVE") {
+    e.cityActivity = { kind: spec.activity || "PHONE", phase: "WAIT", timeMs: 0, durationMs: 2200 + ((e.citySeed || 0) % 5400), cycle: 0 };
+  }
+}
+function cityAppearance(e, seed, cx, cy) {
   let n = seed >>> 0; const pick = a => { n=(n+0x6D2B79F5)|0;let t=Math.imul(n^(n>>>15),1|n);t^=t+Math.imul(t^(t>>>7),61|t);return a[Math.floor(((t^(t>>>14))>>>0)/4294967296*a.length)]; };
   e.isCityCivilian=true; e.isNeutral=true; e.isFriendly=true; e.isUnarmed=true; e.isArmed=false;
-  e.bodyW=e.eType===CITY_CIVILIANS[1]?19:21; e.bodyH=27;
+  e.cityGender = e.eType === CITY_CIVILIANS[1] ? 'F' : (pick([0,1,2,3]) === 0 && e.eType !== 'CITY_THUG_M' ? 'F' : 'M');
+  e.cityAge = 20 + (pick([0,1,2,3,4,5,6,7,8,9,10]) * 5); // 20..70
+  const body = pick(CITY_BODY_TYPES);
+  e.cityBodyType = body.id;
+  e.bodyW = e.cityGender === 'F' ? Math.max(18, body.w - 2) : body.w;
+  e.bodyH = body.h;
   e.skinCol=color(...pick(CITY_SKIN));
-  e.hairCol=color(...pick([[32,27,26],[76,45,30],[146,78,39],[216,180,99],[174,175,179]]));
+  const baseHair = e.cityAge >= 55 ? pick([[174,175,179],[152,154,158],[112,108,106]]) : pick([[32,27,26],[76,45,30],[146,78,39],[216,180,99],[174,175,179]]);
+  e.hairCol=color(...baseHair);
   e.hairStyle=pick([0,1,2,3,4,5,6]); e.clothingStyle=pick([0,1,2,3]);
   e.shirtCol=color(...pick([[40,139,163],[228,171,59],[153,71,102],[91,129,80],[213,206,180],[72,91,143],[188,82,59],[101,83,136]]));
   e.pantsCol=color(...pick([[46,65,91],[83,66,51],[53,58,62],[131,115,90]]));
@@ -22066,9 +22165,17 @@ function cityAppearance(e, seed) {
   e.citySeed=seed>>>0;
   e.cityClass=e.eType==="CITY_THUG_M"?"THUG":e.eType==="CITY_NEUTRAL_M"?"NEUTRAL":"PASSIVE";
   if(e.cityClass!=="PASSIVE"){
-    e.bodyW=22;e.bodyH=28;e.cityHairLength=pick([0,1,2]);e.clothingStyle=pick([0,1]);
+    e.cityHairLength=pick([0,1,2]);e.clothingStyle=pick([0,1]);
     if(e.cityClass==="NEUTRAL")e.skinCol=color(...pick(CITY_STREET_SKIN));
-    else {e.skinCol=color(194,143,95);e.shirtCol=color(105,56,151);e.pantsCol=color(48,39,65);e.cityAccentCol=color(244,197,54);}
+    else {
+      if (Number.isFinite(cx) && Number.isFinite(cy)) { e.cityCx = cx; e.cityCy = cy; }
+      const gang = STREET_GANGS[streetThugGangId(e)] || STREET_GANGS[1];
+      e.cityGangId = gang.id;
+      e.skinCol = color(...pick(gang.skins));
+      e.shirtCol = color(...gang.shirt);
+      e.pantsCol = color(...gang.pants);
+      e.cityAccentCol = color(...gang.accent);
+    }
     e.cityActivity={kind:e.cityClass==="THUG"?"SMOKE":pick(["PHONE","SMOKE","BOTTLE"]),phase:"WAIT",
       timeMs:0,durationMs:1800+(seed%7200),cycle:0};
   }
@@ -22243,7 +22350,9 @@ function streetThugBeginEncounter(e) {
         Math.hypot(m.x - e.x, m.y - e.y) < 480 && shovelActorsVisible(m, e)) members.push(m);
   }
   g.encounters = (g.encounters || 0) + 1;
-  const phrase = STREET_THUG_PHRASES[(streetThugSeed(groupKey) + g.encounters - 1) % STREET_THUG_PHRASES.length];
+  const gangDef = STREET_GANGS[streetThugGangId(e)] || STREET_GANGS[1];
+  const phrasePool = gangDef.phrases || STREET_THUG_PHRASES;
+  const phrase = phrasePool[(streetThugSeed(groupKey) + g.encounters - 1) % phrasePool.length];
   for (const m of members) { m.cityThugChecking = true; m.cityPause = 0; }
   _streetThugActive = { leader: e, members, phrase, phase: 'APPROACH', ready: false, groupKey };
 }
@@ -22374,13 +22483,15 @@ function updateStreetThug(e) {
 function streetThugRecord(e) {
   if (!streetThugIsGang(e)) return {};
   const g = streetThugGroup(e);
-  return { streetThugGroup: streetThugGroupKey(e), streetThugRelationship: g.relationship,
+  return { streetThugGroup: streetThugGroupKey(e), streetThugGangId: streetThugGangId(e),
+    streetThugRelationship: g.relationship,
     streetThugCooldown: g.cooldown || 0, streetThugHostile: !!e.cityThugHostile,
     streetThugHostileTicks: e.cityThugHostileTicks || 0, streetThugGunDrawn: !!e.cityThugGunDrawn };
 }
 function restoreStreetThugRecord(e, old = null) {
   if (!streetThugIsGang(e)) return;
   if (old && typeof old.streetThugGroup === 'string') e.cityThugGroup = old.streetThugGroup;
+  if (old && (old.streetThugGangId === 1 || old.streetThugGangId === 2 || old.streetThugGangId === 3)) e.cityGangId = old.streetThugGangId;
   const g = streetThugGroup(e);
   if (old && old.streetThugRelationship === 'ALLY') g.relationship = 'ALLY';
   if (old) g.cooldown = Math.max(g.cooldown || 0, Math.max(0, Math.min(3600, Number(old.streetThugCooldown) || 0)));
@@ -22508,9 +22619,13 @@ function refreshCityPeople(mgr,pcx,pcy) {
       if(Math.hypot(point.x-player.x,point.y-player.y)>3000)continue;
       if(!cityPersonOffscreen(point.x,point.y)||(isCiv&&(!cityCivilianAllowed(point.x,point.y)||!cityCivilianBattleSafe(point.x,point.y)))||
          (!isCiv&&hostileSpawnExcluded(1,point.x,point.y,60)))continue;
-      const e=new Character(point.x,point.y,false,isCiv?cityCivilianType(cx,cy,n,old):"NM0_CITY_GUARD");
-      if(isCiv)cityAppearance(e,old&&Number.isFinite(old.citySeed)?old.citySeed:seed);
+      const uniqueNpc=isCiv?cityUniqueNpcSpec(cx,cy,n):null;
+      const e=new Character(point.x,point.y,false,isCiv?(uniqueNpc?uniqueNpc.eType:cityCivilianType(cx,cy,n,old)):"NM0_CITY_GUARD");
       e.cityPersonKey=k;e.cityCx=cx;e.cityCy=cy;e.cityDistance=old&&old.d!==undefined?old.d:d;
+      if(isCiv){
+        cityAppearance(e,old&&Number.isFinite(old.citySeed)?old.citySeed:seed,cx,cy);
+        if(uniqueNpc)applyCityUniqueNpc(e,uniqueNpc);
+      }
       restoreStreetThugRecord(e,old);
       if(e.checkCol(e.x,e.y))continue;
       if(!isCiv){const other=enemiesList.find(g=>g.isCityPatrol&&g.cityCx===cx&&g.cityCy===cy&&g.cityFormation);
@@ -41410,11 +41525,22 @@ function cityTennisCourtBounds(cx,cy) {
 
 // Twenty-three street-address plans. Rectangular wings keep collision, occlusion and
 // projectile cover identical to the projected architecture; courtyards are air.
+// Sequential unique authored city blocks (Plan ID 23+ — one new block per update).
+// Update #1 (Plan 23): Parkside Soccer & Dining Commons (cx=4, cy=6, or cy=7 if canal).
+function cityUniqueBlockPlan(cx, cy) {
+  if (cx === 4 && !cityHasCanal(1, cy)) {
+    const targetCy = cityHasCanal(1, 6) ? 7 : 6;
+    if (cy === targetCy) return 23;
+  }
+  return null;
+}
 function cityBlockPlan(cx, cy, zone) {
   const downtown=cityDowntownBlockPlan(cx,cy);
   if(downtown!==null)return downtown;
   const leisure=cityLeisureBlockPlan(cx,cy);
   if(leisure!==null)return leisure;
+  const unique=cityUniqueBlockPlan(cx,cy);
+  if(unique!==null)return unique;
   const n = chunkHash(1, cx, cy, 8173) >>> 0;
   const expansion = chunkHash(1, cx, cy, 8231) >>> 0;
   if (cityOuterExpansionAllowed(cx,cy) && expansion % 5 < 2)
@@ -41445,6 +41571,8 @@ function cityDistrictGroundPlan(cx, cy, zone) {
   if(downtown!==null)return downtown;
   const leisure=cityLeisureBlockPlan(cx,cy);
   if(leisure!==null)return leisure;
+  const unique=cityUniqueBlockPlan(cx,cy);
+  if(unique!==null)return unique;
   if (zone === 'INDUSTRIAL') return cityIndustrialParking(cx,cy) ? null : cityBlockPlan(cx,cy,zone);
   if (zone !== 'RESIDENTIAL' && zone !== 'COMMERCIAL') return null;
   return cityBlockPlan(cx, cy, zone);
@@ -41457,6 +41585,7 @@ function cityRecreationCourtBounds(cx,cy) {
 }
 function buildCityDistrict(solid, ox, oy, zone, nearAnchor, planOverride = null) {
   const plan = planOverride === null ? cityBlockPlan(ox / CHUNK_W, oy / CHUNK_W, zone) : planOverride;
+  if(plan>=23){buildCityUniqueBlock(solid,null,ox,oy,plan,nearAnchor);return;}
   if(plan>=17){buildCityLeisureDistrict(solid,ox,oy,plan,nearAnchor);return;}
   const rng = makeRng(chunkHash(1, ox / CHUNK_W, oy / CHUNK_W, 8174));
   const orientation=chunkHash(1,ox/CHUNK_W,oy/CHUNK_W,8175)>>>0;
@@ -41580,6 +41709,57 @@ function buildCityDowntownPark(solid,decor,ox,oy,nearAnchor) {
 // An address is a venue, not a generic roof with a different label. The public
 // door faces a generous court; all secondary masses and furniture leave its
 // central approach open. Entrance data is ready for an interior scene later.
+function buildCityUniqueBlock(solid,decor,ox,oy,plan,nearAnchor) {
+  const cx=ox/CHUNK_W,cy=oy/CHUNK_W;
+  const rng=makeRng(chunkHash(1,cx,cy,8311));
+  const furnish=(dx,dy,w,h,propType,extra={})=>{
+    const x=ox+600+dx,y=oy+600+dy;
+    if(nearAnchor(x,y,Math.max(w,h)/2+90)||!solidsClearAt(solid,x,y,w,h,16))return;
+    solid.push({x,y,w,h,isBiomeProp:true,propType,cityPlan:plan,tint:rng(),...extra});
+  };
+  if(plan===23){
+    // Block #23: Parkside Soccer & Dining Commons (Park + Soccer Field + Restaurants + Picnic Areas)
+    const addEatery=(dx,dy,w,h,name)=>{
+      const x=ox+600+dx,y=oy+600+dy;
+      if(nearAnchor(x,y,Math.max(w,h)/2+130))return;
+      const b={x,y,w,h,isBlockBuilding:true,cityArchitecture:16,cityPlan:23,
+        cityVenue:'RESTAURANT',cityVenueName:name,cityVenueSecondary:false,cityFrontSign:1,
+        style:2,cityStoreys:1,cityAccent:rngInt(rng,0,4),_rise:24,details:[]};
+      b.cityEntrance={x:b.x,y:b.y+h/2+26,face:1};
+      solid.push(b);
+    };
+    // Two parkside restaurants flanking the north promenade
+    addEatery(-245,-335,230,130,'PARKSIDE GRILL');
+    addEatery(245,-335,230,130,'LA CANCHA CAFE');
+    // Restaurant patio seating & signage
+    for(const dx of [-300,-190,190,300]) furnish(dx,-215,54,54,'CITYCAFETABLE',{cityVenue:'RESTAURANT'});
+    for(const dx of [-380,380]) furnish(dx,-265,56,56,'TERRACEPLANTER');
+    furnish(-110,-255,26,18,'CITYVENUESIGN',{cityVenueLabel:'GRILL',cityVenueName:'PARKSIDE GRILL'});
+    furnish(110,-255,26,18,'CITYVENUESIGN',{cityVenueLabel:'CAFE',cityVenueName:'LA CANCHA CAFE'});
+    // Central soccer field goals (north & south) + team sideline benches
+    furnish(0,-135,128,8,'CITYTENNISNET',{cityVenue:'SOCCER'});
+    furnish(0,335,128,8,'CITYTENNISNET',{cityVenue:'SOCCER'});
+    for(const dy of [30,170]) {
+      furnish(-225,dy,84,26,'BENCH',{cityVenue:'SOCCER'});
+      furnish(225,dy,84,26,'BENCH',{cityVenue:'SOCCER'});
+    }
+    // East & West shaded picnic groves
+    for(const side of [-1,1]) {
+      furnish(side*335,15,58,58,'CITYCAFETABLE',{cityVenue:'PICNIC'});
+      furnish(side*335,155,58,58,'CITYCAFETABLE',{cityVenue:'PICNIC'});
+      furnish(side*335,295,84,26,'BENCH',{cityVenue:'PICNIC'});
+    }
+    if(decor){
+      for(const [dx,dy] of [[-385,-70],[385,-70],[-385,95],[385,95],[-385,250],[385,250],[-280,385],[280,385]]){
+        const x=ox+600+dx,y=oy+600+dy;
+        if(nearAnchor(x,y,90)||!solidsClearAt(solid,x,y,18,18,22))continue;
+        solid.push({x,y,w:18,h:18,isTreeTrunk:true,cityPlan:23});
+        decor.push({t:'TREE',x,y,s:0.88+rng()*0.22,r:rng()*TWO_PI,c:rng()});
+      }
+    }
+    return;
+  }
+}
 function buildCityLeisureDistrict(solid,ox,oy,plan,nearAnchor) {
   const cx=ox/CHUNK_W,cy=oy/CHUNK_W,orientation=chunkHash(1,cx,cy,8175)>>>0;
   const mx=orientation&1?-1:1,my=orientation&2?-1:1;
@@ -41707,6 +41887,33 @@ function bakeCityDistrictGround(g, ox, oy, plan) {
     g.stroke(75,92,94,105);g.strokeWeight(2);
     for(let x=200;x<1040;x+=56)joint(x,565,x,635);
     g.noStroke();
+  }else if(plan===23){
+    // Park lawn base
+    g.fill(58,104,66); g.rect(ox+168,oy+168,864,864,14);
+    // North restaurant patio promenade & central connector walk
+    pad(190,190,820,245,[175,163,136]);
+    pad(556,435,88,585,[168,159,134]);
+    pad(190,565,820,66,[168,159,134]);
+    // East & West picnic grove pads
+    pad(212,560,126,390,[148,136,108]);
+    pad(862,560,126,390,[148,136,108]);
+    // Central Soccer Pitch (x: 420..780, y: 465..935) with alternating mowed turf stripes
+    g.fill(54,126,64); g.rect(ox+412,oy+457,376,486,6);
+    for(let s=0;s<8;s++){
+      g.fill(s%2===0?62:52, s%2===0?138:120, s%2===0?70:60);
+      g.rect(ox+424,oy+469+s*57.75,352,57.75);
+    }
+    // Crisp white soccer pitch markings
+    g.stroke(236,240,228); g.strokeWeight(3); g.noFill();
+    g.rect(ox+424,oy+469,352,462);
+    g.line(ox+424,oy+700,ox+776,oy+700);
+    g.ellipse(ox+600,oy+700,88,88);
+    g.rect(ox+504,oy+469,192,72);
+    g.rect(ox+548,oy+469,104,28);
+    g.rect(ox+504,oy+859,192,72);
+    g.rect(ox+548,oy+903,104,28);
+    g.noStroke();
+    g.fill(236,240,228); g.ellipse(ox+600,oy+700,6,6);
   }else if(plan>=17){
     if(plan===20){
       pad(330,430,540,560,[62,115,111]);pad(390,470,420,480,[57,99,155]);
@@ -42320,6 +42527,7 @@ function cityZoneAt(biome, ox, oy) {
     const downtown=cityDowntownBlockPlan(ox/CHUNK_W,oy/CHUNK_W);
     if(downtown!==null)return downtown===16?'PARK':'COMMERCIAL';
     if(cityLeisureBlockPlan(ox/CHUNK_W,oy/CHUNK_W)!==null)return 'COMMERCIAL';
+    if(cityUniqueBlockPlan(ox/CHUNK_W,oy/CHUNK_W)===23)return 'PARK';
   }
   const n = bnoise(biome, ox, oy, 0.00035);
   if (n < 0.20) return "PARK";
@@ -47276,6 +47484,8 @@ function generateChunkContent(biome, cx, cy, forestBaseOnly = false, forestStand
           }
         }
 
+      } else if (biome===1 && cityUniqueBlockPlan(cx,cy)!==null) {
+        buildCityUniqueBlock(solid,decor,ox,oy,cityUniqueBlockPlan(cx,cy),nearAnchor);
       } else if (biome===1 && cityDowntownBlockPlan(cx,cy)===16) {
         buildCityDowntownPark(solid,decor,ox,oy,nearAnchor);
       } else if (hasCivicTerrace(biome, cx, cy)) {
@@ -65989,7 +66199,8 @@ function drawClimateReadout() {
   if (SUN.solar) {
     const deg = Math.round(Math.abs(SUN.lat * 180 / Math.PI));
     fill(200, 214, 230); textSize(10);
-    text(seasonName() + "  " + deg + "°" + (SUN.lat >= 0 ? "N" : "S"), climateX, 70);
+    const _cal = worldCalendar();
+    text(_cal.season + " M" + _cal.month + "·D" + _cal.monthDay + " W" + _cal.weekDay + "  " + deg + "°" + (SUN.lat >= 0 ? "N" : "S"), climateX, 70);
   }
 
   // WHAT THE LIGHT RIG IS ACTUALLY DOING. Off by default; set window.SHOW_RIG
@@ -66185,7 +66396,11 @@ const DAY_SPAN_H  = 12;                  // hours of daylight (06:00 -> 18:00)
 //  The two alien worlds (6, 7) and the closed interiors have no latitude: they
 //  keep the camera-chosen arc in _skyTerms unchanged (see THE SUN TRAVELS).
 // ###########################################################################
-const SEASON_YEAR_DAYS   = 28;            // in-game days per year: seven per season
+const SEASON_DAYS_PER_WEEK     = 7;             // cyclical 7-day week repeating on day 8
+const SEASON_MONTH_DAYS        = 28;            // 4 weeks of 7 days per in-game month
+const SEASON_MONTHS_PER_SEASON = 3;             // 4 equal seasons of 3 months each
+const SEASON_YEAR_MONTHS       = 12;
+const SEASON_YEAR_DAYS         = SEASON_MONTH_DAYS * SEASON_YEAR_MONTHS; // 336 in-game days per year
 const SEASON_EQUINOX_DAY = 79;            // calendar day of the March equinox (0 = 1 January)
 const SEASON_NAMES = ['SPRING', 'SUMMER', 'AUTUMN', 'WINTER'];
 const SOLAR_TILT   = 23.44 * Math.PI / 180;
@@ -66300,10 +66515,29 @@ function advanceSeason(days) {
   return setSeason(seasonProgress + (Number(days) || 0) / SEASON_YEAR_DAYS);
 }
 function lockSeason(on) { seasonLocked = on === undefined ? true : !!on; return seasonLocked; }
+const _worldCal = { yearDay: 1, month: 1, monthDay: 1, weekDay: 1, season: 'SPRING', seasonMonth: 1, hour: 8 };
+function worldCalendar() {
+  const q = _wrapSeason(seasonProgress + 0.125);
+  const yearDay0 = Math.floor(q * SEASON_YEAR_DAYS) % SEASON_YEAR_DAYS;
+  const month0 = Math.floor(yearDay0 / SEASON_MONTH_DAYS) % SEASON_YEAR_MONTHS;
+  const monthDay0 = yearDay0 % SEASON_MONTH_DAYS;
+  const elapsedDays = Math.floor((typeof worldTimeMs === 'number' && Number.isFinite(worldTimeMs) ? worldTimeMs : 0) / DAY_MS);
+  const weekDay0 = ((elapsedDays % SEASON_DAYS_PER_WEEK) + SEASON_DAYS_PER_WEEK) % SEASON_DAYS_PER_WEEK;
+  const h = (typeof worldTimeMs === 'number' && Number.isFinite(worldTimeMs))
+    ? (((worldTimeMs / DAY_MS * 24) % 24) + 24) % 24 : 8;
+  _worldCal.yearDay = yearDay0 + 1;
+  _worldCal.month = month0 + 1;
+  _worldCal.monthDay = monthDay0 + 1;
+  _worldCal.weekDay = weekDay0 + 1;
+  _worldCal.season = seasonName();
+  _worldCal.seasonMonth = (month0 % SEASON_MONTHS_PER_SEASON) + 1;
+  _worldCal.hour = h;
+  return _worldCal;
+}
 if (typeof window !== 'undefined') {
   window.setSeason = setSeason; window.setSeasonDay = setSeasonDay;
   window.advanceSeason = advanceSeason; window.lockSeason = lockSeason;
-  window.seasonName = seasonName; window.SUN = SUN;
+  window.seasonName = seasonName; window.worldCalendar = worldCalendar; window.SUN = SUN;
 }
 
 let worldTimeMs   = DAY_MS * (8 / 24);   // replaced by seedWorldClock() on run start
