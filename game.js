@@ -5989,7 +5989,93 @@ function elevZones() { return authoredCore ? (ELEV_ZONES[currentLevel] || null) 
 function smooth01(t) { return t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t); }
 
 // Height of the ground under a point, in world units.
+function _elevProtectedFlatFactor(bm, wx, wy) {
+  let factor = 1;
+  if (typeof outpostFortDefs === 'function' && typeof FORT_HALF_W !== 'undefined') {
+    const forts = outpostFortDefs(bm, true);
+    for (let i = 0; i < forts.length; i++) {
+      const fd = forts[i];
+      const dx = Math.max(0, Math.abs(wx - fd.x) - (FORT_HALF_W + 240));
+      const dy = Math.max(0, Math.abs(wy - fd.y) - (FORT_HALF_H + 240));
+      const d = Math.hypot(dx, dy);
+      if (d < 320) factor = Math.min(factor, d / 320);
+    }
+  }
+  if (factor > 0 && typeof nearAnchor === 'function' && nearAnchor(bm, wx, wy, 260)) {
+    return 0;
+  }
+  if (bm === 1 && factor > 0) {
+    const distStreetX = Math.abs(wx - Math.round(wx / CHUNK_W) * CHUNK_W);
+    const distStreetY = Math.abs(wy - Math.round(wy / CHUNK_W) * CHUNK_W);
+    const dStreet = Math.min(distStreetX, distStreetY);
+    if (dStreet < 245) factor = Math.min(factor, smooth01((dStreet - 135) / 110));
+  } else if (bm === 2 && factor > 0 && typeof woodHasTrunk === 'function') {
+    const cx = Math.floor(wx / CHUNK_W), cy = Math.floor(wy / CHUNK_W);
+    for (let col = cx - 1; col <= cx + 1; col++) {
+      if (woodHasTrunk(2, col)) {
+        const dTrail = Math.abs(wx - woodTrailX(2, col, wy)) - 155;
+        if (dTrail < 160) factor = Math.min(factor, smooth01(dTrail / 160));
+      }
+    }
+    for (let row = cy - 1; row <= cy + 1; row++) {
+      if (typeof woodHasLink === 'function' && woodHasLink(2, row)) {
+        const dLink = Math.abs(wy - woodLinkY(2, row, wx)) - 155;
+        if (dLink < 160) factor = Math.min(factor, smooth01(dLink / 160));
+      }
+      if (typeof woodHasRiver === 'function' && woodHasRiver(2, row)) {
+        const halfR = (typeof woodRiverHalf === 'function' ? woodRiverHalf(2, row, wx) : 85) * 1.35 + 85;
+        const dRiv = Math.abs(wy - woodRiverY(2, row, wx)) - halfR;
+        if (dRiv < 180) factor = Math.min(factor, smooth01(dRiv / 180));
+      }
+    }
+  } else if (bm === 3 && factor > 0 && typeof frontierTrailX === 'function') {
+    const cx = Math.floor(wx / CHUNK_W);
+    for (let col = cx - 1; col <= cx + 1; col++) {
+      const dRoad = Math.abs(wx - frontierTrailX(3, col, wy)) - 145;
+      if (dRoad < 160) factor = Math.min(factor, smooth01(dRoad / 160));
+    }
+  } else if (bm === 4 && factor > 0 && typeof jungleTrailX === 'function') {
+    const cx = Math.floor(wx / CHUNK_W);
+    for (let col = cx - 1; col <= cx + 1; col++) {
+      const dRoad = Math.abs(wx - jungleTrailX(4, col, wy)) - 155;
+      if (dRoad < 160) factor = Math.min(factor, smooth01(dRoad / 160));
+    }
+  }
+  return factor;
+}
+
+function _elevTerrainEnvCtxForBiome(bm) {
+  return {
+    biomeActive: bm >= 1 && bm <= 7,
+    insideInterior: false,
+    isProtectedFlat: _elevProtectedFlatFactor,
+    legacyElevFn: (bId, wx, wy) => {
+      if (BIOME_ACTIVE && bId === currentBiome) return _legacyGroundElev(wx, wy);
+      if (bId === 3 && typeof frontierCanyonHeight === 'function') return frontierCanyonHeight(wx, wy);
+      return 0;
+    },
+  };
+}
+
+function _elevTerrainEnvCtx(hint) {
+  const insideInterior = currentLevel === 0 || currentLevel === 8 || currentLevel === 9;
+  return {
+    biomeActive: Boolean(BIOME_ACTIVE && !insideInterior && currentBiome >= 1 && currentBiome <= 7),
+    insideInterior,
+    isProtectedFlat: _elevProtectedFlatFactor,
+    legacyElevFn: (_bId, wx, wy) => _legacyGroundElev(wx, wy, hint),
+  };
+}
+
 function groundElev(x, y, hint) {
+  if (currentLevel === 0 || currentLevel === 8 || currentLevel === 9) return 0;
+  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && currentBiome >= 1 && currentBiome <= 7) {
+    return ElevatedTerrain.sampleHeight(currentBiome, x, y, _elevTerrainEnvCtx(hint));
+  }
+  return _legacyGroundElev(x, y, hint);
+}
+
+function _legacyGroundElev(x, y, hint) {
   const zs = elevZones();
   let h = civicGroundHeight(x, y);
   if (BIOME_ACTIVE && currentBiome === 1) h += cityDowntownGroundHeight(x, y);
@@ -6012,6 +6098,7 @@ function groundElev(x, y, hint) {
 
 // Render scale for a figure standing at (x, y). Height reads as proximity.
 function elevRenderScale(x, y, hint) {
+  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && currentBiome >= 1 && currentBiome <= 7) return ElevatedTerrain.computeRenderScale(groundElev(x, y, hint));
   if (!elevZones() && (!BIOME_ACTIVE || (currentBiome !== 1 && currentBiome !== 2 && currentBiome !== 3))) return 1;
   const s = 1 + groundElev(x, y, hint) * ELEV_SCALE;
   return s < ELEV_SCALE_LO ? ELEV_SCALE_LO : s > ELEV_SCALE_HI ? ELEV_SCALE_HI : s;
@@ -6021,6 +6108,7 @@ function elevRenderScale(x, y, hint) {
 // Climbing costs, descending pays a little of it back, and the range is kept
 // narrow -- this is meant to be felt, not fought.
 function elevSpeedFactor(x, y, vx, vy, hint) {
+  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && currentBiome >= 1 && currentBiome <= 7) return ElevatedTerrain.computeSlopeSpeedFactor(currentBiome, x, y, vx, vy, { envCtx: _elevTerrainEnvCtx(hint) });
   if (!elevZones() && (!BIOME_ACTIVE || (currentBiome !== 1 && currentBiome !== 2 && currentBiome !== 3))) return 1;
   const m = Math.hypot(vx, vy);
   if (m < 0.01) return 1;
@@ -6441,6 +6529,7 @@ function massRunKind(b) {
   if (b.isSandbagWall) return 4;
   if (DECOR_STANDING[b.t]) return 2;
   if (forestStandingFloorProp(b)) return 2;
+  if (b._isTerrainRelief) return 5;
   if (b.isFrontierEntrancePost) return 3;
   return b.isBiomeProp ? 1 : 0;
 }
@@ -6466,6 +6555,7 @@ function drawMassRun(arr, i0, i1) {
     else if (kind === 4) for (let k = s; k < e; k++) {
       const wall=arr[k];paintSandbagBarrierWall(window,wall.barrier,wall.wallIndex,wall.paintOptions);
     }
+    else if (kind === 5) for (let k = s; k < e; k++) arr[k].draw(window);
     else if (kind === 3) for (let k = s; k < e; k++) drawFrontierTownEntrancePost(arr[k]);
     else if (kind === 1) drawBiomeProps(arr, s, e);
     else                 drawBuildings(arr, s, e);
@@ -6534,6 +6624,16 @@ function drawDepthSorted() {
   // Standing decor, queued by drawDecor() earlier in the same frame. A tree's
   // ground contact is its trunk, which is its own origin -- the same point its
   // contact shadow and its entry in the rig's height field already use.
+  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+    const cliffMasses = ElevatedTerrain.buildVisibleCliffMasses(
+      currentBiome,
+      { left: viewLeft, right: viewRight, top: viewTop, bottom: viewBottom },
+      { camX, camY, width, height, zoom },
+      { cel: split, lightDx: LIGHT_DX, lightDy: LIGHT_DY },
+      _elevTerrainEnvCtx()
+    );
+    for (let i = 0; i < cliffMasses.length; i++) masses.push(cliffMasses[i]);
+  }
   for (let i = 0; i < _standDecor.length; i++) {
     _standDecor[i]._depthKey = _standDecor[i].y;
     masses.push(_standDecor[i]);
@@ -15493,15 +15593,21 @@ function hasLOS(x1, y1, x2, y2) {
       if (b.isGovFortress && gateIsOpen(b)) continue;   // and straight through an open gate
       relB.push(b);
   }
-  if (relB.length === 0) return true;
-
-  let steps = Math.max(5, Math.floor(dist(x1, y1, x2, y2) / 20));
-  for (let i = 0; i <= steps; i++) {
-    let tx = lerp(x1, x2, i / steps), ty = lerp(y1, y2, i / steps);
-    for (let j = 0; j < relB.length; j++) {
+  if (relB.length > 0) {
+    let steps = Math.max(5, Math.floor(dist(x1, y1, x2, y2) / 20));
+    for (let i = 0; i <= steps; i++) {
+      let tx = lerp(x1, x2, i / steps), ty = lerp(y1, y2, i / steps);
+      for (let j = 0; j < relB.length; j++) {
         const b = relB[j];
         if (tx > b.x - b.w / 2 && tx < b.x + b.w / 2 && ty > b.y - b.h / 2 && ty < b.y + b.h / 2) return false;
+      }
     }
+  }
+  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+    const ec = _elevTerrainEnvCtx();
+    const z1 = ElevatedTerrain.sampleHeight(currentBiome, x1, y1, ec) + 18;
+    const z2 = ElevatedTerrain.sampleHeight(currentBiome, x2, y2, ec) + 18;
+    if (ElevatedTerrain.raycastTerrain3D(currentBiome, x1, y1, z1, x2, y2, z2, ec).blocked) return false;
   }
   return true;
 }
@@ -27876,6 +27982,16 @@ this.skeletonTimer = 0;
       if (!stanceProbe) frontierCanyonActorZ(this);
       if (frontierCanyonBlocksMove(this.x, this.y, nx, ny, 15, this)) return true;
     }
+    if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain &&
+        !(this.jetpack && this.jetpackFuel > 0 && this.jetpackHeight > 8) &&
+        (Math.abs(nx - this.x) > 0.01 || Math.abs(ny - this.y) > 0.01)) {
+      const mv = ElevatedTerrain.resolveTerrainMovement(
+        currentBiome, this.x, this.y, nx, ny, 15,
+        this._elevState ? this._elevState.elevZ : undefined,
+        { isAI: !this.isPlayer, envCtx: _elevTerrainEnvCtx() }
+      );
+      if (mv.blockedByCliff || mv.blockedByLedge) return true;
+    }
     if(this.isCityCivilian&&(!cityCivilianAllowed(nx,ny)||!cityCivilianBattleSafe(nx,ny)))return true;
     if (this.ignoreBldgTimer > 0) return false; 
     
@@ -28038,6 +28154,38 @@ this.skeletonTimer = 0;
     //    they are rarely in contact long enough for it to read as a slide.
     if (!this.checkCol(this.x + vx, this.y)) { this.x += vx; finalDx = vx; }
     if (!this.checkCol(this.x, this.y + vy)) { this.y += vy; finalDy = vy; }
+    if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && shovelPlayerDepth(this) <= 0.5) {
+      const ec = _elevTerrainEnvCtx();
+      if (finalDx === 0 && finalDy === 0 && (Math.abs(vx) > 0.05 || Math.abs(vy) > 0.05)) {
+        const mv = ElevatedTerrain.resolveTerrainMovement(
+          currentBiome, this.x, this.y, this.x + vx, this.y + vy, 15,
+          this._elevState ? this._elevState.elevZ : undefined,
+          { isAI: !this.isPlayer, envCtx: ec }
+        );
+        if (mv.slidAlongContour && mv.allowed && !this.checkCol(mv.resolvedX, mv.resolvedY)) {
+          finalDx = mv.resolvedX - this.x;
+          finalDy = mv.resolvedY - this.y;
+          this.x = mv.resolvedX;
+          this.y = mv.resolvedY;
+        }
+      }
+      const regHint = (currentBiome === 5 && typeof regionAt === 'function') ? regionAt(5, this.x, this.y, 'TUNDRA') : '';
+      const slide = ElevatedTerrain.computeSteepSlideVelocity(
+        currentBiome, this.x, this.y, this._elevState ? this._elevState.elevZ : undefined, regHint, 1 / 60, ec
+      );
+      if (slide.sliding && !this.checkCol(this.x + slide.slideVx, this.y + slide.slideVy)) {
+        this.x += slide.slideVx; this.y += slide.slideVy;
+        finalDx += slide.slideVx; finalDy += slide.slideVy;
+      }
+      if (!this._elevState) this._elevState = { elevZ: groundElev(this.x, this.y), vz: 0, airborne: false, onDeck: false };
+      const cushioned = Boolean((this.jetpack && this.jetpackHeight > 2) || wD > 0.25);
+      const vStep = ElevatedTerrain.stepActorVerticalPhysics(
+        this._elevState, currentBiome, this.x, this.y, finalDx * 60, finalDy * 60, 1 / 60, { cushioned, envCtx: ec }
+      );
+      if (vStep.fatalFall && this.hp > 0 && typeof this.takeDamage === 'function') {
+        this.takeDamage(9999, 0, 'FALL');
+      }
+    }
 
     // Kept for the visual body rotation: true whenever they are not going the
     // way they meant to.
@@ -32827,6 +32975,33 @@ function updateBullets() {
                 const t=Math.min(1,block.t+1e-6);
                 b.x=b.prevX+(b.x-b.prevX)*t;b.y=b.prevY+(b.y-b.prevY)*t;
                 b._coverImpactSolid=block.solid;b._coverImpactCar=block.car;
+            }
+            if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+                const segDx = b.x - b.prevX, segDy = b.y - b.prevY;
+                const segLen = Math.hypot(segDx, segDy);
+                if (segLen > 0.5) {
+                    const ec = _elevTerrainEnvCtx();
+                    if (b._elevBulletZ === undefined) {
+                        const d0 = ElevatedTerrain.sampleDifferential(currentBiome, b.prevX, b.prevY, ec);
+                        const launchGrade = (d0.gx * segDx + d0.gy * segDy) / segLen;
+                        b._elevBulletZ = d0.z + 18;
+                        b._elevBulletGrade = Math.max(-0.45, Math.min(0.55, launchGrade));
+                    }
+                    const z1 = b._elevBulletZ;
+                    const z2 = z1 + (b._elevBulletGrade || 0) * segLen;
+                    const tHit = ElevatedTerrain.raycastTerrain3D(currentBiome, b.prevX, b.prevY, z1, b.x, b.y, z2, ec);
+                    b._elevBulletZ = z2;
+                    if (tHit.blocked) {
+                        b.x = tHit.hitX; b.y = tHit.hitY;
+                        if (b.isRocket && typeof triggerRocketExplosion === 'function') {
+                            triggerRocketExplosion(b.x, b.y, b.isP, null, b.shooter || (b.isP ? player : null));
+                        } else if (inView(b.x, b.y, 90)) {
+                            emit(b.x, b.y, 3, color(194, 176, 146), "SPARK", tHit.normalX * 1.8, tHit.normalY * 1.8);
+                        }
+                        b.active = false; b.l = 0;
+                        continue;
+                    }
+                }
             }
         }
         let hB = false;
@@ -46689,6 +46864,12 @@ const RESERVED_OK = {
 function groundReserved(biome, cx, cy, x, y, w, h, pad) {
   const p  = pad === undefined ? 40 : pad;
   const hw = (w || 0) / 2 + p, hh = (h || 0) / 2 + p;
+  if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+    const bw = w || 0, bh = h || 0;
+    if (ElevatedTerrain.isScarpReserved(biome, x - bw * 0.5, y - bh * 0.5, bw, bh, Math.min(24, p), _elevTerrainEnvCtxForBiome(biome))) {
+      return true;
+    }
+  }
   const lay = layoutFor(biome, cx, cy);
 
   // THE FORTRESS OWNS ITS COMPOUND, and it is asked here rather than only in
@@ -49952,6 +50133,20 @@ function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
   // Last in the bake: neither river paint nor tree litter can cover the yard.
   bakeCivicTerrace(g, biome, cx, cy);
   bakeCityDowntownRelief(g,biome,ox,oy);
+  g.pop();
+  if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+    withBakedSun(() => {
+      ElevatedTerrain.bakeChunkRelief(g, biome, cx, cy, ox, oy, p, {
+        texSize: CHUNK_TEX,
+        sunDx: LIGHT_DX,
+        sunDy: LIGHT_DY,
+        envCtx: _elevTerrainEnvCtxForBiome(biome),
+      });
+    });
+  }
+  g.push();
+  g.scale(S);
+  g.translate(-ox, -oy);
   bakeFortHardstanding(g, biome, ox, oy);
   g.pop();
 
@@ -58204,6 +58399,14 @@ function drawBiomeShadows() {
   const SL = shadowLengthScale(), SD = shadowDensity();
   const sky = BIOMES[currentBiome] ? BIOMES[currentBiome].sky : [30, 36, 48];
   const sr = sky[0] * 0.30, sg = sky[1] * 0.30, sb = sky[2] * 0.34;
+  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+    ElevatedTerrain.drawCliffShadows2D(
+      window, currentBiome,
+      { left: viewLeft, right: viewRight, top: viewTop, bottom: viewBottom },
+      { daylight: typeof daylight === 'function' ? daylight() : 1, lightDx: LIGHT_DX, lightDy: LIGHT_DY, shadowLengthScale: SL, shadowRgb: [sr, sg, sb] },
+      _elevTerrainEnvCtx()
+    );
+  }
   // The longest any of these throws (see inShadowView): a cel block at its
   // tallest, or the mast, the tallest thing the other branches cast.
   const celOn = celScene(), celK = SL * celShadowReach();
@@ -61211,6 +61414,14 @@ function paintClutter(g, d, t) {
 //  player crossing passes behind the far rail and in front of the near one.
 // ###########################################################################
 function drawBiomeDecks() {
+  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+    const vb = { left: viewLeft, right: viewRight, top: viewTop, bottom: viewBottom };
+    const cs = { camX, camY, width, height, zoom };
+    const ls = { daylight: typeof daylight === 'function' ? daylight() : 1, lightDx: LIGHT_DX, lightDy: LIGHT_DY };
+    const ec = _elevTerrainEnvCtx();
+    ElevatedTerrain.drawElevatedDecks(window, currentBiome, vb, cs, ls, 'underpass_ao', ec);
+    ElevatedTerrain.drawElevatedDecks(window, currentBiome, vb, cs, ls, 'deck_surface', ec);
+  }
   for (const b of activeBuildings) {
     if (!b.isDeck) continue;
     if (!inView(b.x, b.y, Math.max(b.w || 0, b.h || 0) + 150)) continue;
@@ -64520,7 +64731,7 @@ function getGameGraphicsDiagnostics() {
   return {
     environment:{userAgent,isSecureContext:typeof isSecureContext==='boolean'?isSecureContext:null,
       url:safe(()=>location.href)||null,
-      androidWebViewHint:typeof userAgent==='string'&&/Android/i.test(userAgent)?/\bwv\b|\bVersion\/4\.0.*\b(?:Chrome|Chromium)\//i.test(userAgent):null},
+      androidWebViewHint:typeof userAgent==='string'&&/Android/i.test(userAgent)?/\bwv\b|\bVersion\/4\.0.*\b(?:Chrome|Chromium)\//i.test(userAgent):null,verticality:typeof ElevatedTerrain!=='undefined'&&ElevatedTerrain&&typeof ElevatedTerrain.getDiagnostics==='function'?safe(()=>ElevatedTerrain.getDiagnostics(currentBiome,BIOME_ACTIVE&&currentLevel>=1&&currentLevel<=7)):null},
     lighting:{enabled:!!GLRig.on,ready:!!GLRig.ok,failure:GLRig.failure||'',
       context:gameGraphicsContextInfo(GLRig.gl,GLRig.contextState)},
     characters:{enabled:!!(characters&&characters.enabled),ready:!!(characters&&characters.ready),
@@ -65316,8 +65527,12 @@ function glRigSetNormalAtlas(src, mix) {
 // Canyon floors, city hills and roofs share one scene-relative lighting
 // height. Tall forest crowns need headroom above hills; other scenes retain
 // their existing range. Every decoder reads this same world-unit range.
-function glRigHeightOrigin() { return BIOME_ACTIVE && currentBiome === 3 ? -192 : 0; }
+function glRigHeightOrigin() {
+  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) return ElevatedTerrain.getBiomeElevationBounds(currentBiome).heightOrigin;
+  return BIOME_ACTIVE && currentBiome === 3 ? -192 : 0;
+}
 function glRigHeightRange() {
+  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) return ElevatedTerrain.getBiomeElevationBounds(currentBiome).heightRange;
   return (BIOME_ACTIVE && currentBiome === 2 ? FOREST_LIGHT_HEIGHT_MAX : GLRIG_HEIGHT_MAX) - glRigHeightOrigin();
 }
 function glRigHeightByte(hWorld) {
@@ -65641,6 +65856,14 @@ function glRigPaintHeightInto(g, k, wet, mL, mT) {
     paintFrontierCanyonHeightfield(g);
   paintCityDowntownHeightfield(g);
   paintForestRidgeHeightfield(g);
+  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && typeof paintFrontierHeightTriangle === 'function') {
+    ElevatedTerrain.paintGLRigTerrainHeight(
+      g, currentBiome,
+      { left: viewLeft, right: viewRight, top: viewTop, bottom: viewBottom },
+      paintFrontierHeightTriangle,
+      _elevTerrainEnvCtx()
+    );
+  }
 
   // 1. Ground relief. Concentric insets reproduce groundElev()'s feather, so
   //    the bench the player walks up shades and self-shadows as one surface
@@ -74164,6 +74387,14 @@ function drawGround() {
   // Before any chunk bakes: whether the 3D gulch runs decides if decks bake.
   if (currentBiome === 3) canyon3dInit();
   chunkMgr.drawTerrain();
+  if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && (!GLRig || !GLRig.on)) {
+    ElevatedTerrain.drawCanvas2DSunShading(
+      window, currentBiome,
+      { left: viewLeft, right: viewRight, top: viewTop, bottom: viewBottom },
+      { daylight: typeof daylight === 'function' ? daylight() : 1, lightDx: LIGHT_DX, lightDy: LIGHT_DY },
+      _elevTerrainEnvCtx()
+    );
+  }
   if (currentBiome === 3) drawCanyon3D();
   drawForestRidgeSunlight();
   drawShovelGrassPatches();
@@ -74172,6 +74403,14 @@ function drawGround() {
   // Cloud shadows land on the ground layer, under the buildings and units, so
   // the world darkens as weather passes over without ever obscuring anything
   // you need to read.
+  if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+    ElevatedTerrain.drawValleyAtmosphere(
+      window, currentBiome,
+      { left: viewLeft, right: viewRight, top: viewTop, bottom: viewBottom },
+      { daylight: typeof daylight === 'function' ? daylight() : 1, lightDx: LIGHT_DX, lightDy: LIGHT_DY },
+      _elevTerrainEnvCtx()
+    );
+  }
   drawCloudShadows();
 }
 
