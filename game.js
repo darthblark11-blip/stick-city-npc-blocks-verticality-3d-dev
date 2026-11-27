@@ -65555,7 +65555,7 @@ function glRigHeightByte(hWorld) {
   return shifted <= 0 ? 0 : shifted >= range ? 255 : shifted / range * 255;
 }
 function glRigEmitterGround(e) {
-  return BIOME_ACTIVE && (currentBiome === 1 || currentBiome === 2 || currentBiome === 3) ? groundElev(e.x, e.y) : 0;
+  return BIOME_ACTIVE && currentBiome >= 1 && currentBiome <= 7 ? groundElev(e.x, e.y) : 0;
 }
 function glRigEmitterHeight(e, ground) {
   // Civic lamps already carry their ground height in sceneEmitters().
