@@ -11173,7 +11173,7 @@ viewBottom = camY + height / zoom + shakePad;
   boxingDrawContactEffects(_boxingWorldEffects);
 
   // Weather particles live in world space so they parallax with the camera
-  if (BIOME_ACTIVE) { drawNightLights(); if (weather) weather.drawWorld(); }
+  if (BIOME_ACTIVE || currentLevel === 9) { drawNightLights(); if (BIOME_ACTIVE && weather) weather.drawWorld(); }
   // The blueprint ghost is world-space but reads as UI, so it goes last inside
   // the camera — over the buildings it has to be checked against, under the
   // screen HUD that confirms it.
@@ -57875,39 +57875,134 @@ function celFigureCastSnapshot(snapshot) {
   }
   return { ...snapshot, parts };
 }
+// Zero-allocation top-2 local night light shadow contributors (player flashlight,
+// street lamps, floodlights, underground torches) for dynamic 3D & capsule shadows.
+const _nightShadowLights = [
+  { dx: 0, dy: 0, k: 0, alpha: 0, isFlash: false },
+  { dx: 0, dy: 0, k: 0, alpha: 0, isFlash: false }
+];
+function gatherNightShadowLights(x, y, isPlayer) {
+  const underground = currentLevel === 9;
+  const d = typeof sceneLightDaylight === 'function' ? sceneLightDaylight() : 1;
+  const night = 1 - d;
+  if (!underground && !(night > 0.08)) return 0;
+  if (typeof sceneEmitters !== 'function') return 0;
+  const src = sceneEmitters();
+  if (!src || !src.length) return 0;
+  const s0 = _nightShadowLights[0], s1 = _nightShadowLights[1];
+  s0.alpha = 0; s1.alpha = 0;
+  const lim = src.length < 24 ? src.length : 24;
+  const nScale = underground ? 1.0 : Math.min(1, (night - 0.08) / 0.52);
+  for (let i = 0; i < lim; i++) {
+    const L = src[i];
+    if (!L || !(L.p > 0.02)) continue;
+    const isFlash = !!L.playerFlashlight;
+    if (!isFlash && L.fix !== 'LAMP' && L.fix !== 'FLOOD' && !L.undergroundTorch) continue;
+    if (isPlayer && isFlash) continue;
+    const dx = x - L.x, dy = y - L.y;
+    const r = L.r || 320;
+    const d2 = dx * dx + dy * dy;
+    if (d2 >= r * r || d2 < 4) continue;
+    const dist = Math.sqrt(d2);
+    const inv = 1 / dist;
+    const nx = dx * inv, ny = dy * inv;
+    let strength = 0, throwK = 1.0;
+    if (isFlash) {
+      const ca = nx * Math.cos(L.aim || 0) + ny * Math.sin(L.aim || 0);
+      const outerCos = Math.cos((L.half || TORCH_OUTER) * 1.12);
+      if (ca <= outerCos) continue;
+      const innerCos = Math.cos((L.inner || TORCH_INNER) * 1.35);
+      const tCone = (ca - outerCos) / Math.max(innerCos - outerCos, 0.02);
+      const cone = tCone >= 1 ? 1 : tCone * tCone * (3 - 2 * tCone);
+      const distFade = Math.pow(1 - dist / r, 1.25);
+      strength = cone * distFade * L.p * 1.08;
+      throwK = Math.min(3.5, Math.max(0.68, dist / Math.max((L.z || 22) - 4, 12)));
+    } else {
+      const distFade = Math.pow(1 - dist / r, 1.35);
+      strength = distFade * L.p * 0.86;
+      throwK = Math.min(2.75, Math.max(0.22, dist / Math.max(L.z || 46, 26)));
+    }
+    const alpha = Math.min(0.62, strength * (0.28 + 0.44 * nScale));
+    if (alpha <= 0.03) continue;
+    if (alpha > s0.alpha) {
+      s1.dx = s0.dx; s1.dy = s0.dy; s1.k = s0.k; s1.alpha = s0.alpha; s1.isFlash = s0.isFlash;
+      s0.dx = nx; s0.dy = ny; s0.k = throwK; s0.alpha = alpha; s0.isFlash = isFlash;
+    } else if (alpha > s1.alpha) {
+      s1.dx = nx; s1.dy = ny; s1.k = throwK; s1.alpha = alpha; s1.isFlash = isFlash;
+    }
+  }
+  return s0.alpha > 0.03 ? (s1.alpha > 0.03 ? 2 : 1) : 0;
+}
+
 function celFigureCast3D(actor, snapshot, ctx, options) {
-  if (!celScene() || actor.isCorpse || typeof ctx.getTransform !== 'function') return null;
-  const day = Math.min(1, shadowDensity() * 3.2);
-  if (!(day > 0.01)) return null;
-  const A = celShadowAlpha();
-  const k = shadowLengthScale() * CEL_SHADOW_REACH;
+  if (actor.isCorpse || typeof ctx.getTransform !== 'function') return null;
+  const cel = celScene();
+  const underground = currentLevel === 9;
+  if (!cel && !underground && !(BIOME_ACTIVE && sceneLightDaylight() < 0.92)) return null;
+  const day = cel ? Math.min(1, shadowDensity() * 3.2) : 0;
+  const canNight = underground || day < 0.92;
+  if (!(day > 0.01) && !canNight) return null;
   const T = ctx.getTransform(), det = T.a * T.d - T.b * T.c;
   const sW = zoom * (typeof pixelDensity === 'function' ? pixelDensity() : 1);
   if (!(Math.abs(det) > 1e-9) || !(sW > 0)) return null;
-  { const c = celShadowRGB(actor.x, actor.y); CEL_CAST_COLOR[0] = c[0] / 255; CEL_CAST_COLOR[1] = c[1] / 255; CEL_CAST_COLOR[2] = c[2] / 255; }
-  const shade = celFigureShadeBoxes(actor, T, sW, k, day);
   const canCast = typeof player3DCanCastShadow === 'function' ? player3DCanCastShadow(actor) : !(typeof CHAR_AIRBORNE !== 'undefined' && CHAR_AIRBORNE[actor.eType]);
-  if (A > 0.01 && canCast) {
-    // The sun's ground throw, brought into whatever frame the actor is being
-    // drawn in (it may be scaled, and some pose paths arrive rotated).
-    const zs = CEL_FIGURE_H / PLAYER3D_STAND_Z;
-    const wx = LIGHT_DX * k * zs * sW, wy = LIGHT_DY * k * zs * sW;
-    const vx = (T.d * wx - T.c * wy) / det, vy = (-T.b * wx + T.a * wy) / det;
-    const m = _celCast.matrix;
-    m[0] = 1; m[1] = 0; m[2] = 0; m[3] = 0; m[4] = 0; m[5] = 1; m[6] = 0; m[7] = 0;
-    m[8] = vx; m[9] = vy; m[10] = 1; m[11] = 0; m[12] = 0; m[13] = 0; m[14] = 0; m[15] = 1;
-    _celCastOpts.includeParts = options.includeParts; _celCastOpts.excludeParts = options.excludeParts;
-    _celCastOpts.resolutionScale = actor.isPlayer ? 0.65 : 0.4;
-    // Where the shadow would land inside a building's shadow it is dropped,
-    // fragment by fragment, so the rest of it stays on the sunlit ground.
-    _celCastOpts.shade = shade;
-    const ga = ctx.globalAlpha;
-    ctx.globalAlpha = ga * A;
-    const castSnap = celFigureCastSnapshot(snapshot);
-    try { Player3D.draw(castSnap, ctx, _celCastOpts); } finally { ctx.globalAlpha = ga; _celCastOpts.shade = null; }
-    if (_depthOn) {
-      celFigureWalls(actor, 0, A, k, { snapshot: castSnap, T, include: options.includeParts, exclude: options.excludeParts });
-      celFigureWallFlushNow();
+  const zs = CEL_FIGURE_H / PLAYER3D_STAND_Z;
+  let shade = null;
+  let castSnap = null;
+
+  if (day > 0.01) {
+    const A = celShadowAlpha();
+    const k = shadowLengthScale() * CEL_SHADOW_REACH;
+    { const c = celShadowRGB(actor.x, actor.y); CEL_CAST_COLOR[0] = c[0] / 255; CEL_CAST_COLOR[1] = c[1] / 255; CEL_CAST_COLOR[2] = c[2] / 255; }
+    shade = celFigureShadeBoxes(actor, T, sW, k, day);
+    if (A > 0.01 && canCast) {
+      const wx = LIGHT_DX * k * zs * sW, wy = LIGHT_DY * k * zs * sW;
+      const vx = (T.d * wx - T.c * wy) / det, vy = (-T.b * wx + T.a * wy) / det;
+      const m = _celCast.matrix;
+      m[0] = 1; m[1] = 0; m[2] = 0; m[3] = 0; m[4] = 0; m[5] = 1; m[6] = 0; m[7] = 0;
+      m[8] = vx; m[9] = vy; m[10] = 1; m[11] = 0; m[12] = 0; m[13] = 0; m[14] = 0; m[15] = 1;
+      _celCastOpts.includeParts = options.includeParts; _celCastOpts.excludeParts = options.excludeParts;
+      _celCastOpts.resolutionScale = actor.isPlayer ? 0.65 : 0.4;
+      _celCastOpts.shade = shade;
+      const ga = ctx.globalAlpha;
+      ctx.globalAlpha = ga * A;
+      castSnap = celFigureCastSnapshot(snapshot);
+      try { Player3D.draw(castSnap, ctx, _celCastOpts); } finally { ctx.globalAlpha = ga; _celCastOpts.shade = null; }
+      if (_depthOn) {
+        celFigureWalls(actor, 0, A, k, { snapshot: castSnap, T, include: options.includeParts, exclude: options.excludeParts });
+        celFigureWallFlushNow();
+      }
+    }
+  }
+
+  // Night / dusk local-light cast shadows against player flashlight & street lamps
+  if (canNight && canCast) {
+    const nCount = gatherNightShadowLights(actor.x, actor.y, !!actor.isPlayer);
+    if (nCount > 0) {
+      const nightMix = underground ? 1 : Math.min(1, 1 - day * 0.72);
+      if (nightMix > 0.02) {
+        CEL_CAST_COLOR[0] = underground ? 0.02 : 0.035;
+        CEL_CAST_COLOR[1] = underground ? 0.02 : 0.048;
+        CEL_CAST_COLOR[2] = underground ? 0.035 : 0.088;
+        if (!castSnap) castSnap = celFigureCastSnapshot(snapshot);
+        _celCastOpts.includeParts = options.includeParts;
+        _celCastOpts.excludeParts = options.excludeParts;
+        _celCastOpts.resolutionScale = actor.isPlayer ? 0.60 : 0.38;
+        _celCastOpts.shade = null;
+        const m = _celCast.matrix;
+        const ga = ctx.globalAlpha;
+        for (let i = 0; i < nCount; i++) {
+          const s = _nightShadowLights[i];
+          const aN = s.alpha * nightMix * (i === 0 ? 1.0 : 0.72);
+          if (aN <= 0.025) continue;
+          const wx = s.dx * s.k * zs * sW, wy = s.dy * s.k * zs * sW;
+          const vx = (T.d * wx - T.c * wy) / det, vy = (-T.b * wx + T.a * wy) / det;
+          m[0] = 1; m[1] = 0; m[2] = 0; m[3] = 0; m[4] = 0; m[5] = 1; m[6] = 0; m[7] = 0;
+          m[8] = vx; m[9] = vy; m[10] = 1; m[11] = 0; m[12] = 0; m[13] = 0; m[14] = 0; m[15] = 1;
+          ctx.globalAlpha = ga * aN;
+          try { Player3D.draw(castSnap, ctx, _celCastOpts); } finally { ctx.globalAlpha = ga; }
+        }
+      }
     }
   }
   return shade;
@@ -58074,19 +58169,33 @@ function celFigureWallFlush(depth) {
   _cfsJobN = keep;
 }
 function celFigureShadow(c, pose, fall) {
-  if (!celScene() || CHAR_AIRBORNE[c.eType] || !ragHumanoid(c.eType) ||
+  if ((!celScene() && currentLevel !== 9) || CHAR_AIRBORNE[c.eType] || !ragHumanoid(c.eType) ||
       c.eType === 'ARMORED' || typeof drawingContext === 'undefined') return false;
   const ctx = drawingContext;
   if (!ctx || typeof ctx.arc !== 'function') return false;
   if (celFigureModelCasts(c)) return true;     // the model casts its own
-  const A = celShadowAlpha() * (1 - celFigureShade(c).feet);
-  if (A <= 0.004) return true;                 // night, or standing in shade
-  const k = shadowLengthScale() * CEL_SHADOW_REACH;
-  const n = celFigureSkeleton(c, pose || null, fall || 0);
+  const A = celScene() ? celShadowAlpha() * (1 - celFigureShade(c).feet) : 0;
+  let n = 0;
   const P = _cfsP;
-  P.wall = 0; P.lx = LIGHT_DX * k; P.ly = LIGHT_DY * k;
-  _cfsPaint(ctx, _cfsCaps, n, 0, 0, A, !!c.isPlayer, c.x, c.y);
-  if (_depthOn) { celFigureWalls(c, n, A, k); celFigureWallFlushNow(); }
+  if (A > 0.004) {
+    const k = shadowLengthScale() * CEL_SHADOW_REACH;
+    n = celFigureSkeleton(c, pose || null, fall || 0);
+    P.wall = 0; P.lx = LIGHT_DX * k; P.ly = LIGHT_DY * k;
+    _cfsPaint(ctx, _cfsCaps, n, 0, 0, A, !!c.isPlayer, c.x, c.y);
+    if (_depthOn) { celFigureWalls(c, n, A, k); celFigureWallFlushNow(); }
+  }
+  const nCount = gatherNightShadowLights(c.x, c.y, !!c.isPlayer);
+  if (nCount > 0) {
+    if (!n) n = celFigureSkeleton(c, pose || null, fall || 0);
+    const nightMix = currentLevel === 9 ? 1 : Math.min(1, 1 - A * 1.4);
+    for (let i = 0; i < nCount; i++) {
+      const s = _nightShadowLights[i];
+      const aN = s.alpha * nightMix * (i === 0 ? 1.0 : 0.72);
+      if (aN <= 0.025) continue;
+      P.wall = 0; P.lx = s.dx * s.k; P.ly = s.dy * s.k;
+      _cfsPaint(ctx, _cfsCaps, n, 0, 0, aN, !!c.isPlayer, c.x, c.y);
+    }
+  }
   return true;
 }
 function charShadowX(off) { return BIOME_ACTIVE ? LIGHT_DX * off * 1.35 * shadowLengthScale() : off; }
@@ -64118,11 +64227,11 @@ const _flashSrc = [], _flashDist = [];
 // than as light. Held to TORCH_SPILL_R it is a glow around the body mount, which
 // is the only thing it was ever for: stopping the apex of the cone being a
 // point.
-const TORCH_R       = 460;
-const TORCH_INNER   = 0.30;
-const TORCH_OUTER   = 0.52;
-const TORCH_SPILL   = 0.45;
-const TORCH_SPILL_R = 42;
+const TORCH_R       = 540;
+const TORCH_INNER   = 0.16;
+const TORCH_OUTER   = 0.56;
+const TORCH_SPILL   = 0.36;
+const TORCH_SPILL_R = 46;
 
 // The buried chamber has no sky. Both renderers read these terms so a GPU
 // stand-down cannot turn the dungeon back into outdoor daylight.
@@ -64145,12 +64254,16 @@ function playerFlashlightEnabled() {
 }
 function gatherPlayerFlashlight(out, enabled = playerFlashlightEnabled()) {
   if (!enabled) return;
-  // Level 9's body mount is the shared position, independent of gun, tool,
-  // recoil and weapon stance. Its clearance keeps the bearer out of the cone.
-  const a = player.aimAngle || 0, ca = Math.cos(a), sa = Math.sin(a);
-  out.push({x:player.x+ca*18,y:player.y+sa*18,z:24,r:TORCH_R,
-    rMin:40,soft:.024,p:.98,c:[.94,.97,1],aim:a,half:TORCH_OUTER,inner:TORCH_INNER,
-    spill:TORCH_SPILL,spillR:TORCH_SPILL_R,fix:null,d2:-1,
+  // Tactical shoulder/body-mounted LED beam with subtle walk/breath sway and
+  // tighter rMin clearance so close-range obstacles and enemies cast shadows.
+  const sway = player.isMoving
+    ? Math.sin((player.walkCycle || 0) * 1.0) * 0.012
+    : Math.sin((typeof frameCount === 'number' ? frameCount : 0) * 0.045) * 0.004;
+  const a = (player.aimAngle || 0) + sway, ca = Math.cos(a), sa = Math.sin(a);
+  const mx = player.x + ca * 17, my = player.y + sa * 17;
+  out.push({x:mx,y:my,z:22,r:TORCH_R,
+    rMin:26,soft:.018,p:1.18,c:[1.0,.97,.90],aim:a,half:TORCH_OUTER,inner:TORCH_INNER,
+    spill:TORCH_SPILL,spillR:TORCH_SPILL_R,fix:'FLASHLIGHT',d2:-1,
     playerFlashlight:true,undergroundFlashlight:currentLevel===9});
 }
 function gatherUndergroundEmitters(out) {
@@ -64399,21 +64512,33 @@ function addLight(buf, bx, by, br, power, aim, half, spill, spillR) {
   const ctx = buf.drawingContext;
   ctx.save();
   ctx.globalCompositeOperation = 'destination-out';
-  ctx.globalAlpha = power > 1 ? 1 : power;
   ctx.translate(bx, by);
   ctx.scale(br, br * 0.82);          // slightly flattened: a top-down pool
   ctx.fillStyle = lightGradient(ctx, 0, 0, 0);
-  ctx.beginPath();
   if (half === undefined || half >= Math.PI) {
+    ctx.globalAlpha = power > 1 ? 1 : power;
+    ctx.beginPath();
     ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
   } else {
-    ctx.moveTo(0, 0);
-    ctx.arc(0, 0, 1, aim - half, aim + half);
-    ctx.closePath();
+    // Feathered multi-zone tactical cone (soft outer flood + mid corona + hot core)
+    const pClamped = power > 1 ? 1 : power;
+    const bands = [
+      [half * 1.12, 0.24, 0.86],
+      [half * 0.78, 0.48, 0.95],
+      [half * 0.42, 0.88, 1.00]
+    ];
+    for (let i = 0; i < 3; i++) {
+      const hA = bands[i][0], wA = bands[i][1], rad = bands[i][2];
+      ctx.globalAlpha = Math.min(1, pClamped * wA);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, rad, aim - hA, aim + hA);
+      ctx.closePath();
+      ctx.fill();
+    }
   }
-  ctx.fill();
-  // The same glow the GPU path draws with uSpill/uSpillR: held to a fixed world
-  // radius so it hugs the barrel instead of pooling under the bearer.
+  // Soft lens spill hugging the mount so the beam apex is never a sharp point.
   if (spill > 0 && spillR > 0) {
     ctx.globalAlpha = Math.min(1, power * spill);
     ctx.beginPath();
@@ -65003,7 +65128,7 @@ void main() {
     if (r < uRMin) continue;
     float o = texture(uOcc, vec2(0.5) + dir * r * 0.5).r;
     if (hit == 0) {
-      if (o > 0.35) { nearest = r; strength = o; hit = 1; }
+      if (o > 0.28) { nearest = r; strength = o; hit = 1; }
     } else {
       // Keep going a little past the first crossing and take the peak.
       //
@@ -65050,6 +65175,7 @@ uniform vec2  uAim;
 uniform vec2  uCone;
 uniform float uSpill;
 uniform float uSpillR;
+uniform float uBeamMode;
 uniform vec4  uHgtXf;
 out vec4 oCol;
 
@@ -65063,12 +65189,9 @@ void main() {
   // 1 and costs one dot and one smoothstep rather than a branch -- a divergent
   // branch here is worse on a tile GPU than the arithmetic it saves.
   float ca = dot(d / max(r, 1e-4), uAim);
-  float cone = smoothstep(uCone.x, uCone.y, ca);
-  // Some light always gets out sideways at the source, but only right AT the
-  // source: uSpillR is a fixed world radius, not a fraction of the beam, so
-  // this is a glow on the barrel rather than a disc under the bearer with the
-  // cone growing out of it.
-  cone = max(cone, uSpill * (1.0 - smoothstep(0.0, uSpillR, r)));
+  float floodCone = smoothstep(uCone.x, uCone.y, ca);
+  float spillGlow = uSpill * (1.0 - smoothstep(0.0, uSpillR, r));
+  float cone = max(floodCone, spillGlow);
   if (cone <= 0.002) discard;
 
   float sh = 1.0;
@@ -65107,7 +65230,21 @@ void main() {
   float fall = 1.0 - r;
   fall *= fall;
 
-  oCol = vec4(uCol * (uPower * fall * cone * sh * (0.15 + 0.85 * ndl + spec)), 1.0);
+  if (uBeamMode > 0.5) {
+    // Dual-optic 3D tactical flashlight: tight long-throw warm-white hotspot +
+    // wide cool-tinted parabolic flood corona + near-lens mount halo.
+    float spotInner = min(0.9994, mix(uCone.y, 1.0, 0.58));
+    float spotOuter = mix(uCone.x, uCone.y, 0.62);
+    float spot = smoothstep(spotOuter, spotInner, ca);
+    float fallSpot = pow(max(1.0 - r, 0.0), 1.32);
+    float fallFlood = pow(max(1.0 - r, 0.0), 2.35);
+    float beamEnergy = spot * fallSpot * 0.92 + floodCone * fallFlood * 0.56 + spillGlow * (1.0 - r) * 0.45;
+    vec3 beamTint = mix(vec3(0.84, 0.92, 1.06), vec3(1.05, 1.01, 0.93), spot);
+    float surf = 0.14 + 0.86 * ndl + spec * (1.15 + 0.65 * spot);
+    oCol = vec4(uCol * beamTint * (uPower * beamEnergy * sh * surf), 1.0);
+  } else {
+    oCol = vec4(uCol * (uPower * fall * cone * sh * (0.15 + 0.85 * ndl + spec)), 1.0);
+  }
 }`;
 
 // Final composite. Albedo times the accumulated light, then the biome's haze
@@ -66436,6 +66573,9 @@ function glRigFrame() {
         gl.uniform1f(p._u.uLightZ, vEh[i]);
         gl.uniform1f(p._u.uRow, i < shadowCap ? (i + 0.5) / GLRIG_LIGHTS : -1.0);
         gl.uniform1f(p._u.uSoft, Lg.soft);
+        if (p._u.uBeamMode !== undefined && p._u.uBeamMode !== null) {
+          gl.uniform1f(p._u.uBeamMode, Lg.playerFlashlight ? 1.0 : 0.0);
+        }
         if (Lg.half !== undefined) {
           gl.uniform2f(p._u.uAim, Math.cos(Lg.aim), -Math.sin(Lg.aim));
           gl.uniform2f(p._u.uCone, Math.cos(Lg.half), Math.cos(Lg.inner));
@@ -66594,19 +66734,38 @@ function drawClimateReadout() {
 // Undercity at midnight: no lights 56.7 fps, these ellipses 56.0, the baked
 // blit 45.8. Scaling a 128px buffer up 3x with smoothing costs the software
 // canvas far more than three flat radial fills do.
+// Fast zero-allocation ray-AABB clip so the volumetric flashlight air-beam
+// stops cleanly at solid building walls instead of bleeding through roofs.
+function flashlightBeamReach(ox, oy, ca, sa, maxDist) {
+  let best = maxDist;
+  const invX = Math.abs(ca) > 1e-5 ? 1 / ca : 1e9;
+  const invY = Math.abs(sa) > 1e-5 ? 1 / sa : 1e9;
+  for (let i = 0; i < activeBuildings.length; i++) {
+    const b = activeBuildings[i];
+    if (!b || b.isWater || b.isRiver || b.isPond || b.isGrassLot || b.isCropField ||
+        b.isParkingLot || b.isDeck || b.isStreetLight || b.isTreeTrunk || b.isForestTimber ||
+        b.isUBarrier || b.propType === 'CIVICTERRACE' || b.propType === 'CITYPARKTERRACE') continue;
+    const hw = (b.w || 0) * 0.5, hh = (b.h || 0) * 0.5;
+    if (hw < 8 || hh < 8) continue;
+    const minX = b.x - hw, maxX = b.x + hw, minY = b.y - hh, maxY = b.y + hh;
+    if (ox < minX - best || ox > maxX + best || oy < minY - best || oy > maxY + best) continue;
+    let tx1 = (minX - ox) * invX, tx2 = (maxX - ox) * invX;
+    if (tx1 > tx2) { const tmp = tx1; tx1 = tx2; tx2 = tmp; }
+    let ty1 = (minY - oy) * invY, ty2 = (maxY - oy) * invY;
+    if (ty1 > ty2) { const tmp = ty1; ty1 = ty2; ty2 = tmp; }
+    const tEnter = tx1 > ty1 ? tx1 : ty1;
+    const tExit  = tx2 < ty2 ? tx2 : ty2;
+    if (tExit >= 0 && tEnter <= tExit && tEnter > 14 && tEnter < best) {
+      best = tEnter;
+    }
+  }
+  return best;
+}
+
 function drawNightLights() {
-  // Only the fixtures themselves now: the bulb, its housing glow and the wet
-  // sheen it throws straight down. The pool of light each one casts across the
-  // ground is the light rig's job (see drawLightPass), because a pool has to
-  // be applied to the frame multiplicatively to read as illumination rather
-  // than as a bright decal sitting on top of the road.
-  //
-  // These are drawn inside the camera transform and stay small, so they cost a
-  // couple of fills per visible lamp and land in exactly the part of the light
-  // map that is already at full brightness -- the fixture is never dimmed by
-  // the very light it is casting.
-  if (!BIOME_ACTIVE) return;
-  const d = daylight();
+  const underground = currentLevel === 9;
+  if (!BIOME_ACTIVE && !underground) return;
+  const d = sceneLightDaylight();
   if (d > 0.62) return;
   const amt = 1 - d / 0.62;
 
@@ -66693,6 +66852,50 @@ function drawNightLights() {
         if (hz > 0.01) softBlob(L.x, L.y, 170, 128, cr * 0.7, cg * 0.9, cb, 44 * k * hz);
         softBlob(fx, fy, 19, 19, cr, cg, cb, 150 * k);
         break;
+      case 'FLASHLIGHT': {
+        // 3D volumetric atmospheric beam shaft + reflector lens glint at mount
+        const ca = Math.cos(L.aim || 0), sa = Math.sin(L.aim || 0);
+        const lx = L.x, ly = L.y - 8;
+        const reach = flashlightBeamReach(L.x, L.y, ca, sa, Math.min(L.r * 0.74, 380));
+        const weatherBoost = (typeof weather !== 'undefined' && weather && weather.rain > 0.1) ? 1.35 : 1.0;
+        const beamAlpha = Math.min(0.24, (0.095 + 0.065 * amt) * k * weatherBoost);
+        if (reach > 22 && beamAlpha > 0.006) {
+          ctx.save();
+          ctx.translate(lx, ly);
+          ctx.rotate(L.aim || 0);
+          const wOuter = Math.tan((L.half || TORCH_OUTER) * 0.82) * reach;
+          const gOut = ctx.createLinearGradient(0, 0, reach, 0);
+          gOut.addColorStop(0.00, 'rgba(220,236,255,' + (beamAlpha * 0.90).toFixed(3) + ')');
+          gOut.addColorStop(0.32, 'rgba(205,226,255,' + (beamAlpha * 0.44).toFixed(3) + ')');
+          gOut.addColorStop(1.00, 'rgba(185,212,255,0)');
+          ctx.fillStyle = gOut;
+          ctx.beginPath();
+          ctx.moveTo(0, -3.5);
+          ctx.lineTo(reach, -wOuter);
+          ctx.lineTo(reach,  wOuter);
+          ctx.lineTo(0,  3.5);
+          ctx.closePath();
+          ctx.fill();
+          const coreReach = reach * 0.88;
+          const wInner = Math.tan((L.inner || TORCH_INNER) * 1.15) * coreReach;
+          const gIn = ctx.createLinearGradient(0, 0, coreReach, 0);
+          gIn.addColorStop(0.00, 'rgba(255,250,236,' + (beamAlpha * 1.35).toFixed(3) + ')');
+          gIn.addColorStop(0.42, 'rgba(246,244,232,' + (beamAlpha * 0.52).toFixed(3) + ')');
+          gIn.addColorStop(1.00, 'rgba(235,242,255,0)');
+          ctx.fillStyle = gIn;
+          ctx.beginPath();
+          ctx.moveTo(0, -2.0);
+          ctx.lineTo(coreReach, -wInner);
+          ctx.lineTo(coreReach,  wInner);
+          ctx.lineTo(0,  2.0);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+        softBlob(lx, ly, 24, 22, 232, 242, 255, 78 * k);
+        softBlob(lx, ly, 9, 8, 255, 253, 242, 165 * k);
+        break;
+      }
     }
   }
 
@@ -78710,8 +78913,11 @@ void main() {
       }
     }
     const length=Math.hypot(x,y,z);
-    if(length>1e-6){lightDirection[0]=x/length;lightDirection[1]=y/length;lightDirection[2]=z/length;}
-    else{lightDirection[0]=.35;lightDirection[1]=-.45;lightDirection[2]=.82;}
+    if(length>1e-6){
+      lightDirection[0]=x/length;lightDirection[1]=y/length;lightDirection[2]=z/length;
+    }else{
+      lightDirection[0]=-.261;lightDirection[1]=-.341;lightDirection[2]=.903;
+    }
     lighting.sunWeight=sunWeight;lighting.localWeight=localWeight;lighting.localSources=n;lighting.contrast=contrast;
     return lighting;
   }
@@ -79139,7 +79345,7 @@ void main() {
         else gl.uniform2fv(uniforms.uShadeSpan,noShadeSpans);
       } else {
         gl.uniform3f(uniforms.uTint,1,1,1);gl.uniform1fv(uniforms.uShadeTop,noShadeTops);gl.uniform2fv(uniforms.uShadeSpan,noShadeSpans);
-        gl.uniform3f(uniforms.uShadeDir,1,1,1);gl.uniform1f(uniforms.uShadeSoft,1);gl.uniform1f(uniforms.uShadeGround,0);
+        gl.uniform3f(uniforms.uShadeDir,1,1,1);gl.uniform1f(uniforms.uShadeSoft,1);gl.uniform1f(uniforms.uShadeGround,cast?1:0);
       }
       const light=sampleLighting(snapshot,transform,options.lighting);
       gl.uniform3fv(uniforms.uLight,light.direction);
