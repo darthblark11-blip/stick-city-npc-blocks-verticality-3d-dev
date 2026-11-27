@@ -610,10 +610,10 @@
   function evaluateHeightAndMeta(biome, x, y, envCtx) {
     const b = biome | 0;
     if (b < 1 || b > 7 || !Number.isFinite(x) || !Number.isFinite(y)) {
-      return { z: 0, isRamp: false, stairTread: 0, clearanceMask: 0 };
+      return { z: 0, procZ: 0, isRamp: false, stairTread: 0, clearanceMask: 0 };
     }
     if (envCtx && (envCtx.biomeActive === false || envCtx.insideInterior === true)) {
-      return { z: 0, isRamp: false, stairTread: 0, clearanceMask: 0 };
+      return { z: 0, procZ: 0, isRamp: false, stairTread: 0, clearanceMask: 0 };
     }
 
     let legacyZ = 0;
@@ -627,6 +627,7 @@
       const bounds = BIOME_BOUNDS[b];
       return {
         z: clamp(legacyZ, bounds.minZ, bounds.maxZ),
+        procZ: 0,
         isRamp: false,
         stairTread: 0,
         clearanceMask: 0,
@@ -635,19 +636,21 @@
 
     const contZ = evaluateContinuousRelief(b, x, y);
     const macro = evaluateMacroLandform(b, x, y);
-    const procZ = (contZ + macro.z) * clearanceMask;
+    let procZ = (contZ + macro.z) * clearanceMask;
 
     // Combine smoothly with legacy authored/canyon elevation (preserving deep Frontier canyons!)
     let totalZ = legacyZ + procZ;
     if (b === 3 && legacyZ < -12) {
       // Inside an incised legacy Frontier canyon, suppress positive mesa overlap so canyon floors & bridges stay crisp
       const canyonWeight = quinticStep(-8, -42, legacyZ);
-      totalZ = lerp(legacyZ + procZ, legacyZ, canyonWeight);
+      procZ *= (1 - canyonWeight);
+      totalZ = legacyZ + procZ;
     }
 
     const bounds = BIOME_BOUNDS[b];
     return {
       z: clamp(totalZ, bounds.minZ, bounds.maxZ),
+      procZ: clamp(procZ, bounds.minZ, bounds.maxZ),
       isRamp: macro.isRamp && clearanceMask > 0.25,
       stairTread: macro.stairTread * clearanceMask,
       clearanceMask,
@@ -736,11 +739,17 @@
 
     const rf = lf.rampFlags;
     const sf = lf.stairFlags;
+    const cf = lf.clearanceFlags;
     const isRamp = rf ? ((rf[row0] | rf[row0 + 1] | rf[row1] | rf[row1 + 1]) !== 0) : false;
     const stairTread = sf
       ? (Math.max(sf[row0], sf[row0 + 1], sf[row1], sf[row1 + 1]) / 255)
       : 0;
-    const isScarp = !isRamp && slopeTan > 0.7812856;
+    const clearanceMask = cf
+      ? ((cf[row0] * (1 - tx) + cf[row0 + 1] * tx) * (1 - ty) +
+         (cf[row1] * (1 - tx) + cf[row1 + 1] * tx) * ty) / 255
+      : 1;
+    // Only procedural terrain cliffs act as unwalkable scarps; legacy civic terraces/downtown relief stay walkable
+    const isScarp = clearanceMask > 0.15 && !isRamp && slopeTan > 0.7812856;
 
     return {
       z, gx, gy, nx, ny, nz,
@@ -749,7 +758,7 @@
       screeWeight: screeWeight / sumW,
       cliffWeight: cliffWeight / sumW,
       isRamp, stairTread, isScarp,
-      clearanceMask: 1,
+      clearanceMask,
     };
   }
 
@@ -879,8 +888,8 @@
     const screeWeight = Math.max(0, 1 - flatWeight - cliffWeight);
     const sumW = flatWeight + screeWeight + cliffWeight || 1;
 
-    // Walkability threshold: tan(38 deg) ≈ 0.7813; carved ramps & stairs remain navigable
-    const isScarp = !center.isRamp && slopeTan > 0.7812856;
+    // Walkability threshold: tan(38 deg) ≈ 0.7813; carved ramps & legacy downtown terraces remain navigable
+    const isScarp = center.clearanceMask > 0.15 && !center.isRamp && slopeTan > 0.7812856;
 
     return {
       z: center.z,
@@ -983,13 +992,18 @@
         cy: icy,
         minZ: 0,
         maxZ: 0,
+        procMinZ: 0,
+        procMaxZ: 0,
         maxSlopeTan: 0,
         hasRelief: false,
+        hasProcRelief: false,
         gridStep: GRID_STEP,
         gridN: GRID_N,
         heights: FLAT_EMPTY_HEIGHTS,
+        procHeights: FLAT_EMPTY_HEIGHTS,
         rampFlags: FLAT_EMPTY_FLAGS,
         stairFlags: FLAT_EMPTY_FLAGS,
+        clearanceFlags: FLAT_EMPTY_FLAGS,
         scarpSegments: [],
         ramps: [],
         stairs: [],
@@ -1021,13 +1035,17 @@
     const ox = icx * CHUNK_W;
     const oy = icy * CHUNK_W;
     const heights = new Float32Array(GRID_N * GRID_N);
+    const procHeights = new Float32Array(GRID_N * GRID_N);
     const rampFlags = new Uint8Array(GRID_N * GRID_N);
     const stairFlags = new Uint8Array(GRID_N * GRID_N);
+    const clearanceFlags = new Uint8Array(GRID_N * GRID_N);
     let minZ = Infinity;
     let maxZ = -Infinity;
+    let procMinZ = Infinity;
+    let procMaxZ = -Infinity;
     let maxSlopeTan = 0;
 
-    // Single pass: compute heights, ramp mask, and stair mask simultaneously (zero redundant re-evals!)
+    // Single pass: compute combined heights, procedural-only heights, ramp/stair/clearance masks
     for (let gy = 0; gy < GRID_N; gy++) {
       const wy = oy + gy * GRID_STEP;
       const rowOff = gy * GRID_N;
@@ -1035,18 +1053,27 @@
         const wx = ox + gx * GRID_STEP;
         const meta = evaluateHeightAndMeta(b, wx, wy, envCtx);
         const z = meta.z;
+        const pz = meta.procZ;
         const idx = rowOff + gx;
         heights[idx] = z;
+        procHeights[idx] = pz;
         if (meta.isRamp) rampFlags[idx] = 1;
         if (meta.stairTread > 0.02) stairFlags[idx] = Math.min(255, Math.round(meta.stairTread * 255));
+        if (meta.clearanceMask > 0.002) clearanceFlags[idx] = Math.min(255, Math.round(meta.clearanceMask * 255));
         if (z < minZ) minZ = z;
         if (z > maxZ) maxZ = z;
+        if (pz < procMinZ) procMinZ = pz;
+        if (pz > procMaxZ) procMaxZ = pz;
       }
     }
 
     if (!Number.isFinite(minZ)) {
       minZ = 0;
       maxZ = 0;
+    }
+    if (!Number.isFinite(procMinZ)) {
+      procMinZ = 0;
+      procMaxZ = 0;
     }
 
     const scarpSegments = [];
@@ -1062,8 +1089,8 @@
     };
     const SCARP_LEVELS = [-110, -82, -54, -26, 20, 44, 68, 92, 116, 140];
 
-    if (maxZ - minZ > 1.5) {
-      // 1. Compute maxSlopeTan & ramp/stair transition descriptors from precomputed grid (zero analytical re-evals!)
+    if (procMaxZ - procMinZ > 1.5) {
+      // 1. Compute maxSlopeTan & ramp/stair transition descriptors strictly from procedural heights
       const CELL_STEP = 50;
       const CELLS = CHUNK_W / CELL_STEP;
       for (let cyIdx = 0; cyIdx < CELLS; cyIdx++) {
@@ -1074,10 +1101,10 @@
           const g0x = cxIdx * 2;
           const g1x = g0x + 2;
           const gMidX = g0x + 1;
-          const z00 = heights[g0y * GRID_N + g0x];
-          const z10 = heights[g0y * GRID_N + g1x];
-          const z01 = heights[g1y * GRID_N + g0x];
-          const z11 = heights[g1y * GRID_N + g1x];
+          const z00 = procHeights[g0y * GRID_N + g0x];
+          const z10 = procHeights[g0y * GRID_N + g1x];
+          const z01 = procHeights[g1y * GRID_N + g0x];
+          const z11 = procHeights[g1y * GRID_N + g1x];
           const dzX = ((z10 - z00) + (z11 - z01)) * 0.5 / CELL_STEP;
           const dzY = ((z01 - z00) + (z11 - z10)) * 0.5 / CELL_STEP;
           const sTan = Math.hypot(dzX, dzY);
@@ -1108,11 +1135,11 @@
         }
       }
 
-      // 2. Extract exact vertex-welded Marching-Squares cliff contour ribbons only when steep terrain exists
+      // 2. Extract exact vertex-welded Marching-Squares cliff contour ribbons only when steep procedural terrain exists
       if (maxSlopeTan >= 0.40) {
         for (let li = 0; li < SCARP_LEVELS.length; li++) {
           const level = SCARP_LEVELS[li];
-          if (level <= minZ + 3 || level >= maxZ - 3) continue;
+          if (level <= procMinZ + 3 || level >= procMaxZ - 3) continue;
 
           for (let gy = 0; gy < GRID_N - 1; gy++) {
             const row0 = gy * GRID_N;
@@ -1125,10 +1152,10 @@
               const i10 = i00 + 1;
               const i01 = row1 + gx;
               const i11 = i01 + 1;
-              const z00 = heights[i00];
-              const z10 = heights[i10];
-              const z11 = heights[i11];
-              const z01 = heights[i01];
+              const z00 = procHeights[i00];
+              const z10 = procHeights[i10];
+              const z11 = procHeights[i11];
+              const z01 = procHeights[i01];
 
               const idx = (z00 >= level ? 1 : 0) |
                           (z10 >= level ? 2 : 0) |
@@ -1223,20 +1250,26 @@
       }
     }
 
-    const hasRelief = (maxZ - minZ) > 0.5 || decks.length > 0;
+    const hasRelief = (maxZ - minZ) > 0.5 || Math.abs(maxZ) > 0.5 || Math.abs(minZ) > 0.5 || decks.length > 0;
+    const hasProcRelief = (procMaxZ - procMinZ) > 0.5 || Math.abs(procMaxZ) > 0.5 || Math.abs(procMinZ) > 0.5 || decks.length > 0;
     const descriptor = {
       biome: b,
       cx: icx,
       cy: icy,
       minZ,
       maxZ,
+      procMinZ,
+      procMaxZ,
       maxSlopeTan,
       hasRelief,
+      hasProcRelief,
       gridStep: GRID_STEP,
       gridN: GRID_N,
       heights,
+      procHeights,
       rampFlags,
       stairFlags,
+      clearanceFlags,
       scarpSegments,
       ramps,
       stairs,

@@ -5990,6 +5990,10 @@ function smooth01(t) { return t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t); }
 
 // Height of the ground under a point, in world units.
 function _elevProtectedFlatFactor(bm, wx, wy) {
+  // Biome 1 (Stick City) is a gridded paved metropolis with its own authored
+  // CITY_DOWNTOWN_RELIEF hills, CIVICTERRACE plazas, canals, and unique NPC blocks.
+  // Never spawn procedural wilderness rock cliffs, block craters, or stairs inside it.
+  if (bm === 1) return 0;
   let factor = 1;
   if (typeof outpostFortDefs === 'function' && typeof FORT_HALF_W !== 'undefined') {
     const forts = outpostFortDefs(bm, true);
@@ -6004,12 +6008,7 @@ function _elevProtectedFlatFactor(bm, wx, wy) {
   if (factor > 0 && typeof nearAnchor === 'function' && nearAnchor(bm, wx, wy, 260)) {
     return 0;
   }
-  if (bm === 1 && factor > 0) {
-    const distStreetX = Math.abs(wx - Math.round(wx / CHUNK_W) * CHUNK_W);
-    const distStreetY = Math.abs(wy - Math.round(wy / CHUNK_W) * CHUNK_W);
-    const dStreet = Math.min(distStreetX, distStreetY);
-    if (dStreet < 245) factor = Math.min(factor, smooth01((dStreet - 135) / 110));
-  } else if (bm === 2 && factor > 0 && typeof woodHasTrunk === 'function') {
+  if (bm === 2 && factor > 0 && typeof woodHasTrunk === 'function') {
     const cx = Math.floor(wx / CHUNK_W), cy = Math.floor(wy / CHUNK_W);
     for (let col = cx - 1; col <= cx + 1; col++) {
       if (woodHasTrunk(2, col)) {
@@ -15618,10 +15617,10 @@ function hasLOS(x1, y1, x2, y2) {
       }
     }
   }
-  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+  if (BIOME_ACTIVE && currentBiome !== 1 && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
     const ec = _elevTerrainEnvCtx();
-    const z1 = ElevatedTerrain.sampleHeight(currentBiome, x1, y1, ec) + 18;
-    const z2 = ElevatedTerrain.sampleHeight(currentBiome, x2, y2, ec) + 18;
+    const z1 = ElevatedTerrain.sampleHeight(currentBiome, x1, y1, ec) + 32;
+    const z2 = ElevatedTerrain.sampleHeight(currentBiome, x2, y2, ec) + 32;
     if (ElevatedTerrain.raycastTerrain3D(currentBiome, x1, y1, z1, x2, y2, z2, ec).blocked) return false;
   }
   return true;
@@ -27997,7 +27996,7 @@ this.skeletonTimer = 0;
       if (!stanceProbe) frontierCanyonActorZ(this);
       if (frontierCanyonBlocksMove(this.x, this.y, nx, ny, 15, this)) return true;
     }
-    if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain &&
+    if (BIOME_ACTIVE && currentBiome !== 1 && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain &&
         !(this.jetpack && this.jetpackFuel > 0 && this.jetpackHeight > 8) &&
         (Math.abs(nx - this.x) > 0.01 || Math.abs(ny - this.y) > 0.01)) {
       const mv = ElevatedTerrain.resolveTerrainMovement(
@@ -28169,7 +28168,7 @@ this.skeletonTimer = 0;
     //    they are rarely in contact long enough for it to read as a slide.
     if (!this.checkCol(this.x + vx, this.y)) { this.x += vx; finalDx = vx; }
     if (!this.checkCol(this.x, this.y + vy)) { this.y += vy; finalDy = vy; }
-    if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && shovelPlayerDepth(this) <= 0.5) {
+    if (BIOME_ACTIVE && currentBiome !== 1 && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && shovelPlayerDepth(this) <= 0.5) {
       const ec = _elevTerrainEnvCtx();
       if (finalDx === 0 && finalDy === 0 && (Math.abs(vx) > 0.05 || Math.abs(vy) > 0.05)) {
         const mv = ElevatedTerrain.resolveTerrainMovement(
@@ -32991,30 +32990,36 @@ function updateBullets() {
                 b.x=b.prevX+(b.x-b.prevX)*t;b.y=b.prevY+(b.y-b.prevY)*t;
                 b._coverImpactSolid=block.solid;b._coverImpactCar=block.car;
             }
-            if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+            if (BIOME_ACTIVE && currentBiome !== 1 && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
                 const segDx = b.x - b.prevX, segDy = b.y - b.prevY;
                 const segLen = Math.hypot(segDx, segDy);
                 if (segLen > 0.5) {
                     const ec = _elevTerrainEnvCtx();
                     if (b._elevBulletZ === undefined) {
-                        const d0 = ElevatedTerrain.sampleDifferential(currentBiome, b.prevX, b.prevY, ec);
-                        const launchGrade = (d0.gx * segDx + d0.gy * segDy) / segLen;
-                        b._elevBulletZ = d0.z + 18;
-                        b._elevBulletGrade = Math.max(-0.45, Math.min(0.55, launchGrade));
+                        // Launch at horizontal gun-barrel height; never pitch downward into the floor!
+                        const z0 = ElevatedTerrain.sampleHeight(currentBiome, b.prevX, b.prevY, ec);
+                        b._elevBulletZ = z0 + 34;
                     }
-                    const z1 = b._elevBulletZ;
-                    const z2 = z1 + (b._elevBulletGrade || 0) * segLen;
-                    const tHit = ElevatedTerrain.raycastTerrain3D(currentBiome, b.prevX, b.prevY, z1, b.x, b.y, z2, ec);
-                    b._elevBulletZ = z2;
-                    if (tHit.blocked) {
-                        b.x = tHit.hitX; b.y = tHit.hitY;
-                        if (b.isRocket && typeof triggerRocketExplosion === 'function') {
-                            triggerRocketExplosion(b.x, b.y, b.isP, null, b.shooter || (b.isP ? player : null));
-                        } else if (inView(b.x, b.y, 90)) {
-                            emit(b.x, b.y, 3, color(194, 176, 146), "SPARK", tHit.normalX * 1.8, tHit.normalY * 1.8);
+                    const dEnd = ElevatedTerrain.sampleDifferential(currentBiome, b.x, b.y, ec);
+                    // Only genuine sheer unwalkable procedural cliff walls rising above gun height block shots.
+                    // Walkable hills, ramps, stairs, and downhill overlooks never eat bullets.
+                    if (dEnd.clearanceMask > 0.15 && dEnd.isScarp && dEnd.z > b._elevBulletZ + 6) {
+                        const tHit = ElevatedTerrain.raycastTerrain3D(
+                            currentBiome, b.prevX, b.prevY, b._elevBulletZ, b.x, b.y, b._elevBulletZ, ec
+                        );
+                        if (tHit.blocked) {
+                            b.x = tHit.hitX; b.y = tHit.hitY;
+                            if (b.isRocket && typeof triggerRocketExplosion === 'function') {
+                                triggerRocketExplosion(b.x, b.y, b.isP, null, b.shooter || (b.isP ? player : null));
+                            } else if (inView(b.x, b.y, 90)) {
+                                emit(b.x, b.y, 3, color(194, 176, 146), "SPARK", tHit.normalX * 1.8, tHit.normalY * 1.8);
+                            }
+                            b.active = false; b.l = 0;
+                            continue;
                         }
-                        b.active = false; b.l = 0;
-                        continue;
+                    } else if (!dEnd.isScarp && dEnd.z + 24 > b._elevBulletZ) {
+                        // Smoothly climb walkable hills/ramps so uphill shots never clip the ground
+                        b._elevBulletZ = dEnd.z + 24;
                     }
                 }
             }
