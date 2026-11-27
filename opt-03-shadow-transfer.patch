@@ -1,0 +1,50 @@
+diff --git a/game.js b/game.js
+index 6cfa47e..a58cdbe 100644
+--- a/game.js
++++ b/game.js
+@@ -78141,6 +78141,7 @@ void main() {
+   const pipeline={profile:'single-sample',validation:'pending',stage:'initialization',
+     checks:0,gpuPixels:0,canvasPixels:0,glError:null,validationMs:0};
+   let transferCanvas=null, transferContext=null, validationPixels=null;
++  let shadowCanvas=null, shadowContext=null;
+   const lightDirection=new Float32Array(3),localKeys=new Array(4),localWeights=new Float64Array(4);
+   const lighting={sunWeight:0,localWeight:0,contrast:1,direction:lightDirection,localSources:0};
+   const now = () => typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+@@ -78701,11 +78702,24 @@ void main() {
+         // composite back to exactly the caller's alpha where they overlap.
+         const full=context.globalAlpha,tap=1-Math.pow(1-Math.min(.98,full),.25);
+         const ox=w/pixelW*.85,oy=h/pixelH*.85;
++        // Import the WebGL drawable once, then do the existing four taps from
++        // an unchanged 2D source. Keep the full cleared backing dimensions so
++        // filtering beyond the source rectangle still sees transparent pixels.
++        let shadowSource=canvas;
++        if(!shadowCanvas){shadowCanvas=document.createElement('canvas');shadowContext=shadowCanvas.getContext('2d');}
++        if(shadowContext){
++          if(shadowCanvas.width!==canvas.width)shadowCanvas.width=canvas.width;
++          if(shadowCanvas.height!==canvas.height)shadowCanvas.height=canvas.height;
++          shadowContext.globalCompositeOperation='copy';
++          shadowContext.imageSmoothingEnabled=false;
++          shadowContext.drawImage(canvas,0,0);
++          shadowSource=shadowCanvas;
++        }
+         context.globalAlpha=tap;
+-        context.drawImage(canvas,0,0,pixelW,pixelH,x-ox,y-oy,w,h);
+-        context.drawImage(canvas,0,0,pixelW,pixelH,x+ox,y-oy,w,h);
+-        context.drawImage(canvas,0,0,pixelW,pixelH,x-ox,y+oy,w,h);
+-        context.drawImage(canvas,0,0,pixelW,pixelH,x+ox,y+oy,w,h);
++        context.drawImage(shadowSource,0,0,pixelW,pixelH,x-ox,y-oy,w,h);
++        context.drawImage(shadowSource,0,0,pixelW,pixelH,x+ox,y-oy,w,h);
++        context.drawImage(shadowSource,0,0,pixelW,pixelH,x-ox,y+oy,w,h);
++        context.drawImage(shadowSource,0,0,pixelW,pixelH,x+ox,y+oy,w,h);
+         context.globalAlpha=full;
+         context.imageSmoothingEnabled=smoothing;if(quality)context.imageSmoothingQuality=quality;
+         stats.castDraws=(stats.castDraws||0)+1;
+@@ -78753,7 +78767,7 @@ void main() {
+       canvas.removeEventListener('webglcontextrestored',contextRestored,false);
+     }
+     canvas=null;gl=null;source=null;lost=false;failed=false;failure='';
+-    transferCanvas=null;transferContext=null;validationPixels=null;invalidatePipeline();
++    transferCanvas=null;transferContext=null;validationPixels=null;shadowCanvas=null;shadowContext=null;invalidatePipeline();
+   }
+   return api;
+ })();

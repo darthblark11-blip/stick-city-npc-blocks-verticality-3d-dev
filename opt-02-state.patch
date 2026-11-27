@@ -1,0 +1,30 @@
+diff --git a/game.js b/game.js
+index 56c4a31..6cfa47e 100644
+--- a/game.js
++++ b/game.js
+@@ -78548,6 +78548,9 @@ void main() {
+     const markParts=!cast&&!ink&&snapshot.stains&&snapshot.stains.length;
+     if(markParts){gl.enable(gl.STENCIL_TEST);gl.stencilMask(255);gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE);}
+     else gl.disable(gl.STENCIL_TEST);
++    // Only cache state within this pass. The renderer and stain pass can
++    // change GL state between passes, so each pass begins with unknown state.
++    let lastFace=null,lastAlpha=null,lastVao=null;
+     for(let partIndex=0;partIndex<snapshot.parts.length;partIndex++) {
+       const part=snapshot.parts[partIndex];
+       const mesh=meshes[part.mesh];
+@@ -78559,10 +78562,12 @@ void main() {
+       const determinant=normalMatrix(matrix);if(!determinant)continue;
+       if(markParts)gl.stencilFunc(gl.ALWAYS,partIndex%254+1,255);
+       // The overhead projection flips Y. Mirrored part transforms flip it back.
+-      gl.frontFace(determinant<0?gl.CCW:gl.CW);
++      const face=determinant<0?gl.CCW:gl.CW;
++      if(face!==lastFace){gl.frontFace(face);lastFace=face;}
+       gl.uniformMatrix4fv(uniforms.uModel,false,matrix);gl.uniformMatrix3fv(uniforms.uNormal,false,normal);
+-      gl.uniform1f(uniforms.uAlpha,cast?1:Number.isFinite(part.alpha)?Math.max(0,Math.min(1,part.alpha)):1);
+-      gl.bindVertexArray(mesh.vao);
++      const alpha=cast?1:Number.isFinite(part.alpha)?Math.max(0,Math.min(1,part.alpha)):1;
++      if(alpha!==lastAlpha){gl.uniform1f(uniforms.uAlpha,alpha);lastAlpha=alpha;}
++      if(mesh.vao!==lastVao){gl.bindVertexArray(mesh.vao);lastVao=mesh.vao;}
+       if(ink||cast) {gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);stats.gpuDrawCalls++;}
+       else for(const group of mesh.groups) {
+         groupColor(part,mesh,group);

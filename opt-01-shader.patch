@@ -1,0 +1,42 @@
+diff --git a/game.js b/game.js
+index 3668f19..56c4a31 100644
+--- a/game.js
++++ b/game.js
+@@ -78105,6 +78105,15 @@ void main() {
+   // figure runs straight on from the edge of the shadow on the road.
+   float vh = (vPos.z - uView.w) * uView.z;
+   float sh = shadeAt((vPos.xy + uView.xy * vh) / (1.0 - vh));
++  if (uShadeGround == 1.0 && uShadeContrast == 0.0 && uInk == 0.0) {
++    oColor = vec4(uColor, uAlpha * (1.0 - sh));
++    return;
++  }
++  if (uInk == 1.0) {
++    vec3 tint = mix(vec3(1.0), uTint, sh * (1.0 - uShadeGround));
++    oColor = vec4(vec3(0.055,0.045,0.055) * tint, uAlpha * (1.0 - sh * uShadeGround));
++    return;
++  }
+   float diffuse = dot(normalize(vNormal), uLight)*0.5+0.5;
+   float shade = diffuse < uThresholds.x ? uBands.x :
+     diffuse < uThresholds.y ? uBands.y : uBands.z;
+diff --git a/player3d-refinement.js b/player3d-refinement.js
+index 60d4a94..5f0bdbd 100644
+--- a/player3d-refinement.js
++++ b/player3d-refinement.js
+@@ -878,6 +878,17 @@ float shadeAt(vec2 P) {
+ void main() {
+   float vh = (vPos.z - uView.w) * uView.z;
+   float sh = shadeAt((vPos.xy + uView.xy * vh) / (1.0 - vh));
++  // Cast and outline passes already discard the material lighting result.
++  // Keep the original tint and coverage, but bypass the cel/rim/specular ALU.
++  if (uShadeGround == 1.0 && uInk == 0.0) {
++    oColor = vec4(uColor, uAlpha * (1.0 - sh));
++    return;
++  }
++  if (uInk == 1.0) {
++    vec3 tint = mix(vec3(1.0), uTint, sh * (1.0 - uShadeGround));
++    oColor = vec4(vec3(0.052, 0.044, 0.058) * tint, uAlpha * (1.0 - sh * uShadeGround));
++    return;
++  }
+   float nLen = length(vNormal);
+   vec3 n = nLen > 1e-5 ? (vNormal / nLen) : vec3(0.0, 0.0, 1.0);
+   float lightLen = length(uLight);
