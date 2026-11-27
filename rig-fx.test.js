@@ -115,10 +115,15 @@ test('governor holds full FX at 60 fps and sheds within about a second when fram
   while (g.tier === 0 && frames < 600) { FX.govern(g, 22, 22); frames++; }
   assert.equal(g.tier, 1);
   assert.ok(frames * 22 < 1000, `shed took ${frames * 22} ms`);
-  // Sustained overload walks all the way down to the original renderer.
-  for (let i = 0; i < 600; i++) FX.govern(g, 30, 30);
-  assert.equal(g.tier, FX.TIER_OFF);
-  assert.equal(FX.TIERS[g.tier], null);
+  // Sustained overload walks down to the floor -- and stops there: liquids
+  // are never shed, however slow the rest of the game frame is.
+  for (let i = 0; i < 6000; i++) FX.govern(g, 45, 45);
+  assert.equal(g.tier, FX.TIER_MIN);
+  const floor = FX.TIERS[g.tier];
+  assert.ok(floor, 'the cheapest tier still runs the FX composite');
+  assert.equal(floor.refl, false);
+  assert.equal(floor.mist, false);
+  assert.equal(floor.taps, 0);
 });
 
 test('governor recovers slowly and backs off when recovery does not hold', () => {
@@ -146,7 +151,8 @@ test('tiers get strictly cheaper', () => {
     assert.ok(live[i].taps <= live[i - 1].taps);
     assert.ok(live[i].steps <= live[i - 1].steps);
   }
-  assert.equal(FX.TIERS[FX.TIER_OFF], null);
+  assert.equal(FX.TIER_MIN, FX.TIERS.length - 1);
+  assert.ok(FX.TIERS.every(Boolean), 'no tier switches the liquids off');
   // Each marching tier still reaches the tallest thing the height buffer holds.
   for (const t of live.filter((q) => q.refl)) {
     let reach = 0, s = t.step0;
@@ -453,16 +459,17 @@ test('game.js FX frame: a dry, liquid-free scene skips the reflection pass', () 
   assert.equal(uploads.length, 1);
 });
 
-test('game.js FX frame: overload sheds to the original composite; ?fx=0 and missing module fall back', () => {
+test('game.js FX frame: overload sheds to the liquids-only floor but keeps compositing; ?fx=0 and missing module fall back', () => {
   const { sb } = fxSandbox();
   const gl = mockGL();
   vm.runInContext('glRigFxInit', sb)(gl);
   vm.runInContext('glRigFxResize', sb)(gl, 640, 360);
   const frame = vm.runInContext('glRigFxComposite', sb);
   sb.GLRig.ms = 30; sb.deltaTime = 30;
-  let frames = 0;
-  while (frame(gl, 1280, 720, terms()) && frames < 2000) frames++;
-  assert.ok(frames < 200, `took ${frames} slow frames to stand down`);
+  for (let i = 0; i < 2000; i++) {
+    assert.equal(frame(gl, 1280, 720, terms()), true, 'a slow game frame never switches liquids off');
+  }
+  assert.equal(sb.GLRig.fx.gov.tier, FX.TIER_MIN);
   assert.equal(sb.GLRig.fx.ok, true, 'shed, not broken');
 
   FX.enabled = false;
@@ -487,4 +494,27 @@ test('game.js FX init: a shader that fails to compile leaves the base rig health
   assert.equal(sb.GLRig.failure, '', 'base rig failure line untouched');
   assert.match(sb.GLRig.fx.failure, /boom/);
   assert.equal(vm.runInContext('glRigFxComposite', sb)(mockGL(), 1280, 720, terms()), false);
+});
+
+test('game.js FX composite: a frame that throws retries later instead of switching FX off for good', () => {
+  const { sb } = fxSandbox();
+  const gl = mockGL();
+  vm.runInContext('glRigFxInit', sb)(gl);
+  vm.runInContext('glRigFxResize', sb)(gl, 640, 360);
+  const fx = sb.GLRig.fx;
+  const comp = vm.runInContext('glRigFxComposite', sb);
+  const real = sb.glRigDraw;
+  sb.glRigDraw = () => { throw new Error('flaky'); };
+  assert.equal(comp(gl, 1280, 720, terms()), false);
+  assert.equal(fx.ok, true, 'one bad frame does not disable FX');
+  assert.match(fx.failure, /flaky/);
+  sb.glRigDraw = real;
+  let frames = 0;
+  while (!comp(gl, 1280, 720, terms()) && frames < 1000) frames++;
+  assert.ok(frames > 60 && frames < 400, `came back after ${frames} frames`);
+  assert.equal(fx.errors, 0);
+  // Something that throws every time gives up for good.
+  sb.glRigDraw = () => { throw new Error('broken'); };
+  for (let i = 0; i < 5000 && fx.ok; i++) comp(gl, 1280, 720, terms());
+  assert.equal(fx.ok, false);
 });

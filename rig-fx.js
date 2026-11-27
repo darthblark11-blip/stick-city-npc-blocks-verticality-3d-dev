@@ -32,20 +32,25 @@
 //
 // FRAME RATE FIRST. A governor watches the rig's smoothed frame time and sheds
 // FX tier by tier -- fewer march steps, fewer atmosphere taps, no reflection
-// pass, then the original composite -- long before the rig's own watchdog would
-// start dropping lights or resolution. Tier 3 is byte-for-byte the old picture.
+// pass, then no atmosphere -- long before the rig's own watchdog would
+// start dropping lights or resolution. Liquids are never shed; ?fx=0 turns
+// everything off and gives back the old picture byte for byte.
 // ===========================================================================
 (function (root) {
   'use strict';
 
-  // Quality tiers, cheapest last. `null` is "FX off": the rig's own composite.
+  // Quality tiers, cheapest last. The last tier is the floor: water and blood
+  // stay on, everything with a per-pixel loop goes. Liquids cost one composite
+  // pass that replaces the rig's own, so shedding them buys nothing -- and the
+  // governor reads the WHOLE game frame, so on a busy phone it used to walk
+  // past them to "off" and take the liquids with it.
   const TIERS = [
     { steps: 14, step0: 2.0, grow: 1.30, taps: 6, refl: true,  mist: true  },
     { steps: 8,  step0: 3.0, grow: 1.50, taps: 3, refl: true,  mist: true  },
     { steps: 0,  step0: 0,   grow: 1,    taps: 2, refl: false, mist: false },
-    null
+    { steps: 0,  step0: 0,   grow: 1,    taps: 0, refl: false, mist: false },
   ];
-  const TIER_OFF = TIERS.length - 1;
+  const TIER_MIN = TIERS.length - 1;
 
   // Long side of the liquid mask, in pixels. Liquids are low frequency apart
   // from their edges, and the composite takes edges from the frame itself.
@@ -368,7 +373,7 @@ void main() {
       g.slow = Math.max(0, g.slow - 0.5);
       if (ms < GOV_RECOVER_MS) g.fast++; else g.fast = 0;
     }
-    if (g.slow > GOV_SHED_WEIGHT && g.tier < TIER_OFF) {
+    if (g.slow > GOV_SHED_WEIGHT && g.tier < TIER_MIN) {
       g.tier++; g.sheds++; g.slow = 0; g.fast = 0;
       if (g.sinceRecover < 600) g.wait = Math.min(GOV_RECOVER_MAX, g.wait * 2);
     } else if (g.fast > g.wait && g.tier > 0) {
@@ -629,7 +634,7 @@ void main() {
   }
 
   const api = {
-    TIERS, TIER_OFF, MASK_MAX,
+    TIERS, TIER_MIN, MASK_MAX,
     GOV_SHED_MS, GOV_RECOVER_MS,
     GLSL_COMMON, FS_REFLECT, FS_COMPOSITE,
     createGovernor, govern,

@@ -66348,6 +66348,7 @@ function glRigFxInit(gl) {
   const fx = { ok: false, failure: '', prog: {}, refl: null, liqTex: null,
                maskCanvas: null, mask: null, scratchCanvas: null, scratch: null,
                mw: 0, mh: 0, maskLive: false, liquids: 0, rain: 0, time: 0,
+               errors: 0, retryIn: 0,
                gov: RigFX.createGovernor(0) };
   try {
     fx.prog.refl = glRigProgram(gl, RigFX.FS_REFLECT, 'fx.reflect');
@@ -66460,6 +66461,9 @@ function glRigFxComposite(gl, W, H, T) {
   const fx = GLRig.fx;
   if (!fx || !fx.ok || typeof RigFX === 'undefined' || !RigFX.enabled) return false;
   const dt = (typeof deltaTime === 'number' && deltaTime > 0 && deltaTime < 250) ? deltaTime : 16.7;
+  // After a frame that threw, sit out a few seconds on the old composite and
+  // try again -- one bad frame must not cost the liquids for the session.
+  if (fx.retryIn > 0) { fx.retryIn--; return false; }
   const Q = RigFX.TIERS[RigFX.govern(fx.gov, GLRig.ms, dt)];
   if (!Q) return false;
   try {
@@ -66573,10 +66577,14 @@ function glRigFxComposite(gl, W, H, T) {
     gl.uniform1f(p._u.uMistDepth, 60);
     gl.uniform1f(p._u.uNight, T.night);
     glRigDraw(gl, p, GLRIG_FULL);
+    fx.errors = 0;
     return true;
   } catch (err) {
-    fx.ok = false;
     fx.failure = 'fx: ' + (err && err.message ? err.message : err);
+    fx.errors = (fx.errors | 0) + 1;
+    // Something that throws every time is a bug, not a hiccup: give up.
+    if (fx.errors >= 5) fx.ok = false;
+    else fx.retryIn = 180;
     return false;
   }
 }
