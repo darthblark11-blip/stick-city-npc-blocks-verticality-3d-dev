@@ -1,56 +1,75 @@
-'use strict';
-const http = require('http');
-const fs = require('fs');
+const express = require('express');
 const path = require('path');
 
-const ROOT = __dirname;
-const PORT = Number(process.env.PORT || 4173);
-const HOST = process.env.HOST || '127.0.0.1';
+const BLOCKED_PREFIXES = [
+  '/server.js',
+  '/server.test.js',
+  '/player3d-refinement.test.js',
+  '/terrain-heightfield.test.js',
+  '/terrain-physics.test.js',
+  '/terrain-renderer.test.js',
+  '/elevated-terrain.test.js',
+  '/package.json',
+  '/package-lock.json',
+  '/metadata.json',
+  '/node_modules',
+  '/tools',
+  '/patches',
+  '/e2e',
+  '/docs',
+  '/claude.md',
+];
 
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.svg': 'image/svg+xml',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.bin': 'application/octet-stream',
-  '.ico': 'image/x-icon',
-};
+function isBlockedPath(reqPath) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(reqPath);
+  } catch {
+    return true;
+  }
+  const normalized = path.posix.normalize(decoded);
+  if (normalized.split('/').some((segment) => segment.startsWith('.'))) {
+    return true;
+  }
+  const lower = normalized.toLowerCase();
+  return BLOCKED_PREFIXES.some(
+    (prefix) => lower === prefix || lower.startsWith(`${prefix}/`)
+  );
+}
 
-const server = http.createServer((req, res) => {
-  const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
-  if (urlPath === '/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ ok: true, port: PORT }));
-    return;
-  }
-  const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
-  const full = path.resolve(ROOT, rel);
-  if (!full.startsWith(ROOT)) {
-    res.writeHead(403);
-    res.end('Forbidden');
-    return;
-  }
-  fs.stat(full, (err, st) => {
-    if (err || !st.isFile()) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Not found: ' + rel);
-      return;
-    }
-    const ext = path.extname(full).toLowerCase();
-    res.writeHead(200, {
-      'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Content-Length': st.size,
-      'Cache-Control': 'no-store',
-    });
-    fs.createReadStream(full).pipe(res);
+function createApp(rootDir = __dirname) {
+  const app = express();
+
+  app.get('/health', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ ok: true });
   });
-});
 
-server.listen(PORT, HOST, () => {
-  console.log(`Preview server listening on http://${HOST}:${PORT}`);
-});
+  app.use((req, res, next) => {
+    if (isBlockedPath(req.path)) {
+      return res.status(404).send('Not Found');
+    }
+    next();
+  });
+
+  app.use(
+    express.static(rootDir, {
+      dotfiles: 'ignore',
+      index: 'index.html',
+      etag: true,
+    })
+  );
+
+  return app;
+}
+
+if (require.main === module) {
+  const PORT = Number(process.env.PORT) || 3000;
+  const HOST = process.env.HOST || '0.0.0.0';
+  const app = createApp(__dirname);
+  app.listen(PORT, HOST, () => {
+    console.log(`Stick City server listening on http://${HOST}:${PORT}`);
+  });
+}
+
+module.exports = { createApp, isBlockedPath };

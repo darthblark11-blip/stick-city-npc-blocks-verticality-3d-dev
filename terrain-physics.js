@@ -70,8 +70,7 @@
 
     if (grade > 0) {
       // Uphill work deceleration (monotonically decreasing with grade)
-      const diff = H.sampleDifferential(b, x, y, envCtx);
-      const stairBonus = diff.stairTread > 0.05 ? 0.14 : (sup.isRamp ? 0.06 : 0);
+      const stairBonus = (sup.stairTread || 0) > 0.05 ? 0.14 : (sup.isRamp ? 0.06 : 0);
       const rawUp = 1 / (1 + grade * (1.18 - stairBonus * 2.2));
       return clamp(rawUp, 0.42, 1.0);
     }
@@ -97,32 +96,27 @@
     }
 
     const sup = H.resolveSupportingSurface(b, x, y, actorZ, envCtx);
-    if (sup.onDeck || sup.isRamp) {
-      return { slideVx: 0, slideVy: 0, sliding: false };
-    }
-
-    const diff = H.sampleDifferential(b, x, y, envCtx);
-    if (diff.stairTread > 0.05) {
+    if (sup.onDeck || sup.isRamp || (sup.stairTread || 0) > 0.05) {
       return { slideVx: 0, slideVy: 0, sliding: false };
     }
 
     const hint = String(surfaceHint || '').toUpperCase();
-    const isIce = b === 5 && (hint.includes('ICE') || hint === '' || diff.z > 25);
+    const isIce = b === 5 && (hint.includes('ICE') || hint === '' || sup.z > 25);
     // tan(21 deg) ≈ 0.384 on slick glacier ice; tan(34 deg) ≈ 0.675 on loose scree/talus
     const slideThresholdTan = isIce ? 0.384 : 0.675;
 
-    if (diff.slopeTan <= slideThresholdTan) {
+    if (sup.slopeTan <= slideThresholdTan) {
       return { slideVx: 0, slideVy: 0, sliding: false };
     }
 
-    const excess = diff.slopeTan - slideThresholdTan;
+    const excess = sup.slopeTan - slideThresholdTan;
     const muFactor = isIce ? 135 : 78;
     const speed = clamp(excess * muFactor * stepDt * 60, 0, isIce ? 4.8 : 3.2);
-    const invG = 1 / Math.max(1e-5, diff.slopeTan);
+    const invG = 1 / Math.max(1e-5, sup.slopeTan);
     // Downhill direction is -grad(h)
     return {
-      slideVx: (-diff.gx * invG) * speed,
-      slideVy: (-diff.gy * invG) * speed,
+      slideVx: (-sup.gx * invG) * speed,
+      slideVy: (-sup.gy * invG) * speed,
       sliding: speed > 0.01,
     };
   }
@@ -151,9 +145,7 @@
     }
 
     const r = Math.max(4, Number(radius) || 15);
-    const curGround = H.sampleHeight(b, x, y, envCtx);
-    const curZ = Number.isFinite(actorZ) ? actorZ : curGround;
-    const curSup = H.resolveSupportingSurface(b, x, y, curZ, envCtx);
+    const curSup = H.resolveSupportingSurface(b, x, y, Number.isFinite(actorZ) ? actorZ : undefined, envCtx);
     const dx = nx - x;
     const dy = ny - y;
     const stepLen = Math.hypot(dx, dy);
@@ -222,10 +214,8 @@
     const escapingDownhill = dzNext <= 0.15 && dzProbe <= 0.5;
 
     // Check uphill scarp blocking: blocked when rise > MAX_STEP_UP AND slope > 38 deg AND not a carved ramp/stair
-    const probeDiff = H.sampleDifferential(b, px, py, envCtx);
-    const nextDiff = H.sampleDifferential(b, nx, ny, envCtx);
     const onNavigableTransition = nextSup.onDeck || curSup.onDeck || nextSup.isRamp || probeSup.isRamp ||
-      nextDiff.stairTread > 0.05 || probeDiff.stairTread > 0.05;
+      (nextSup.stairTread || 0) > 0.05 || (probeSup.stairTread || 0) > 0.05;
 
     const steepWall = !onNavigableTransition && !escapingDownhill && (
       (maxRise > MAX_STEP_UP && Math.max(nextSup.slopeTan, probeSup.slopeTan) > MAX_WALK_SLOPE_TAN) ||
@@ -234,8 +224,8 @@
 
     if (steepWall) {
       // Outward cliff normal points downhill: n_cliff = -grad(h) / |grad(h)|
-      const gx = Math.abs(probeDiff.slopeTan) >= Math.abs(nextDiff.slopeTan) ? probeDiff.gx : nextDiff.gx;
-      const gy = Math.abs(probeDiff.slopeTan) >= Math.abs(nextDiff.slopeTan) ? probeDiff.gy : nextDiff.gy;
+      const gx = Math.abs(probeSup.slopeTan) >= Math.abs(nextSup.slopeTan) ? probeSup.gx : nextSup.gx;
+      const gy = Math.abs(probeSup.slopeTan) >= Math.abs(nextSup.slopeTan) ? probeSup.gy : nextSup.gy;
       const gLen = Math.hypot(gx, gy) || 1;
       const hitNormalX = -gx / gLen;
       const hitNormalY = -gy / gLen;
@@ -284,7 +274,7 @@
     // Check sheer drop-off hazard: AI avoids stepping off cliffs > 22 units; player launches into 3D arc!
     if (!onNavigableTransition && minDrop < -AI_SAFE_LEDGE_DROP) {
       if (opts && opts.isAI) {
-        const gLen = Math.hypot(probeDiff.gx, probeDiff.gy) || 1;
+        const gLen = Math.hypot(probeSup.gx, probeSup.gy) || 1;
         return {
           allowed: false,
           resolvedX: x,
@@ -293,8 +283,8 @@
           blockedByLedge: true,
           slidAlongContour: false,
           launchedOffLedge: false,
-          hitNormalX: probeDiff.gx / gLen,
-          hitNormalY: probeDiff.gy / gLen,
+          hitNormalX: probeSup.gx / gLen,
+          hitNormalY: probeSup.gy / gLen,
           supportZ: curSup.z,
           onDeck: curSup.onDeck,
         };

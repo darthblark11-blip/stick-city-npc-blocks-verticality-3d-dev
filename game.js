@@ -6044,27 +6044,37 @@ function _elevProtectedFlatFactor(bm, wx, wy) {
   return factor;
 }
 
+const _ELEV_INACTIVE_CTX = Object.freeze({ biomeActive: false, insideInterior: true });
+const _elevEnvCtxCache = Object.create(null);
+
 function _elevTerrainEnvCtxForBiome(bm) {
-  return {
-    biomeActive: bm >= 1 && bm <= 7,
-    insideInterior: false,
-    isProtectedFlat: _elevProtectedFlatFactor,
-    legacyElevFn: (bId, wx, wy) => {
-      if (BIOME_ACTIVE && bId === currentBiome) return _legacyGroundElev(wx, wy);
-      if (bId === 3 && typeof frontierCanyonHeight === 'function') return frontierCanyonHeight(wx, wy);
-      return 0;
-    },
-  };
+  const b = bm | 0;
+  if (b < 1 || b > 7) return _ELEV_INACTIVE_CTX;
+  let cached = _elevEnvCtxCache[b];
+  if (!cached) {
+    cached = {
+      biomeActive: true,
+      insideInterior: false,
+      cacheKey: 'live_b' + b,
+      useCachedGrid: true,
+      isProtectedFlat: _elevProtectedFlatFactor,
+      legacyElevFn: (bId, wx, wy) => {
+        if (BIOME_ACTIVE && bId === currentBiome) return _legacyGroundElev(wx, wy);
+        if (bId === 3 && typeof frontierCanyonHeight === 'function') return frontierCanyonHeight(wx, wy);
+        return 0;
+      },
+    };
+    _elevEnvCtxCache[b] = cached;
+  }
+  return cached;
 }
 
 function _elevTerrainEnvCtx(hint) {
   const insideInterior = currentLevel === 0 || currentLevel === 8 || currentLevel === 9;
-  return {
-    biomeActive: Boolean(BIOME_ACTIVE && !insideInterior && currentBiome >= 1 && currentBiome <= 7),
-    insideInterior,
-    isProtectedFlat: _elevProtectedFlatFactor,
-    legacyElevFn: (_bId, wx, wy) => _legacyGroundElev(wx, wy, hint),
-  };
+  if (!BIOME_ACTIVE || insideInterior || currentBiome < 1 || currentBiome > 7) {
+    return _ELEV_INACTIVE_CTX;
+  }
+  return _elevTerrainEnvCtxForBiome(currentBiome);
 }
 
 function groundElev(x, y, hint) {
@@ -6629,7 +6639,12 @@ function drawDepthSorted() {
       currentBiome,
       { left: viewLeft, right: viewRight, top: viewTop, bottom: viewBottom },
       { camX, camY, width, height, zoom },
-      { cel: split, lightDx: LIGHT_DX, lightDy: LIGHT_DY },
+      {
+        cel: split,
+        lightDx: LIGHT_DX,
+        lightDy: LIGHT_DY,
+        webgl3dActive: typeof ElevatedTerrain.isTerrain3DActive === 'function' && ElevatedTerrain.isTerrain3DActive(),
+      },
       _elevTerrainEnvCtx()
     );
     for (let i = 0; i < cliffMasses.length; i++) masses.push(cliffMasses[i]);
@@ -74387,7 +74402,24 @@ function drawGround() {
   // Before any chunk bakes: whether the 3D gulch runs decides if decks bake.
   if (currentBiome === 3) canyon3dInit();
   chunkMgr.drawTerrain();
-  if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && (!GLRig || !GLRig.on)) {
+  if (currentBiome === 3) drawCanyon3D();
+  let terrain3dDrawn = false;
+  if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && typeof ElevatedTerrain.drawTerrain3D === 'function') {
+    const vb = { left: viewLeft, right: viewRight, top: viewTop, bottom: viewBottom };
+    const cs = { camX, camY, width, height, zoom };
+    const ls = {
+      daylight: typeof daylight === 'function' ? daylight() : 1,
+      lightDx: LIGHT_DX,
+      lightDy: LIGHT_DY,
+      cel: typeof celScene === 'function' ? celScene() : false,
+    };
+    const lookupTex = (cx, cy) => {
+      const ch = chunkMgr.chunks.get(ChunkManager.keyOf(cx, cy));
+      return ch && ch.tex ? (ch.tex.elt || ch.tex.canvas || null) : null;
+    };
+    terrain3dDrawn = ElevatedTerrain.drawTerrain3D(window, currentBiome, vb, cs, ls, lookupTex, _elevTerrainEnvCtx());
+  }
+  if (!terrain3dDrawn && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && (!GLRig || !GLRig.on)) {
     ElevatedTerrain.drawCanvas2DSunShading(
       window, currentBiome,
       { left: viewLeft, right: viewRight, top: viewTop, bottom: viewBottom },
@@ -74395,7 +74427,6 @@ function drawGround() {
       _elevTerrainEnvCtx()
     );
   }
-  if (currentBiome === 3) drawCanyon3D();
   drawForestRidgeSunlight();
   drawShovelGrassPatches();
   drawAuthoredGroundOverlay();
@@ -74403,7 +74434,7 @@ function drawGround() {
   // Cloud shadows land on the ground layer, under the buildings and units, so
   // the world darkens as weather passes over without ever obscuring anything
   // you need to read.
-  if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+  if (!terrain3dDrawn && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
     ElevatedTerrain.drawValleyAtmosphere(
       window, currentBiome,
       { left: viewLeft, right: viewRight, top: viewTop, bottom: viewBottom },

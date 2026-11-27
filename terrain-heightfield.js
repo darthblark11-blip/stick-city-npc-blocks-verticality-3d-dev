@@ -654,17 +654,120 @@
     };
   }
 
+  function getChunkCacheKey(b, icx, icy, envCtx) {
+    if (envCtx && typeof envCtx.cacheKey === 'string' && envCtx.cacheKey.length > 0) {
+      return `${envCtx.cacheKey}:${b}:${icx}:${icy}`;
+    }
+    return `${b}:${icx}:${icy}`;
+  }
+
+  function lookupCachedChunkForSample(b, x, y, envCtx) {
+    if (!envCtx || !envCtx.useCachedGrid) return null;
+    if (envCtx.biomeActive === false || envCtx.insideInterior === true) return null;
+    const icx = Math.floor(x / CHUNK_W);
+    const icy = Math.floor(y / CHUNK_W);
+    const key = getChunkCacheKey(b, icx, icy, envCtx);
+    let lf = chunkCache.get(key);
+    if (!lf && envCtx.autoCacheChunks !== false) {
+      lf = getChunkLandforms(b, icx, icy, envCtx);
+    }
+    return lf || null;
+  }
+
+  function sampleCachedHeight(lf, x, y) {
+    if (!lf.hasRelief) return 0;
+    const fx = (x - lf.cx * CHUNK_W) / GRID_STEP;
+    const fy = (y - lf.cy * CHUNK_W) / GRID_STEP;
+    const gx0 = clamp(Math.floor(fx), 0, GRID_N - 2);
+    const gy0 = clamp(Math.floor(fy), 0, GRID_N - 2);
+    const tx = clamp(fx - gx0, 0, 1);
+    const ty = clamp(fy - gy0, 0, 1);
+    const row0 = gy0 * GRID_N + gx0;
+    const row1 = row0 + GRID_N;
+    const h = lf.heights;
+    const z0 = h[row0] + (h[row0 + 1] - h[row0]) * tx;
+    const z1 = h[row1] + (h[row1 + 1] - h[row1]) * tx;
+    return z0 + (z1 - z0) * ty;
+  }
+
+  function sampleCachedDifferential(lf, x, y) {
+    if (!lf.hasRelief) {
+      return {
+        z: 0, gx: 0, gy: 0, nx: 0, ny: 0, nz: 1,
+        slopeTan: 0, slopeSin: 0, slopeAngle: 0, aspect: 0, curvature: 0,
+        flatWeight: 1, screeWeight: 0, cliffWeight: 0,
+        isRamp: false, stairTread: 0, isScarp: false, clearanceMask: 0,
+      };
+    }
+    const fx = (x - lf.cx * CHUNK_W) / GRID_STEP;
+    const fy = (y - lf.cy * CHUNK_W) / GRID_STEP;
+    const gx0 = clamp(Math.floor(fx), 0, GRID_N - 2);
+    const gy0 = clamp(Math.floor(fy), 0, GRID_N - 2);
+    const tx = clamp(fx - gx0, 0, 1);
+    const ty = clamp(fy - gy0, 0, 1);
+    const row0 = gy0 * GRID_N + gx0;
+    const row1 = row0 + GRID_N;
+    const h = lf.heights;
+    const z00 = h[row0];
+    const z10 = h[row0 + 1];
+    const z01 = h[row1];
+    const z11 = h[row1 + 1];
+
+    const z0 = z00 + (z10 - z00) * tx;
+    const z1 = z01 + (z11 - z01) * tx;
+    const z = z0 + (z1 - z0) * ty;
+
+    const invStep = 1 / GRID_STEP;
+    const gx = ((z10 - z00) * (1 - ty) + (z11 - z01) * ty) * invStep;
+    const gy = ((z01 - z00) * (1 - tx) + (z11 - z10) * tx) * invStep;
+    const slopeTan = Math.hypot(gx, gy);
+    const invNorm = 1 / Math.sqrt(gx * gx + gy * gy + 1);
+    const nx = -gx * invNorm;
+    const ny = -gy * invNorm;
+    const nz = invNorm;
+    const slopeAngle = Math.atan(slopeTan);
+    const slopeSin = slopeTan * invNorm;
+    const aspect = slopeTan > 1e-6 ? Math.atan2(gy, gx) : 0;
+
+    const cliffWeight = quinticStep(0.58, 0.92, slopeTan);
+    const flatWeight = 1 - quinticStep(0.18, 0.52, slopeTan);
+    const screeWeight = Math.max(0, 1 - flatWeight - cliffWeight);
+    const sumW = flatWeight + screeWeight + cliffWeight || 1;
+
+    const rf = lf.rampFlags;
+    const sf = lf.stairFlags;
+    const isRamp = rf ? ((rf[row0] | rf[row0 + 1] | rf[row1] | rf[row1 + 1]) !== 0) : false;
+    const stairTread = sf
+      ? (Math.max(sf[row0], sf[row0 + 1], sf[row1], sf[row1 + 1]) / 255)
+      : 0;
+    const isScarp = !isRamp && slopeTan > 0.7812856;
+
+    return {
+      z, gx, gy, nx, ny, nz,
+      slopeTan, slopeSin, slopeAngle, aspect, curvature: 0,
+      flatWeight: flatWeight / sumW,
+      screeWeight: screeWeight / sumW,
+      cliffWeight: cliffWeight / sumW,
+      isRamp, stairTread, isScarp,
+      clearanceMask: 1,
+    };
+  }
+
   function sampleHeight(biome, x, y, envCtx) {
-    return evaluateHeightAndMeta(biome, x, y, envCtx).z;
+    const b = biome | 0;
+    if (b < 1 || b > 7 || !Number.isFinite(x) || !Number.isFinite(y)) return 0;
+    if (envCtx && (envCtx.biomeActive === false || envCtx.insideInterior === true)) return 0;
+    if (envCtx && envCtx.useCachedGrid) {
+      const lf = lookupCachedChunkForSample(b, x, y, envCtx);
+      if (lf) return sampleCachedHeight(lf, x, y);
+    }
+    return evaluateHeightAndMeta(b, x, y, envCtx).z;
   }
 
   function sampleDeck(biome, x, y, envCtx) {
     const b = biome | 0;
     if (b < 1 || b > 7 || !Number.isFinite(x) || !Number.isFinite(y)) return null;
     if (envCtx && (envCtx.biomeActive === false || envCtx.insideInterior === true)) return null;
-
-    const mask = computeClearanceMask(b, x, y, envCtx);
-    if (mask < 0.65) return null;
 
     const mx = Math.floor(x / MACRO_PITCH);
     const my = Math.floor(y / MACRO_PITCH);
@@ -675,6 +778,9 @@
     if (Math.abs(loc.u) > f.deckHalfLen || Math.abs(loc.v) > f.deckHalfWid) {
       return null;
     }
+
+    const mask = computeClearanceMask(b, x, y, envCtx);
+    if (mask < 0.65) return null;
 
     const groundZ = sampleHeight(b, x, y, envCtx);
     // Subtle parabolic bridge arch camber (+3.5 units at mid-span, 0 at abutments)
@@ -741,12 +847,17 @@
       };
     }
 
+    if (envCtx && envCtx.useCachedGrid) {
+      const lf = lookupCachedChunkForSample(b, x, y, envCtx);
+      if (lf) return sampleCachedDifferential(lf, x, y);
+    }
+
     const hStep = Math.max(0.25, Number(step) || 2.0);
     const center = evaluateHeightAndMeta(b, x, y, envCtx);
-    const zpX = sampleHeight(b, x + hStep, y, envCtx);
-    const zmX = sampleHeight(b, x - hStep, y, envCtx);
-    const zpY = sampleHeight(b, x, y + hStep, envCtx);
-    const zmY = sampleHeight(b, x, y - hStep, envCtx);
+    const zpX = evaluateHeightAndMeta(b, x + hStep, y, envCtx).z;
+    const zmX = evaluateHeightAndMeta(b, x - hStep, y, envCtx).z;
+    const zpY = evaluateHeightAndMeta(b, x, y + hStep, envCtx).z;
+    const zmY = evaluateHeightAndMeta(b, x, y - hStep, envCtx).z;
 
     const inv2s = 0.5 / hStep;
     const gx = (zpX - zmX) * inv2s;
@@ -816,6 +927,7 @@
         nz: deck.nz,
         slopeTan: Math.hypot(gx, gy),
         isRamp: true,
+        stairTread: 0,
         isScarp: false,
       };
     }
@@ -835,6 +947,7 @@
       nz: diff.nz,
       slopeTan: diff.slopeTan,
       isRamp: diff.isRamp,
+      stairTread: diff.stairTread,
       isScarp: diff.isScarp,
     };
   }
@@ -844,6 +957,8 @@
   // =========================================================================
 
   const chunkCache = new Map();
+  const FLAT_EMPTY_HEIGHTS = new Float32Array(GRID_N * GRID_N);
+  const FLAT_EMPTY_FLAGS = new Uint8Array(GRID_N * GRID_N);
 
   function clearCache() {
     chunkCache.clear();
@@ -861,7 +976,31 @@
     const b = biome | 0;
     const icx = cx | 0;
     const icy = cy | 0;
-    const useCache = !envCtx || (
+    if (b < 1 || b > 7 || (envCtx && (envCtx.biomeActive === false || envCtx.insideInterior === true))) {
+      return {
+        biome: b,
+        cx: icx,
+        cy: icy,
+        minZ: 0,
+        maxZ: 0,
+        maxSlopeTan: 0,
+        hasRelief: false,
+        gridStep: GRID_STEP,
+        gridN: GRID_N,
+        heights: FLAT_EMPTY_HEIGHTS,
+        rampFlags: FLAT_EMPTY_FLAGS,
+        stairFlags: FLAT_EMPTY_FLAGS,
+        scarpSegments: [],
+        ramps: [],
+        stairs: [],
+        decks: [],
+      };
+    }
+
+    const envCacheTag = envCtx && typeof envCtx.cacheKey === 'string' && envCtx.cacheKey.length > 0
+      ? envCtx.cacheKey
+      : null;
+    const useCache = Boolean(envCacheTag) || !envCtx || (
       envCtx.biomeActive !== false &&
       !envCtx.insideInterior &&
       !envCtx.isProtectedFlat &&
@@ -869,7 +1008,7 @@
       !envCtx.isRoadAt &&
       !envCtx.legacyElevFn
     );
-    const cacheKey = `${b}:${icx}:${icy}`;
+    const cacheKey = envCacheTag ? `${envCacheTag}:${b}:${icx}:${icy}` : `${b}:${icx}:${icy}`;
 
     if (useCache && chunkCache.has(cacheKey)) {
       const entry = chunkCache.get(cacheKey);
@@ -882,17 +1021,24 @@
     const ox = icx * CHUNK_W;
     const oy = icy * CHUNK_W;
     const heights = new Float32Array(GRID_N * GRID_N);
+    const rampFlags = new Uint8Array(GRID_N * GRID_N);
+    const stairFlags = new Uint8Array(GRID_N * GRID_N);
     let minZ = Infinity;
     let maxZ = -Infinity;
     let maxSlopeTan = 0;
 
+    // Single pass: compute heights, ramp mask, and stair mask simultaneously (zero redundant re-evals!)
     for (let gy = 0; gy < GRID_N; gy++) {
       const wy = oy + gy * GRID_STEP;
       const rowOff = gy * GRID_N;
       for (let gx = 0; gx < GRID_N; gx++) {
         const wx = ox + gx * GRID_STEP;
-        const z = sampleHeight(b, wx, wy, envCtx);
-        heights[rowOff + gx] = z;
+        const meta = evaluateHeightAndMeta(b, wx, wy, envCtx);
+        const z = meta.z;
+        const idx = rowOff + gx;
+        heights[idx] = z;
+        if (meta.isRamp) rampFlags[idx] = 1;
+        if (meta.stairTread > 0.02) stairFlags[idx] = Math.min(255, Math.round(meta.stairTread * 255));
         if (z < minZ) minZ = z;
         if (z > maxZ) maxZ = z;
       }
@@ -917,15 +1063,17 @@
     const SCARP_LEVELS = [-110, -82, -54, -26, 20, 44, 68, 92, 116, 140];
 
     if (maxZ - minZ > 1.5) {
-      // 1. Compute maxSlopeTan & ramp/stair transition descriptors on 50x50 cells
+      // 1. Compute maxSlopeTan & ramp/stair transition descriptors from precomputed grid (zero analytical re-evals!)
       const CELL_STEP = 50;
       const CELLS = CHUNK_W / CELL_STEP;
       for (let cyIdx = 0; cyIdx < CELLS; cyIdx++) {
         const g0y = cyIdx * 2;
         const g1y = g0y + 2;
+        const gMidY = g0y + 1;
         for (let cxIdx = 0; cxIdx < CELLS; cxIdx++) {
           const g0x = cxIdx * 2;
           const g1x = g0x + 2;
+          const gMidX = g0x + 1;
           const z00 = heights[g0y * GRID_N + g0x];
           const z10 = heights[g0y * GRID_N + g1x];
           const z01 = heights[g1y * GRID_N + g0x];
@@ -938,10 +1086,10 @@
           const cellMin = Math.min(z00, z10, z01, z11);
           const cellMax = Math.max(z00, z10, z01, z11);
           if (cellMax - cellMin >= 8 && sTan >= 0.24) {
-            const wxMid = ox + (cxIdx + 0.5) * CELL_STEP;
-            const wyMid = oy + (cyIdx + 0.5) * CELL_STEP;
-            const meta = evaluateHeightAndMeta(b, wxMid, wyMid, envCtx);
-            if (meta.isRamp) {
+            const midIdx = gMidY * GRID_N + gMidX;
+            if (rampFlags[midIdx]) {
+              const wxMid = ox + (cxIdx + 0.5) * CELL_STEP;
+              const wyMid = oy + (cyIdx + 0.5) * CELL_STEP;
               const desc = {
                 x: wxMid,
                 y: wyMid,
@@ -953,95 +1101,93 @@
                 gy: dzY,
                 angle: Math.atan2(dzY, dzX),
               };
-              if (meta.stairTread > 0.05) stairs.push(desc);
+              if (stairFlags[midIdx] > 12) stairs.push(desc);
               else ramps.push(desc);
             }
           }
         }
       }
 
-      // 2. Extract exact vertex-welded Marching-Squares cliff contour ribbons on the 25-unit shared grid
-      for (let li = 0; li < SCARP_LEVELS.length; li++) {
-        const level = SCARP_LEVELS[li];
-        if (level <= minZ + 3 || level >= maxZ - 3) continue;
+      // 2. Extract exact vertex-welded Marching-Squares cliff contour ribbons only when steep terrain exists
+      if (maxSlopeTan >= 0.40) {
+        for (let li = 0; li < SCARP_LEVELS.length; li++) {
+          const level = SCARP_LEVELS[li];
+          if (level <= minZ + 3 || level >= maxZ - 3) continue;
 
-        for (let gy = 0; gy < GRID_N - 1; gy++) {
-          const row0 = gy * GRID_N;
-          const row1 = (gy + 1) * GRID_N;
-          const wy0 = oy + gy * GRID_STEP;
-          const wy1 = wy0 + GRID_STEP;
+          for (let gy = 0; gy < GRID_N - 1; gy++) {
+            const row0 = gy * GRID_N;
+            const row1 = (gy + 1) * GRID_N;
+            const wy0 = oy + gy * GRID_STEP;
+            const wy1 = wy0 + GRID_STEP;
 
-          for (let gx = 0; gx < GRID_N - 1; gx++) {
-            const z00 = heights[row0 + gx];
-            const z10 = heights[row0 + gx + 1];
-            const z11 = heights[row1 + gx + 1];
-            const z01 = heights[row1 + gx];
+            for (let gx = 0; gx < GRID_N - 1; gx++) {
+              const i00 = row0 + gx;
+              const i10 = i00 + 1;
+              const i01 = row1 + gx;
+              const i11 = i01 + 1;
+              const z00 = heights[i00];
+              const z10 = heights[i10];
+              const z11 = heights[i11];
+              const z01 = heights[i01];
 
-            const idx = (z00 >= level ? 1 : 0) |
-                        (z10 >= level ? 2 : 0) |
-                        (z11 >= level ? 4 : 0) |
-                        (z01 >= level ? 8 : 0);
-            if (idx === 0 || idx === 15) continue;
+              const idx = (z00 >= level ? 1 : 0) |
+                          (z10 >= level ? 2 : 0) |
+                          (z11 >= level ? 4 : 0) |
+                          (z01 >= level ? 8 : 0);
+              if (idx === 0 || idx === 15) continue;
 
-            const dzX = ((z10 - z00) + (z11 - z01)) * 0.5 / GRID_STEP;
-            const dzY = ((z01 - z00) + (z11 - z10)) * 0.5 / GRID_STEP;
-            const sTan = Math.hypot(dzX, dzY);
-            if (sTan < 0.44) continue;
+              const dzX = ((z10 - z00) + (z11 - z01)) * 0.5 / GRID_STEP;
+              const dzY = ((z01 - z00) + (z11 - z10)) * 0.5 / GRID_STEP;
+              const sTan = Math.hypot(dzX, dzY);
+              if (sTan < 0.44) continue;
 
-            const wx0 = ox + gx * GRID_STEP;
-            const wx1 = wx0 + GRID_STEP;
-            const wxMid = wx0 + GRID_STEP * 0.5;
-            const wyMid = wy0 + GRID_STEP * 0.5;
-            const meta = evaluateHeightAndMeta(b, wxMid, wyMid, envCtx);
-            if (meta.isRamp) continue;
+              if (rampFlags[i00] && rampFlags[i10] && rampFlags[i01] && rampFlags[i11]) continue;
 
-            const pairs = MARCH_SCARP_EDGES[idx];
-            if (!pairs) continue;
+              const pairs = MARCH_SCARP_EDGES[idx];
+              if (!pairs) continue;
 
-            const edgeWorldPt = (edge) => {
-              if (edge === 0) {
-                const t = clamp((level - z00) / ((z10 - z00) || 1e-5), 0, 1);
-                return [wx0 + t * GRID_STEP, wy0];
+              const wx0 = ox + gx * GRID_STEP;
+              const wx1 = wx0 + GRID_STEP;
+
+              const invG = 1 / Math.max(1e-5, sTan);
+              const nx = -dzX * invG;
+              const ny = -dzY * invG;
+              const segRise = clamp(sTan * 26, 14, 30);
+
+              for (let p = 0; p < pairs.length; p += 2) {
+                const eA = pairs[p];
+                const eB = pairs[p + 1];
+                let ax, ay, bx, by;
+                if (eA === 0) { ax = wx0 + clamp((level - z00) / ((z10 - z00) || 1e-5), 0, 1) * GRID_STEP; ay = wy0; }
+                else if (eA === 1) { ax = wx1; ay = wy0 + clamp((level - z10) / ((z11 - z10) || 1e-5), 0, 1) * GRID_STEP; }
+                else if (eA === 2) { ax = wx0 + clamp((level - z01) / ((z11 - z01) || 1e-5), 0, 1) * GRID_STEP; ay = wy1; }
+                else { ax = wx0; ay = wy0 + clamp((level - z00) / ((z01 - z00) || 1e-5), 0, 1) * GRID_STEP; }
+
+                if (eB === 0) { bx = wx0 + clamp((level - z00) / ((z10 - z00) || 1e-5), 0, 1) * GRID_STEP; by = wy0; }
+                else if (eB === 1) { bx = wx1; by = wy0 + clamp((level - z10) / ((z11 - z10) || 1e-5), 0, 1) * GRID_STEP; }
+                else if (eB === 2) { bx = wx0 + clamp((level - z01) / ((z11 - z01) || 1e-5), 0, 1) * GRID_STEP; by = wy1; }
+                else { bx = wx0; by = wy0 + clamp((level - z00) / ((z01 - z00) || 1e-5), 0, 1) * GRID_STEP; }
+
+                const segLen = Math.hypot(bx - ax, by - ay);
+                if (segLen < 1.5) continue;
+
+                scarpSegments.push({
+                  x1: ax,
+                  y1: ay,
+                  x2: bx,
+                  y2: by,
+                  x: (ax + bx) * 0.5,
+                  y: (ay + by) * 0.5,
+                  nx,
+                  ny,
+                  zToe: level - segRise * 0.5,
+                  zRim: level + segRise * 0.5,
+                  rise: segRise,
+                  slopeTan: sTan,
+                  retaining: b === 1 || b === 7 || (b === 4 && level > 40),
+                  guardRail: b === 1 && level >= 44 && ((gx + gy) % 3 === 0),
+                });
               }
-              if (edge === 1) {
-                const t = clamp((level - z10) / ((z11 - z10) || 1e-5), 0, 1);
-                return [wx1, wy0 + t * GRID_STEP];
-              }
-              if (edge === 2) {
-                const t = clamp((level - z01) / ((z11 - z01) || 1e-5), 0, 1);
-                return [wx0 + t * GRID_STEP, wy1];
-              }
-              const t = clamp((level - z00) / ((z01 - z00) || 1e-5), 0, 1);
-              return [wx0, wy0 + t * GRID_STEP];
-            };
-
-            const invG = 1 / Math.max(1e-5, sTan);
-            const nx = -dzX * invG;
-            const ny = -dzY * invG;
-            const segRise = clamp(sTan * 26, 14, 30);
-
-            for (let p = 0; p < pairs.length; p += 2) {
-              const a = edgeWorldPt(pairs[p]);
-              const bPt = edgeWorldPt(pairs[p + 1]);
-              const segLen = Math.hypot(bPt[0] - a[0], bPt[1] - a[1]);
-              if (segLen < 1.5) continue;
-
-              scarpSegments.push({
-                x1: a[0],
-                y1: a[1],
-                x2: bPt[0],
-                y2: bPt[1],
-                x: (a[0] + bPt[0]) * 0.5,
-                y: (a[1] + bPt[1]) * 0.5,
-                nx,
-                ny,
-                zToe: level - segRise * 0.5,
-                zRim: level + segRise * 0.5,
-                rise: segRise,
-                slopeTan: sTan,
-                retaining: b === 1 || b === 7 || (b === 4 && level > 40),
-                guardRail: b === 1 && level >= 44 && ((gx + gy) % 3 === 0),
-              });
             }
           }
         }
@@ -1089,6 +1235,8 @@
       gridStep: GRID_STEP,
       gridN: GRID_N,
       heights,
+      rampFlags,
+      stairFlags,
       scarpSegments,
       ramps,
       stairs,
@@ -1119,29 +1267,33 @@
     const xm = (x0 + x1) * 0.5;
     const ym = (y0 + y1) * 0.5;
 
+    // Fast early exit on completely flat cached chunks (no relief and no decks!)
+    if (envCtx && envCtx.useCachedGrid) {
+      const lf = lookupCachedChunkForSample(b, xm, ym, envCtx);
+      if (lf && !lf.hasRelief && lf.decks.length === 0) {
+        const icx0 = Math.floor(x0 / CHUNK_W), icx1 = Math.floor(x1 / CHUNK_W);
+        const icy0 = Math.floor(y0 / CHUNK_W), icy1 = Math.floor(y1 / CHUNK_W);
+        if (icx0 === lf.cx && icx1 === lf.cx && icy0 === lf.cy && icy1 === lf.cy) {
+          return false;
+        }
+      }
+    }
+
     // Also keep generated buildings off elevated bridge deck footprints & abutments
     if (sampleDeck(b, xm, ym, envCtx) || sampleDeck(b, x0, y0, envCtx) || sampleDeck(b, x1, y1, envCtx)) {
       return true;
     }
 
-    const samples = [
-      sampleHeight(b, x0, y0, envCtx),
-      sampleHeight(b, x1, y0, envCtx),
-      sampleHeight(b, x0, y1, envCtx),
-      sampleHeight(b, x1, y1, envCtx),
-      sampleHeight(b, xm, ym, envCtx),
-      sampleHeight(b, xm, y0, envCtx),
-      sampleHeight(b, xm, y1, envCtx),
-      sampleHeight(b, x0, ym, envCtx),
-      sampleHeight(b, x1, ym, envCtx),
-    ];
-
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (let i = 0; i < samples.length; i++) {
-      if (samples[i] < lo) lo = samples[i];
-      if (samples[i] > hi) hi = samples[i];
-    }
+    const s0 = sampleHeight(b, x0, y0, envCtx);
+    const s1 = sampleHeight(b, x1, y0, envCtx);
+    const s2 = sampleHeight(b, x0, y1, envCtx);
+    const s3 = sampleHeight(b, x1, y1, envCtx);
+    const s4 = sampleHeight(b, xm, ym, envCtx);
+    let lo = s0, hi = s0;
+    if (s1 < lo) lo = s1; else if (s1 > hi) hi = s1;
+    if (s2 < lo) lo = s2; else if (s2 > hi) hi = s2;
+    if (s3 < lo) lo = s3; else if (s3 > hi) hi = s3;
+    if (s4 < lo) lo = s4; else if (s4 > hi) hi = s4;
     if (hi - lo > 16) return true;
 
     const diff = sampleDifferential(b, xm, ym, envCtx);

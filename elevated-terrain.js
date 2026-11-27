@@ -58,14 +58,27 @@
     return res;
   }
 
+  function drawTerrain3D(target, biome, viewBounds, camState, lightState, chunkTexLookup, envCtx) {
+    if (typeof R.drawTerrain3D !== 'function') return false;
+    const ok = R.drawTerrain3D(target, biome, viewBounds, camState, lightState, chunkTexLookup, envCtx);
+    telemetry.biome = biome | 0;
+    return ok;
+  }
+
   function getDiagnostics(activeBiome, biomeActive = true) {
     const b = Number.isInteger(activeBiome) ? activeBiome : telemetry.biome;
     const active = Boolean(biomeActive && b >= 1 && b <= 7);
     const bounds = H.getBiomeElevationBounds(active ? b : 0);
     const cache = H.getCacheStats();
+    const t3d = typeof R.getTerrain3DStats === 'function' ? R.getTerrain3DStats() : { mode: 'canvas2d', ready: false, active: false, gpuTilesCached: 0, lastDrawCalls: 0 };
     return {
       active,
       biome: active ? b : 0,
+      mode: t3d.mode,
+      terrain3dReady: t3d.ready,
+      terrain3dActive: t3d.active,
+      gpuTilesCached: t3d.gpuTilesCached,
+      lastTerrain3dDrawCalls: t3d.lastDrawCalls,
       minZ: bounds.minZ,
       maxZ: bounds.maxZ,
       heightOrigin: bounds.heightOrigin,
@@ -100,6 +113,10 @@
     stepActorVerticalPhysics: P.stepActorVerticalPhysics,
     raycastTerrain3D: P.raycastTerrain3D,
     createActorSlopeHooks: P.createActorSlopeHooks,
+    drawTerrain3D,
+    isTerrain3DActive: R.isTerrain3DActive,
+    getTerrain3DStats: R.getTerrain3DStats,
+    clearTerrain3DCache: R.clearTerrain3DCache,
     bakeChunkRelief,
     buildVisibleCliffMasses,
     drawElevatedDecks,

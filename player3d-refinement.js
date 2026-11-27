@@ -693,6 +693,23 @@
       out.player_glove = mb.build();
     }
 
+    // 7b. Sculpted 3D Padded Leather Boxing Glove (unit hand frame: +X toward knuckles, -X wrist)
+    {
+      const mb = createMeshBuilder('armor');
+      // Taped wrist cuff + secure strap behind the glove body
+      mb.addRingBand(-0.98, -0.34, 0.64, 0.60, 0.62, 0.58, 'trim', 12, 0, 0, true);
+      mb.addRingBand(-0.78, -0.52, 0.69, 0.69, 0.66, 0.66, 'strap', 12, 0, 0, false);
+      // Plump padded leather glove dome
+      mb.addEllipsoid(0.28, 0.0, 0.04, 0.88, 0.78, 0.72, 'armor', 14, 9);
+      // Molded front knuckle impact crest
+      mb.addEllipsoid(0.76, 0.0, 0.14, 0.44, 0.66, 0.50, 'armor', 10, 6);
+      // Tucked inner thumb bolster
+      mb.addEllipsoid(0.14, -0.58, -0.10, 0.46, 0.32, 0.34, 'armor', 10, 6);
+      // Crisp white cuff-to-leather collar welt
+      mb.addRingTube(0.66, 0.64, -0.32, 0.08, 'trim', 12, 5, null, 0, 0);
+      out.boxing_glove = mb.build();
+    }
+
     // 8. Detailed Combat Boot (matches foot bounds: x -0.5..0.5, y -0.28..0.28, z -0.155..0.42)
     {
       const mb = createMeshBuilder('boots');
@@ -967,9 +984,14 @@ float shadeAt(vec2 P) {
 void main() {
   float vh = (vPos.z - uView.w) * uView.z;
   float sh = shadeAt((vPos.xy + uView.xy * vh) / (1.0 - vh));
-  vec3 n = normalize(vNormal);
+
+  // Guard zero-length normals & light vectors so unlit/night scenes never produce NaN (pure black)
+  float nLen = length(vNormal);
+  vec3 n = nLen > 1e-4 ? (vNormal / nLen) : vec3(0.0, 0.0, 1.0);
+  vec3 moonDir = normalize(vec3(-0.32, -0.42, 0.85));
   float lLen = length(uLight);
-  vec3 L = lLen > 1e-5 ? uLight / lLen : vec3(0.35, -0.45, 0.82);
+  vec3 L = lLen > 1e-4 ? (uLight / lLen) : moonDir;
+
   float ndl = dot(n, L);
   float diffuse = ndl * 0.5 + 0.5;
 
@@ -991,9 +1013,9 @@ void main() {
   hueShift = mix(vec3(1.0), hueShift, uShadeContrast * 0.72);
 
   // Reconstruct camera view vector from pinhole uView (or overhead +Z if orthographic)
-  vec3 V = uView.z > 1e-6
-    ? normalize(vec3(-uView.xy, uView.w + 1.0 / uView.z) - vPos)
-    : vec3(0.0, 0.0, 1.0);
+  vec3 viewRaw = uView.z > 1e-6 ? (vec3(-uView.xy, uView.w + 1.0 / uView.z) - vPos) : vec3(0.0, 0.0, 1.0);
+  float vLen = length(viewRaw);
+  vec3 V = vLen > 1e-4 ? (viewRaw / vLen) : vec3(0.0, 0.0, 1.0);
 
   // Z-height ground ambient occlusion + sky-crown fill
   float groundAO = mix(0.84, 1.0, smoothstep(0.0, 9.5, vPos.z));
@@ -1005,14 +1027,28 @@ void main() {
   vec3 rimColor = mix(uColor, vec3(0.95, 0.98, 1.04), 0.62) * (0.20 * rimMask * uShadeContrast * (1.0 - sh * 0.65));
 
   // Crisp cel specular catchlight on bright light-facing surfaces
-  vec3 H = normalize(L + V);
+  vec3 hSum = L + V;
+  float hLen = length(hSum);
+  vec3 H = hLen > 1e-4 ? (hSum / hLen) : n;
   float spec = smoothstep(0.84, 0.91, max(dot(n, H), 0.0)) * t2 * 0.13 * uShadeContrast * (1.0 - sh * 0.8);
 
-  vec3 litColor = uColor * shade * hueShift * mix(1.0, groundAO, uShadeContrast)
+  vec3 dayLit = uColor * shade * hueShift * mix(1.0, groundAO, uShadeContrast)
     + uColor * (skyFill * uShadeContrast)
     + rimColor
     + vec3(1.0, 0.98, 0.93) * spec;
-  litColor = mix(uColor, litColor, step(0.001, uShadeContrast) * (1.0 - uShadeGround));
+
+  // Nighttime / unlit moonlight effect when out of sunlight and out of local lamps
+  float nightAmt = (1.0 - smoothstep(0.05, 0.48, uShadeContrast)) * (1.0 - uShadeGround);
+  float moonDiff = dot(n, moonDir) * 0.5 + 0.5;
+  float moonBand = mix(0.68, 1.02, smoothstep(0.22, 0.82, moonDiff));
+  vec3 moonTint = vec3(0.76, 0.85, 1.06);
+  float moonRim = smoothstep(0.34, 0.76, fresnel) * smoothstep(-0.25, 0.70, dot(n, moonDir) + 0.30);
+  vec3 nightLit = uColor * moonBand * moonTint * mix(0.88, 1.0, smoothstep(0.0, 9.5, vPos.z))
+    + vec3(0.14, 0.20, 0.32) * (skyFill * 2.2)
+    + mix(uColor, vec3(0.62, 0.78, 1.0), 0.72) * (0.28 * moonRim);
+
+  vec3 litColor = mix(dayLit, nightLit, nightAmt);
+  litColor = mix(litColor, uColor, uShadeGround);
 
   vec3 tint = mix(vec3(1.0), uTint, sh * (1.0 - uShadeGround));
   vec3 inkColor = vec3(0.052, 0.044, 0.058);
@@ -2443,7 +2479,7 @@ void main() {
         });
       }
 
-      if (hand && arm.elbow && assetMeshes.player_glove && selected('hand_' + tag)) {
+      if (hand && arm.elbow && assetMeshes.player_glove && !(c && c.cityBoxingGloves) && selected('hand_' + tag)) {
         const handDir = norm(sub(hand, arm.elbow), basis.x);
         const handSide = norm(cross(pt(0, 0, 1), handDir), basis.y);
         const handUp = norm(cross(handDir, handSide), pt(0, 0, 1));
@@ -3879,7 +3915,7 @@ void main() {
     // Ellipsoid / sphere exact vertical half-extent = sqrt(m[2]^2 + m[6]^2 + m[10]^2)
     const sphereHalf = Math.hypot(m[2], m[6], m[10]);
     if (mesh === 'player_head_sphere' || mesh === 'head' || mesh === 'hand' ||
-        mesh === 'player_shoulder_cap' || mesh === 'player_glove' ||
+        mesh === 'player_shoulder_cap' || mesh === 'player_glove' || mesh === 'boxing_glove' ||
         mesh === 'player_elbow_cuff' || mesh === 'player_knee_pad') {
       return sphereHalf;
     }
@@ -4109,10 +4145,10 @@ void main() {
       return !corpsePartMatchesRegion(t, 'legs');
     }
     if (region === 'leftArm') {
-      return /^(upper_arm|forearm|hand|armor_shoulder|player_shoulder|player_elbow|player_glove)_left$/.test(t);
+      return /^(upper_arm|forearm|hand|armor_shoulder|player_shoulder|player_elbow|player_glove|boxing_glove)_left$/.test(t);
     }
     if (region === 'rightArm') {
-      return /^(upper_arm|forearm|hand|armor_shoulder|player_shoulder|player_elbow|player_glove)_right$/.test(t);
+      return /^(upper_arm|forearm|hand|armor_shoulder|player_shoulder|player_elbow|player_glove|boxing_glove)_right$/.test(t);
     }
     if (region === 'leftLeg') {
       return /^(thigh|shin|foot|player_knee|player_jean_cuff)_left$/.test(t);
@@ -4201,14 +4237,14 @@ void main() {
     return {
       kind: 'blood',
       alpha,
-      soak: rgbaStr(br * 0.44, bg * 0.36, bb * 0.42, 0.36 * alpha),
-      shadowLip: rgbaStr(br * 0.22, bg * 0.14, bb * 0.22, 0.48 * alpha),
-      edge: rgbaStr(br * 1.08, bg * 1.15, bb * 1.15, 0.86 * alpha),
-      body: rgbaStr(br * 0.84, bg * 0.78, bb * 0.84, 0.94 * alpha),
-      deepCore: rgbaStr(br * 0.44, bg * 0.32, bb * 0.46, 0.88 * alpha),
-      clot: rgbaStr(br * 0.30, bg * 0.18, bb * 0.28, 0.58 * alpha),
-      specular: rgbaStr(255, 192, 186, 0.32 * alpha),
-      glint: rgbaStr(255, 232, 226, 0.52 * alpha),
+      soak: rgbaStr(br * 0.36, bg * 0.26, bb * 0.34, 0.28 * alpha),
+      shadowLip: rgbaStr(br * 0.20, bg * 0.12, bb * 0.20, 0.22 * alpha),
+      edge: rgbaStr(br * 0.88, bg * 0.80, bb * 0.86, 0.84 * alpha),
+      body: rgbaStr(br * 0.72, bg * 0.62, bb * 0.70, 0.93 * alpha),
+      deepCore: rgbaStr(br * 0.38, bg * 0.24, bb * 0.36, 0.95 * alpha),
+      clot: rgbaStr(br * 0.24, bg * 0.14, bb * 0.22, 0.42 * alpha),
+      specular: rgbaStr(218, 174, 178, 0.14 * alpha),
+      glint: rgbaStr(242, 214, 214, 0.22 * alpha),
     };
   }
 
@@ -4276,11 +4312,11 @@ void main() {
         const d = Math.cos(th - fingers[f].ang);
         if (d > 0) mod += fingers[f].amp * Math.pow(d, fingers[f].sharp);
       }
-      // Local rotated ellipse stretch before world slope stretch
+      // Local rotated contour with subtle 3D oblique ground-plane foreshortening
       const lx = Math.cos(th) * baseRadius * mod;
       const ly = Math.sin(th) * baseRadius * aspect * mod;
       let wx = ca * lx - sa * ly;
-      let wy = sa * lx + ca * ly;
+      let wy = (sa * lx + ca * ly) * 0.80;
 
       // Downhill gravity pull: blood creeps and elongates along terrain slope
       if (slopeMag > 0.04) {
@@ -4485,8 +4521,10 @@ void main() {
     if (p <= 0.005) return false;
 
     const pal = deriveBloodPalette(col);
-    const ease = 1 - Math.pow(1 - p, 2.4);
-    const scale = 0.24 + 0.76 * ease;
+    // Smooth continuous cubic ease-out so pools ooze cleanly without stutter
+    const ease = 1 - Math.pow(1 - p, 2.8);
+    const scale = 0.16 + 0.84 * ease;
+    const fadeIn = smoothstep(0.0, 0.16, p);
     const ldx = poolData.lightDx || 0.60;
     const ldy = poolData.lightDy || 0.80;
     const br = poolData.baseRadius || 18;
@@ -4494,46 +4532,39 @@ void main() {
 
     ctx.save();
     try {
+      ctx.globalAlpha = (ctx.globalAlpha || 1) * fadeIn;
       ctx.translate(x, y);
       ctx.scale(scale, scale);
 
-      // 1. Subtle capillary ground-soak outer halo (slightly expanded)
+      // 1. Soft capillary ground-absorption stain (hugs asphalt/dirt, no floating drop shadow)
       ctx.save();
-      ctx.scale(1.06, 1.06);
+      ctx.scale(1.045, 1.045);
       traceClosedSmoothPath(ctx, poolData.contour);
       ctx.fillStyle = pal.soak;
       ctx.fill();
       ctx.restore();
 
-      // 2. Directional 3D raised-meniscus shadow lip on the down-light (+lightDir) side
-      ctx.save();
-      ctx.translate(ldx * 1.5, ldy * 1.5);
-      traceClosedSmoothPath(ctx, poolData.contour);
-      ctx.fillStyle = pal.shadowLip;
-      ctx.fill();
-      ctx.restore();
-
-      // 3. Main volumetric fluid body with radial thickness gradient (darker thick core -> slightly translucent ruby edge)
-      traceClosedSmoothPath(ctx, poolData.contour);
+      // 2. Unified thin liquid body + coalesced perimeter lobes in a single arterial depth wash
       if (typeof ctx.createRadialGradient === 'function') {
         const cx = poolData.coreOffset ? poolData.coreOffset[0] : 0;
         const cy = poolData.coreOffset ? poolData.coreOffset[1] : 0;
-        const grad = ctx.createRadialGradient(cx - ldx * br * 0.14, cy - ldy * br * 0.14, br * 0.08, cx, cy, br * 1.38);
+        const grad = ctx.createRadialGradient(cx, cy, br * 0.05, cx, cy, br * 1.32);
         grad.addColorStop(0, pal.deepCore);
-        grad.addColorStop(0.58, pal.body);
+        grad.addColorStop(0.52, pal.body);
         grad.addColorStop(1, pal.edge);
         ctx.fillStyle = grad;
       } else {
         ctx.fillStyle = pal.body;
       }
+      traceClosedSmoothPath(ctx, poolData.contour);
       ctx.fill();
 
-      // 4. Secondary coalesced lobes pushing outward as pool spreads
+      // Secondary coalesced tendrils creeping outward smoothly as the pool settles
       for (let i = 0; i < (poolData.lobes || []).length; i++) {
         const lobe = poolData.lobes[i];
-        if (p < lobe.delay) continue;
-        const lp = clamp((p - lobe.delay) / Math.max(0.18, 1 - lobe.delay), 0, 1);
-        const ls = 0.35 + 0.65 * (1 - Math.pow(1 - lp, 2));
+        if (p <= lobe.delay) continue;
+        const lp = clamp((p - lobe.delay) / Math.max(0.22, 1 - lobe.delay), 0, 1);
+        const ls = 0.25 + 0.75 * (1 - Math.pow(1 - lp, 2.4));
         ctx.save();
         ctx.translate(lobe.cx * (1 - ls), lobe.cy * (1 - ls));
         ctx.scale(ls, ls);
@@ -4543,93 +4574,54 @@ void main() {
         ctx.restore();
       }
 
-      // 5. Downhill slope rivulets / gravity runnels
+      // 3. Downhill slope rivulets / gravity runnels (flat on surface, no thick drop shadow)
       for (let i = 0; i < (poolData.rivulets || []).length; i++) {
         const rv = poolData.rivulets[i];
-        if (p < rv.delay) continue;
-        const rp = clamp((p - rv.delay) / Math.max(0.2, 1 - rv.delay), 0, 1);
-        const endX = rv.p0[0] + (rv.tip[0] - rv.p0[0]) * rp;
-        const endY = rv.p0[1] + (rv.tip[1] - rv.p0[1]) * rp;
-        const c1x = rv.p0[0] + (rv.p1[0] - rv.p0[0]) * rp;
-        const c1y = rv.p0[1] + (rv.p1[1] - rv.p0[1]) * rp;
-        const c2x = rv.p0[0] + (rv.p2[0] - rv.p0[0]) * rp;
-        const c2y = rv.p0[1] + (rv.p2[1] - rv.p0[1]) * rp;
+        if (p <= rv.delay) continue;
+        const rp = clamp((p - rv.delay) / Math.max(0.22, 1 - rv.delay), 0, 1);
+        const rease = 1 - Math.pow(1 - rp, 2.2);
+        const endX = rv.p0[0] + (rv.tip[0] - rv.p0[0]) * rease;
+        const endY = rv.p0[1] + (rv.tip[1] - rv.p0[1]) * rease;
+        const c1x = rv.p0[0] + (rv.p1[0] - rv.p0[0]) * rease;
+        const c1y = rv.p0[1] + (rv.p1[1] - rv.p0[1]) * rease;
+        const c2x = rv.p0[0] + (rv.p2[0] - rv.p0[0]) * rease;
+        const c2y = rv.p0[1] + (rv.p2[1] - rv.p0[1]) * rease;
 
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        // Subtle down-light shadow under rivulet
-        ctx.beginPath();
-        ctx.moveTo(rv.p0[0] + ldx * 0.9, rv.p0[1] + ldy * 0.9);
-        ctx.bezierCurveTo(c1x + ldx * 0.9, c1y + ldy * 0.9, c2x + ldx * 0.9, c2y + ldy * 0.9, endX + ldx * 0.9, endY + ldy * 0.9);
-        ctx.strokeStyle = pal.shadowLip;
-        ctx.lineWidth = rv.width * 1.45;
-        ctx.stroke();
-
-        // Main fluid rivulet body
         ctx.beginPath();
         ctx.moveTo(rv.p0[0], rv.p0[1]);
         ctx.bezierCurveTo(c1x, c1y, c2x, c2y, endX, endY);
         ctx.strokeStyle = pal.body;
-        ctx.lineWidth = rv.width * 1.25;
+        ctx.lineWidth = rv.width * 1.1;
         ctx.stroke();
 
-        // Wet bulbous bead at rivulet tip
         ctx.beginPath();
-        ctx.arc(endX, endY, rv.width * 0.78, 0, Math.PI * 2);
+        ctx.arc(endX, endY, rv.width * 0.62, 0, Math.PI * 2);
         ctx.fillStyle = pal.deepCore;
         ctx.fill();
-
-        if (wetness > 0.25) {
-          ctx.beginPath();
-          ctx.arc(endX - ldx * rv.width * 0.28, endY - ldy * rv.width * 0.28, Math.max(0.55, rv.width * 0.26), 0, Math.PI * 2);
-          ctx.fillStyle = pal.glint;
-          ctx.fill();
-        }
         ctx.restore();
       }
 
-      // 6. Deep coagulated central pool & dark clot veins
-      traceClosedSmoothPath(ctx, poolData.coreContour);
-      ctx.fillStyle = pal.deepCore;
-      ctx.fill();
-
-      for (let i = 0; i < (poolData.clots || []).length; i++) {
-        const cl = poolData.clots[i];
-        ctx.save();
-        ctx.translate(cl.x, cl.y);
-        ctx.rotate(cl.ang);
-        ctx.beginPath();
-        if (typeof ctx.ellipse === 'function') {
-          ctx.ellipse(0, 0, cl.rx, cl.ry, 0, 0, Math.PI * 2);
-        } else {
-          ctx.arc(0, 0, (cl.rx + cl.ry) * 0.5, 0, Math.PI * 2);
-        }
-        ctx.fillStyle = pal.clot;
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // 7. Directional satellite micro-droplets around meniscus perimeter
+      // 4. Fine sharp directional spatter specks breaking off the outer edge
       for (let i = 0; i < (poolData.droplets || []).length; i++) {
         const dr = poolData.droplets[i];
-        if (p < dr.delay) continue;
-        traceTeardrop(ctx, dr.x, dr.y, dr.ang, dr.len, dr.wid);
+        if (p <= dr.delay) continue;
+        const dp = smoothstep(dr.delay, Math.min(1, dr.delay + 0.25), p);
+        ctx.save();
+        ctx.globalAlpha *= dp;
+        traceTeardrop(ctx, dr.x, dr.y, dr.ang, dr.len * 1.15, dr.wid * 0.72);
         ctx.fillStyle = pal.edge;
         ctx.fill();
-        if (wetness > 0.3 && dr.wid >= 1.25) {
-          ctx.beginPath();
-          ctx.arc(dr.x - ldx * 0.5, dr.y - ldy * 0.5, Math.max(0.45, dr.wid * 0.28), 0, Math.PI * 2);
-          ctx.fillStyle = pal.specular;
-          ctx.fill();
-        }
+        ctx.restore();
       }
 
-      // 8. Wet 3D specular meniscus rim highlights & domed liquid sheen (facing -lightDir)
-      if (wetness > 0.15 && p > 0.28) {
-        const specAlpha = clamp((p - 0.28) / 0.52, 0, 1) * wetness;
+      // 5. Razor-thin wet surface reflection along the up-light meniscus (subtle, never glossy ketchup)
+      if (wetness > 0.20 && p > 0.30) {
+        const specAlpha = smoothstep(0.30, 0.85, p) * wetness * 0.68;
         ctx.save();
-        ctx.globalAlpha = specAlpha;
+        ctx.globalAlpha *= specAlpha;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         for (let a = 0; a < (poolData.specArcs || []).length; a++) {
@@ -4645,39 +4637,9 @@ void main() {
           const last = arc[arc.length - 1];
           ctx.lineTo(last[0], last[1]);
           ctx.strokeStyle = pal.specular;
-          ctx.lineWidth = clamp(br * 0.085, 1.05, 2.35);
-          ctx.stroke();
-
-          // Crisp highlight crown along the sharpest up-light midpoint of the arc
-          const midIdx = Math.floor(arc.length * 0.5);
-          const pA = arc[Math.max(0, midIdx - 1)];
-          const pB = arc[midIdx];
-          const pC = arc[Math.min(arc.length - 1, midIdx + 1)];
-          ctx.beginPath();
-          ctx.moveTo(pA[0], pA[1]);
-          ctx.quadraticCurveTo(pB[0], pB[1], pC[0], pC[1]);
-          ctx.strokeStyle = pal.glint;
-          ctx.lineWidth = clamp(br * 0.042, 0.65, 1.25);
+          ctx.lineWidth = clamp(br * 0.042, 0.65, 1.15);
           ctx.stroke();
         }
-
-        // Subtle curved belly sheen on the domed central puddle
-        const cx = (poolData.coreOffset ? poolData.coreOffset[0] : 0) - ldx * br * 0.26;
-        const cy = (poolData.coreOffset ? poolData.coreOffset[1] : 0) - ldy * br * 0.26;
-        const sheenAng = Math.atan2(-ldy, -ldx) + Math.PI * 0.5;
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(sheenAng);
-        ctx.beginPath();
-        if (typeof ctx.ellipse === 'function') {
-          ctx.ellipse(0, 0, clamp(br * 0.24, 2.2, 6.8), clamp(br * 0.07, 0.75, 2.0), 0, 0, Math.PI * 2);
-        } else {
-          ctx.arc(0, 0, clamp(br * 0.12, 1.2, 3.2), 0, Math.PI * 2);
-        }
-        ctx.fillStyle = pal.specular;
-        ctx.fill();
-        ctx.restore();
-
         ctx.restore();
       }
     } finally {
@@ -4687,45 +4649,48 @@ void main() {
   }
 
   /**
-   * Builds aerodynamic directional blood droplets / clots to replace plain
-   * circular dots on bullet impacts, arrow trails, and headshot sprays.
+   * Builds sharp, high-velocity directional impact spatter streaks & jagged
+   * micro-flecks to replace simple ovals on bullet impacts, kills, and sprays.
    */
   function buildOrganicBloodDroplets(angle, radius, seed, count = 4) {
     const s = ((Number(seed) | 0) ^ 0x2f6e2b1) >>> 0 || 1;
     const rnd = makePrng(s);
-    const ca = Math.cos(angle || 0), sa = Math.sin(angle || 0);
+    const baseAng = Number.isFinite(angle) ? angle : rnd() * Math.PI * 2;
+    const ca = Math.cos(baseAng), sa = Math.sin(baseAng);
     const out = [];
     const n = Math.max(1, Math.min(12, Math.floor(count)));
+    const maxR = Math.min(30, (Number(radius) || 18) * 1.05);
     for (let i = 0; i < n; i++) {
-      const reach = 2.5 + rnd() * Math.min(26, (Number(radius) || 18) * 0.85);
-      const side = (rnd() - 0.5) * 11;
-      const ox = ca * reach - sa * side;
-      const oy = sa * reach + ca * side;
-      const dir = Math.atan2(oy, ox) + (rnd() - 0.5) * 0.28;
-      const sz = 2.0 + rnd() * 3.8;
+      const t = i / Math.max(1, n - 1);
+      const reach = 2.0 + Math.pow(rnd(), 0.78) * maxR;
+      const spread = (rnd() - 0.5) * (6.5 + t * 9.5);
+      const ox = ca * reach - sa * spread;
+      const oy = (sa * reach + ca * spread) * 0.82;
+      const dir = Math.atan2(oy, ox) + (rnd() - 0.5) * 0.22;
+      const isStreak = (i % 3 !== 2);
+      const sz = isStreak ? (2.2 + rnd() * 3.6) : (1.1 + rnd() * 1.8);
       out.push({
         ox,
         oy,
         sz,
         ang: dir,
-        len: sz * (0.95 + rnd() * 0.65),
-        wid: sz * (0.42 + rnd() * 0.24),
+        len: isStreak ? sz * (1.55 + rnd() * 1.15) : sz * (0.95 + rnd() * 0.45),
+        wid: isStreak ? sz * (0.22 + rnd() * 0.16) : sz * (0.34 + rnd() * 0.18),
+        jagged: isStreak ? (0.18 + rnd() * 0.24) : 0,
       });
     }
     return out;
   }
 
   /**
-   * Renders organic teardrop blood droplets with subtle wet sheen onto a p5
-   * graphics buffer or CanvasRenderingContext2D.
+   * Renders sharp directional spatter streaks & irregular micro-flecks onto a p5
+   * graphics buffer or CanvasRenderingContext2D (no chunky ovals or ketchup glints).
    */
   function paintBloodDroplets(g, x, y, blobs, col, lightDx = 0.60, lightDy = 0.80) {
     if (!g || !Array.isArray(blobs) || !blobs.length) return false;
     const ctx = g.drawingContext || g;
     if (!ctx || typeof ctx.beginPath !== 'function') return false;
     const pal = deriveBloodPalette(col);
-    const lLen = Math.hypot(lightDx, lightDy) || 1;
-    const ldx = lightDx / lLen, ldy = lightDy / lLen;
     ctx.save();
     try {
       ctx.translate(x, y);
@@ -4733,28 +4698,30 @@ void main() {
         const b = blobs[i];
         const ox = Number(b.ox) || 0;
         const oy = Number(b.oy) || 0;
-        const sz = Math.max(1.2, Number(b.sz) || 3);
+        const sz = Math.max(0.9, Number(b.sz) || 2.5);
         const ang = Number.isFinite(b.ang) ? b.ang : Math.atan2(oy, ox);
-        const len = Number.isFinite(b.len) ? b.len : sz * 0.92;
-        const wid = Number.isFinite(b.wid) ? b.wid : sz * 0.48;
+        const len = Number.isFinite(b.len) ? b.len : sz * 1.45;
+        const wid = Number.isFinite(b.wid) ? b.wid : sz * 0.28;
+        const ca = Math.cos(ang), sa = Math.sin(ang);
 
-        // Subtle meniscus drop shadow
-        traceTeardrop(ctx, ox + ldx * 0.65, oy + ldy * 0.65, ang, len, wid);
-        ctx.fillStyle = pal.shadowLip;
+        // Tapered high-velocity whip streak / jagged splash polygon (flat on ground)
+        const p = (u, v) => [ox + ca * u - sa * v, oy + sa * u + ca * v];
+        const back = p(-len * 0.95, 0);
+        const midL = p(-len * 0.10, -wid * 1.08);
+        const bulgeL = p(len * 0.48, -wid * 0.72);
+        const tip = p(len * 1.05, 0);
+        const bulgeR = p(len * 0.48, wid * 0.72);
+        const midR = p(-len * 0.10, wid * 1.08);
+
+        ctx.beginPath();
+        ctx.moveTo(back[0], back[1]);
+        ctx.quadraticCurveTo(midL[0], midL[1], bulgeL[0], bulgeL[1]);
+        ctx.lineTo(tip[0], tip[1]);
+        ctx.lineTo(bulgeR[0], bulgeR[1]);
+        ctx.quadraticCurveTo(midR[0], midR[1], back[0], back[1]);
+        ctx.closePath();
+        ctx.fillStyle = (i % 3 === 0) ? pal.deepCore : (i % 3 === 1 ? pal.body : pal.edge);
         ctx.fill();
-
-        // Main glossy drop
-        traceTeardrop(ctx, ox, oy, ang, len, wid);
-        ctx.fillStyle = i % 3 === 0 ? pal.deepCore : pal.body;
-        ctx.fill();
-
-        // Tiny wet glint on larger drops
-        if (wid >= 1.35) {
-          ctx.beginPath();
-          ctx.arc(ox - ldx * wid * 0.28, oy - ldy * wid * 0.28, Math.max(0.45, wid * 0.26), 0, Math.PI * 2);
-          ctx.fillStyle = pal.glint;
-          ctx.fill();
-        }
       }
     } finally {
       ctx.restore();
