@@ -57,6 +57,9 @@ function createApp(rootDir = __dirname) {
       dotfiles: 'ignore',
       index: 'index.html',
       etag: true,
+      setHeaders: (res) => {
+        res.setHeader('Cache-Control', 'no-store');
+      },
     })
   );
 

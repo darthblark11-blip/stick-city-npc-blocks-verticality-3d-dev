@@ -689,13 +689,7 @@ void main() {
     T3D.lastActive = false;
 
     if (!ctx || b < 1 || b > 7 || !viewBounds || !camState) return false;
-    if (!initTerrain3D()) return false;
-
-    const gl = T3D.gl;
-    if (T3D.activeBiome !== b) {
-      clearTerrain3DCache();
-      T3D.activeBiome = b;
-    }
+    if (T3D.failed || typeof document === 'undefined' || typeof document.createElement !== 'function') return false;
 
     const zoom = Math.max(0.05, Number(camState.zoom) || 1);
     const screenW = Math.max(1, Math.round(Number(camState.width) || 1280));
@@ -717,16 +711,25 @@ void main() {
       for (let cx = cx0; cx <= cx1; cx++) {
         const lf = H.getChunkLandforms(b, cx, cy, envCtx);
         if (!lf.hasRelief) continue;
-        if (b === 3 && lf.maxZ <= 1.0) continue; // Biome 3 deep canyons owned by CANYON3D
+        if (b === 3 && lf.maxZ <= 2.5) continue; // Biome 3 deep canyons owned by CANYON3D
         const albCanvas = typeof chunkTexLookup === 'function' ? chunkTexLookup(cx, cy) : null;
         visibleChunks.push({ cx, cy, lf, albCanvas });
       }
     }
 
-    T3D.lastActive = true;
     if (visibleChunks.length === 0) {
-      return true; // Flat core (e.g. downtown city): 0 GPU draw calls!
+      T3D.lastActive = Boolean(T3D.gl && !T3D.failed);
+      return true; // Flat core (e.g. downtown city): 0 GPU draw calls & zero extra WebGL2 context overhead!
     }
+
+    if (!initTerrain3D()) return false;
+    const gl = T3D.gl;
+    if (T3D.activeBiome !== b) {
+      clearTerrain3DCache();
+      T3D.activeBiome = b;
+    }
+
+    T3D.lastActive = true;
 
     T3D.frameSeq++;
 

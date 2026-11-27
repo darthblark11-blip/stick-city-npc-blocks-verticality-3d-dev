@@ -78781,6 +78781,15 @@ void main() {
   // figure runs straight on from the edge of the shadow on the road.
   float vh = (vPos.z - uView.w) * uView.z;
   float sh = shadeAt((vPos.xy + uView.xy * vh) / (1.0 - vh));
+  if (uShadeGround == 1.0 && uShadeContrast == 0.0 && uInk == 0.0) {
+    oColor = vec4(uColor, uAlpha * (1.0 - sh));
+    return;
+  }
+  if (uInk == 1.0) {
+    vec3 tint = mix(vec3(1.0), uTint, sh * (1.0 - uShadeGround));
+    oColor = vec4(vec3(0.055,0.045,0.055) * tint, uAlpha * (1.0 - sh * uShadeGround));
+    return;
+  }
   float diffuse = dot(normalize(vNormal), uLight)*0.5+0.5;
   float shade = diffuse < uThresholds.x ? uBands.x :
     diffuse < uThresholds.y ? uBands.y : uBands.z;
@@ -78808,6 +78817,7 @@ void main() {
   const pipeline={profile:'single-sample',validation:'pending',stage:'initialization',
     checks:0,gpuPixels:0,canvasPixels:0,glError:null,validationMs:0};
   let transferCanvas=null, transferContext=null, validationPixels=null;
+  let shadowCanvas=null, shadowContext=null;
   const lightDirection=new Float32Array(3),localKeys=new Array(4),localWeights=new Float64Array(4);
   const lighting={sunWeight:0,localWeight:0,contrast:1,direction:lightDirection,localSources:0};
   const now = () => typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
@@ -79215,6 +79225,9 @@ void main() {
     const markParts=!cast&&!ink&&snapshot.stains&&snapshot.stains.length;
     if(markParts){gl.enable(gl.STENCIL_TEST);gl.stencilMask(255);gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE);}
     else gl.disable(gl.STENCIL_TEST);
+    // Only cache state within this pass. The renderer and stain pass can
+    // change GL state between passes, so each pass begins with unknown state.
+    let lastFace=null,lastAlpha=null,lastVao=null;
     for(let partIndex=0;partIndex<snapshot.parts.length;partIndex++) {
       const part=snapshot.parts[partIndex];
       const mesh=meshes[part.mesh];
@@ -79226,10 +79239,12 @@ void main() {
       const determinant=normalMatrix(matrix);if(!determinant)continue;
       if(markParts)gl.stencilFunc(gl.ALWAYS,partIndex%254+1,255);
       // The overhead projection flips Y. Mirrored part transforms flip it back.
-      gl.frontFace(determinant<0?gl.CCW:gl.CW);
+      const face=determinant<0?gl.CCW:gl.CW;
+      if(face!==lastFace){gl.frontFace(face);lastFace=face;}
       gl.uniformMatrix4fv(uniforms.uModel,false,matrix);gl.uniformMatrix3fv(uniforms.uNormal,false,normal);
-      gl.uniform1f(uniforms.uAlpha,cast?1:Number.isFinite(part.alpha)?Math.max(0,Math.min(1,part.alpha)):1);
-      gl.bindVertexArray(mesh.vao);
+      const alpha=cast?1:Number.isFinite(part.alpha)?Math.max(0,Math.min(1,part.alpha)):1;
+      if(alpha!==lastAlpha){gl.uniform1f(uniforms.uAlpha,alpha);lastAlpha=alpha;}
+      if(mesh.vao!==lastVao){gl.bindVertexArray(mesh.vao);lastVao=mesh.vao;}
       if(ink||cast) {gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);stats.gpuDrawCalls++;}
       else for(const group of mesh.groups) {
         groupColor(part,mesh,group);
@@ -79363,11 +79378,24 @@ void main() {
         // composite back to exactly the caller's alpha where they overlap.
         const full=context.globalAlpha,tap=1-Math.pow(1-Math.min(.98,full),.25);
         const ox=w/pixelW*.85,oy=h/pixelH*.85;
+        // Import the WebGL drawable once, then do the existing four taps from
+        // an unchanged 2D source. Keep the full cleared backing dimensions so
+        // filtering beyond the source rectangle still sees transparent pixels.
+        let shadowSource=canvas;
+        if(!shadowCanvas){shadowCanvas=document.createElement('canvas');shadowContext=shadowCanvas.getContext('2d');}
+        if(shadowContext){
+          if(shadowCanvas.width!==canvas.width)shadowCanvas.width=canvas.width;
+          if(shadowCanvas.height!==canvas.height)shadowCanvas.height=canvas.height;
+          shadowContext.globalCompositeOperation='copy';
+          shadowContext.imageSmoothingEnabled=false;
+          shadowContext.drawImage(canvas,0,0);
+          shadowSource=shadowCanvas;
+        }
         context.globalAlpha=tap;
-        context.drawImage(canvas,0,0,pixelW,pixelH,x-ox,y-oy,w,h);
-        context.drawImage(canvas,0,0,pixelW,pixelH,x+ox,y-oy,w,h);
-        context.drawImage(canvas,0,0,pixelW,pixelH,x-ox,y+oy,w,h);
-        context.drawImage(canvas,0,0,pixelW,pixelH,x+ox,y+oy,w,h);
+        context.drawImage(shadowSource,0,0,pixelW,pixelH,x-ox,y-oy,w,h);
+        context.drawImage(shadowSource,0,0,pixelW,pixelH,x+ox,y-oy,w,h);
+        context.drawImage(shadowSource,0,0,pixelW,pixelH,x-ox,y+oy,w,h);
+        context.drawImage(shadowSource,0,0,pixelW,pixelH,x+ox,y+oy,w,h);
         context.globalAlpha=full;
         context.imageSmoothingEnabled=smoothing;if(quality)context.imageSmoothingQuality=quality;
         stats.castDraws=(stats.castDraws||0)+1;
@@ -79415,7 +79443,7 @@ void main() {
       canvas.removeEventListener('webglcontextrestored',contextRestored,false);
     }
     canvas=null;gl=null;source=null;lost=false;failed=false;failure='';
-    transferCanvas=null;transferContext=null;validationPixels=null;invalidatePipeline();
+    transferCanvas=null;transferContext=null;validationPixels=null;shadowCanvas=null;shadowContext=null;invalidatePipeline();
   }
   return api;
 })();

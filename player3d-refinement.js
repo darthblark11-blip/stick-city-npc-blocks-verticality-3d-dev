@@ -984,6 +984,17 @@ float shadeAt(vec2 P) {
 void main() {
   float vh = (vPos.z - uView.w) * uView.z;
   float sh = shadeAt((vPos.xy + uView.xy * vh) / (1.0 - vh));
+  // Cast and outline passes already discard the material lighting result.
+  // Keep the original tint and coverage, but bypass the cel/rim/specular ALU.
+  if (uShadeGround == 1.0 && uInk == 0.0) {
+    oColor = vec4(uColor, uAlpha * (1.0 - sh));
+    return;
+  }
+  if (uInk == 1.0) {
+    vec3 tint = mix(vec3(1.0), uTint, sh * (1.0 - uShadeGround));
+    oColor = vec4(vec3(0.052, 0.044, 0.058) * tint, uAlpha * (1.0 - sh * uShadeGround));
+    return;
+  }
 
   // Guard zero-length normals & light vectors so unlit/night scenes never produce NaN (pure black)
   float nLen = length(vNormal);
