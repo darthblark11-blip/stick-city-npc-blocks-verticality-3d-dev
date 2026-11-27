@@ -64873,7 +64873,10 @@ function getGameGraphicsDiagnostics() {
       url:safe(()=>location.href)||null,
       androidWebViewHint:typeof userAgent==='string'&&/Android/i.test(userAgent)?/\bwv\b|\bVersion\/4\.0.*\b(?:Chrome|Chromium)\//i.test(userAgent):null,verticality:typeof ElevatedTerrain!=='undefined'&&ElevatedTerrain&&typeof ElevatedTerrain.getDiagnostics==='function'?safe(()=>ElevatedTerrain.getDiagnostics(currentBiome,BIOME_ACTIVE&&currentLevel>=1&&currentLevel<=7)):null},
     lighting:{enabled:!!GLRig.on,ready:!!GLRig.ok,failure:GLRig.failure||'',
-      context:gameGraphicsContextInfo(GLRig.gl,GLRig.contextState)},
+      context:gameGraphicsContextInfo(GLRig.gl,GLRig.contextState),
+      fx:GLRig.fx?{ready:!!GLRig.fx.ok,enabled:!!(typeof RigFX!=='undefined'&&RigFX&&RigFX.enabled),
+        tier:GLRig.fx.gov?GLRig.fx.gov.tier:null,sheds:GLRig.fx.gov?GLRig.fx.gov.sheds:0,
+        liquids:GLRig.fx.liquids|0,rain:+(GLRig.fx.rain||0).toFixed(2),failure:GLRig.fx.failure||''}:null},
     characters:{enabled:!!(characters&&characters.enabled),ready:!!(characters&&characters.ready),
       failure:characters&&characters.failure||'',
       context:characterDetails&&characterDetails.context||gameGraphicsContextInfo(characters&&characters.gl),
@@ -65404,6 +65407,9 @@ function glRigInit() {
     GLRig.prog.light  = glRigProgram(gl, GLRIG_FS_LIGHT, 'light');
     GLRig.prog.comp   = glRigProgram(gl, GLRIG_FS_COMPOSITE, 'composite');
     for (const k in GLRig.prog) if (!GLRig.prog[k]) return glRigFail();
+    // Optional: reflections / atmosphere / liquids. A failure here leaves the
+    // rig exactly as it was -- see glRigFxInit().
+    glRigFxInit(gl);
 
     // One unit quad, one VAO, reused by every pass.
     GLRig.quad = gl.createBuffer();
@@ -65447,6 +65453,7 @@ function glRigInit() {
       gameGraphicsForgetContext(gl);GLRig.contextState = 'not-created';
       GLRig.ok = false;
       GLRig.prog = {}; GLRig.tex = {}; GLRig.fbo = {};
+      GLRig.fx = null;
       GLRig.w = GLRig.h = 0;
       glRigInit();
     }, false);
@@ -65618,6 +65625,7 @@ function glRigResize() {
   GLRig.fbo.normal = glRigTarget(gl, lw, lh);
   GLRig.fbo.light  = glRigTarget(gl, lw, lh);
   if (!GLRig.fbo.normal || !GLRig.fbo.light) { glRigFail(); return; }
+  glRigFxResize(gl, lw, lh);
 
   // The height field is low frequency -- masses, kerbs and benches, nothing
   // with an edge finer than a wall -- so it runs at half the rig's resolution.
@@ -66314,6 +66322,260 @@ function glRigWatchdog() {
   }
 }
 
+// --- reflections, atmosphere and liquids (rig-fx.js) -----------------------
+//
+// Everything optional lives on GLRig.fx and nothing in the base rig depends on
+// it: if rig-fx.js is missing, a program fails to compile, or the governor has
+// shed it, glRigFxComposite() returns false and the rig composites exactly as
+// it did before FX existed. See rig-fx.js for the technique.
+const _glFxTerms = {};
+const _glFxWeatherTerms = { golden: 0, night: 0, weather: null, rain: 0, biome: 0 };
+const _glFxEnv = { camX: 0, camY: 0, zoom: 1, k: 1, view: { l: 0, r: 0, t: 0, b: 0 },
+                   rowSize: 1200, buildings: null, bloodLayers: [], pools: [], puddles: [] };
+const _glFxLayerPool = [], _glFxPoolPool = [], _glFxPuddlePool = [];
+
+function glRigFxInit(gl) {
+  GLRig.fx = null;
+  if (typeof RigFX === 'undefined' || !RigFX) return false;
+  // glRigProgram() reports into GLRig.failure, which is the BASE rig's health
+  // line. An FX shader that will not compile must not mark the rig as broken.
+  const keep = GLRig.failure;
+  const fx = { ok: false, failure: '', prog: {}, refl: null, liqTex: null,
+               maskCanvas: null, mask: null, scratchCanvas: null, scratch: null,
+               mw: 0, mh: 0, maskLive: false, liquids: 0, rain: 0, time: 0,
+               gov: RigFX.createGovernor(0) };
+  try {
+    fx.prog.refl = glRigProgram(gl, RigFX.FS_REFLECT, 'fx.reflect');
+    fx.prog.comp = glRigProgram(gl, RigFX.FS_COMPOSITE, 'fx.composite');
+    if (!fx.prog.refl || !fx.prog.comp) {
+      fx.failure = GLRig.failure || 'fx: program failed';
+      GLRig.failure = keep;
+      GLRig.fx = fx;
+      return false;
+    }
+    fx.liqTex = glRigTexture(gl, 16, 16);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    fx.ok = true;
+  } catch (err) {
+    fx.failure = 'fx: ' + (err && err.message ? err.message : err);
+    GLRig.failure = keep;
+  }
+  GLRig.fx = fx;
+  return fx.ok;
+}
+
+// The reflection target follows the light buffer's size; the light buffer
+// itself gains a mip chain, which is what the atmosphere reads its blurred
+// in-scatter from.
+function glRigFxResize(gl, lw, lh) {
+  const fx = GLRig.fx;
+  if (!fx || !fx.ok) return;
+  try {
+    if (fx.refl) { gl.deleteFramebuffer(fx.refl.fbo); gl.deleteTexture(fx.refl.tex); fx.refl = null; }
+    fx.refl = glRigTarget(gl, lw, lh);
+    if (!fx.refl) { fx.ok = false; fx.failure = 'fx: reflection target'; GLRig.failure = ''; return; }
+    gl.bindTexture(gl.TEXTURE_2D, GLRig.fbo.light.tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    GLRig.boundTex.length = 0;
+  } catch (err) {
+    fx.ok = false; fx.failure = 'fx: ' + (err && err.message ? err.message : err);
+  }
+}
+
+// Paints the R/G/B liquid mask for this frame. Returns how many liquid
+// features are on screen; 0 means nothing to shade.
+function glRigFxPaintMask(fx) {
+  const ms = RigFX.maskSize(width, height);
+  if (!fx.maskCanvas || fx.mw !== ms.w || fx.mh !== ms.h) {
+    if (!fx.maskCanvas) {
+      fx.maskCanvas = document.createElement('canvas');
+      fx.scratchCanvas = document.createElement('canvas');
+    }
+    fx.maskCanvas.width = fx.scratchCanvas.width = ms.w;
+    fx.maskCanvas.height = fx.scratchCanvas.height = ms.h;
+    fx.mask = fx.maskCanvas.getContext('2d');
+    fx.scratch = fx.scratchCanvas.getContext('2d');
+    fx.mw = ms.w; fx.mh = ms.h;
+    fx.maskLive = true;   // force one upload at the new size
+  }
+  if (!fx.mask || !fx.scratch) return 0;
+
+  const env = _glFxEnv;
+  env.camX = camX; env.camY = camY; env.zoom = zoom; env.k = fx.mw / width;
+  env.view.l = viewLeft; env.view.r = viewRight; env.view.t = viewTop; env.view.b = viewBottom;
+  env.rowSize = typeof CHUNK_W === 'number' ? CHUNK_W : 1200;
+  env.buildings = activeBuildings;
+
+  // Floor and body blood surfaces in view (the same cull drawBloodLayer() uses).
+  const layers = env.bloodLayers; layers.length = 0;
+  if (typeof bloodChunks !== 'undefined' && bloodChunks) {
+    for (const key in bloodChunks) {
+      const e = bloodChunks[key];
+      if (!e || !e.pg) continue;
+      const c = key.split(',');
+      const wx = parseInt(c[0]) * CHUNK_SIZE + e.bx, wy = parseInt(c[1]) * CHUNK_SIZE + e.by;
+      const w = e.pg.width, h = e.pg.height;
+      if (wx > viewRight || wx + w < viewLeft || wy > viewBottom || wy + h < viewTop) continue;
+      const img = e.pg.canvas || e.pg.elt;
+      if (!img) continue;
+      const L = _glFxLayerPool[layers.length] || (_glFxLayerPool[layers.length] = {});
+      L.img = img; L.x = wx; L.y = wy; L.w = w; L.h = h;
+      layers.push(L);
+    }
+  }
+  // Pools still spreading under bodies that have not been pressed into the
+  // ground yet -- they are painted live, not into a surface.
+  const pools = env.pools; pools.length = 0;
+  if (typeof corpses !== 'undefined' && corpses) {
+    for (const c of corpses) {
+      if (!c || !Number.isFinite(c.poolAge) || !inView(c.x, c.y, 80)) continue;
+      const pr = bloodPoolProgress(c.poolAge, c.blastBlood);
+      if (pr <= 0.01) continue;
+      const P = _glFxPoolPool[pools.length] || (_glFxPoolPool[pools.length] = {});
+      P.x = c.x; P.y = c.y; P.r = 26 * Math.sqrt(pr); P.a = Math.min(1, pr * 1.2);
+      pools.push(P);
+    }
+  }
+  const puddles = env.puddles; puddles.length = 0;
+  if (typeof waterPuddles !== 'undefined' && waterPuddles) {
+    for (const wp of waterPuddles) {
+      if (!wp || !inView(wp.x, wp.y, wp.r || 100)) continue;
+      const Q = _glFxPuddlePool[puddles.length] || (_glFxPuddlePool[puddles.length] = {});
+      Q.x = wp.x; Q.y = wp.y; Q.blobs = wp.blobs; Q.a = Math.min(1, Math.max(0, wp.life / 60)) * 0.85;
+      puddles.push(Q);
+    }
+  }
+  return RigFX.paintLiquidMask(fx.mask, fx.scratch, fx.mw, fx.mh, env);
+}
+
+function glRigFxComposite(gl, W, H, T) {
+  const fx = GLRig.fx;
+  if (!fx || !fx.ok || typeof RigFX === 'undefined' || !RigFX.enabled) return false;
+  const dt = (typeof deltaTime === 'number' && deltaTime > 0 && deltaTime < 250) ? deltaTime : 16.7;
+  const Q = RigFX.TIERS[RigFX.govern(fx.gov, GLRig.ms, dt)];
+  if (!Q) return false;
+  try {
+    fx.time = (fx.time + dt / 1000) % 3600;
+    const kind = weather ? weather.kind : null;
+    fx.rain = RigFX.easeRain(fx.rain, T.underground ? 0 : RigFX.rainTarget(kind, isRaining), dt);
+    const rain = fx.rain;
+
+    // --- liquid mask --------------------------------------------------------
+    const n = glRigFxPaintMask(fx);
+    fx.liquids = n;
+    if (n > 0 || fx.maskLive) {
+      // An empty mask is uploaded once, so a stale frame of water cannot
+      // linger in the texture the reflection pass reads.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(gl.TEXTURE_2D, fx.liqTex);
+      GLRig.boundTex[7] = fx.liqTex;
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+      glRigUploadCanvas(gl, fx.liqTex, fx.maskCanvas);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      fx.maskLive = n > 0;
+    }
+
+    // Blurred light for in-scatter. The light target is finished by now.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, GLRig.fbo.light.tex);
+    GLRig.boundTex[6] = GLRig.fbo.light.tex;
+    gl.generateMipmap(gl.TEXTURE_2D);
+
+    const def = T.def;
+    const golden = T.underground ? 0 : goldenHour();
+    const skyC = T.underground ? [0.02, 0.02, 0.03] : RigFX.skyReflection(def ? def.sky : null, T.day, golden);
+    const viewW = width / zoom, viewH = height / zoom;
+
+    // --- reflections --------------------------------------------------------
+    let reflOn = 0;
+    if (Q.refl && (n > 0 || rain > 0.01)) {
+      const p = fx.prog.refl;
+      gl.useProgram(p);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fx.refl.fbo);
+      gl.viewport(0, 0, fx.refl.w, fx.refl.h);
+      glRigBindTex(gl, p, 'uDiffuse', 0, GLRig.tex.diffuse);
+      glRigBindHgt(gl, p);
+      glRigBindTex(gl, p, 'uLight', 6, GLRig.fbo.light.tex);
+      glRigBindTex(gl, p, 'uLiq', 7, fx.liqTex);
+      gl.uniform1f(p._u.uHeightMax, T.heightRange);
+      gl.uniform3f(p._u.uLean, MASS_LEAN * zoom / width, MASS_LEAN * zoom / height, MASS_TILT * zoom / height);
+      gl.uniform3f(p._u.uSky, skyC[0], skyC[1], skyC[2]);
+      const cl = RigFX.cloudReflection(skyC, T.day);
+      gl.uniform3f(p._u.uCloud, cl[0], cl[1], cl[2]);
+      const cover = def && def.climate ? Math.min(0.95, (def.climate.cloud || 0) + 0.5 * rain) : 0;
+      gl.uniform1f(p._u.uCloudCover, T.underground ? 0 : cover);
+      gl.uniform1f(p._u.uRain, rain);
+      gl.uniform2f(p._u.uCam, camX, camY);
+      gl.uniform2f(p._u.uView, viewW, viewH);
+      gl.uniform1f(p._u.uTime, fx.time);
+      gl.uniform1f(p._u.uSteps, Q.steps);
+      gl.uniform1f(p._u.uStep0, Q.step0);
+      gl.uniform1f(p._u.uGrow, Q.grow);
+      glRigDraw(gl, p, GLRIG_FULL);
+      reflOn = 1;
+    }
+
+    // --- composite ----------------------------------------------------------
+    const p = fx.prog.comp;
+    gl.useProgram(p);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, W, H);
+    glRigBindTex(gl, p, 'uDiffuse', 0, GLRig.tex.diffuse);
+    glRigBindHgt(gl, p);
+    glRigBindTex(gl, p, 'uLight', 6, GLRig.fbo.light.tex);
+    glRigBindTex(gl, p, 'uLiq', 7, fx.liqTex);
+    glRigBindTex(gl, p, 'uRefl', 8, fx.refl.tex);
+    const fog = T.fog;
+    gl.uniform1f(p._u.uHeightMax, T.heightRange);
+    gl.uniform3f(p._u.uHaze, fog ? fog[0] / 255 : 0, fog ? fog[1] / 255 : 0, fog ? fog[2] / 255 : 0);
+    gl.uniform1f(p._u.uHazeA, T.hazeA);
+    gl.uniform1f(p._u.uVignette, T.vignette);
+    gl.uniform1f(p._u.uLiqOn, n > 0 ? 1 : 0);
+    gl.uniform1f(p._u.uReflOn, reflOn);
+    gl.uniform2f(p._u.uLiqTexel, 1 / fx.mw, 1 / fx.mh);
+    gl.uniform2f(p._u.uCam, camX, camY);
+    gl.uniform2f(p._u.uView, viewW, viewH);
+    gl.uniform1f(p._u.uTime, fx.time);
+    gl.uniform1f(p._u.uRain, rain);
+    gl.uniform3f(p._u.uSunDir, T.sunX, T.sunY, T.sunZ);
+    gl.uniform3f(p._u.uSunCol, T.sunR, T.sunG, T.sunB);
+    gl.uniform1f(p._u.uSunFlat, T.sunFlat);
+    gl.uniform1f(p._u.uAmbS, T.ambS);
+    gl.uniform3f(p._u.uSky, skyC[0], skyC[1], skyC[2]);
+    gl.uniform2f(p._u.uShadowUV, T.shadowU, T.shadowV);
+    gl.uniform1f(p._u.uShaftLen, T.underground ? 0 : 70);
+    gl.uniform1f(p._u.uAtmosTaps, Q.taps);
+    const tint = RigFX.airTint(fog, def ? def.sky : null);
+    gl.uniform3f(p._u.uAirTint, tint[0], tint[1], tint[2]);
+    const wo = _glFxWeatherTerms;
+    wo.golden = golden; wo.night = T.night; wo.weather = kind; wo.rain = rain; wo.biome = currentBiome;
+    gl.uniform1f(p._u.uAir, T.underground ? 0.03 : RigFX.airDensity(wo));
+    let mist = 0, mistTop = 0;
+    if (Q.mist && !T.underground) {
+      mist = RigFX.mistStrength(wo);
+      const cx = camX + viewW * 0.5, cy = camY + viewH * 0.5;
+      const g0 = (BIOME_ACTIVE && typeof groundElev === 'function') ? groundElev(cx, cy) : 0;
+      mistTop = (Number.isFinite(g0) ? g0 : 0) - glRigHeightOrigin() + 6;
+    }
+    gl.uniform1f(p._u.uMist, mist);
+    gl.uniform1f(p._u.uMistTop, mistTop);
+    gl.uniform1f(p._u.uMistDepth, 60);
+    gl.uniform1f(p._u.uNight, T.night);
+    glRigDraw(gl, p, GLRIG_FULL);
+    return true;
+  } catch (err) {
+    fx.ok = false;
+    fx.failure = 'fx: ' + (err && err.message ? err.message : err);
+    return false;
+  }
+}
+
 // The whole rig, one frame. Returns false if it did not composite, in which
 // case the caller runs the 2D light pass instead.
 function glRigFrame() {
@@ -66599,19 +66861,35 @@ function glRigFrame() {
     }
 
     // --- pass 4: composite --------------------------------------------------
-    p = GLRig.prog.comp;
-    gl.useProgram(p);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, W, H);
-    glRigBindTex(gl, p, 'uDiffuse', 0, GLRig.tex.diffuse);
-    glRigBindTex(gl, p, 'uLight', 6, GLRig.fbo.light.tex);
     // Haze folded in here rather than run as its own full-screen pass, exactly
     // as drawLightPass() does it -- one composite instead of two.
     const hazeA = fog ? (fog[3] / 255) * (0.34 + 0.66 * night) : 0;
-    gl.uniform3f(p._u.uHaze, fog ? fog[0] / 255 : 0, fog ? fog[1] / 255 : 0, fog ? fog[2] / 255 : 0);
-    gl.uniform1f(p._u.uHazeA, hazeA);
-    gl.uniform1f(p._u.uVignette, (underground ? .12 : .26) * night);
-    glRigDraw(gl, p, GLRIG_FULL);
+    const vignette = (underground ? .12 : .26) * night;
+
+    // The FX composite (reflections, liquids, atmosphere) gets first refusal.
+    // It hands back false whenever it is off, shed by its frame-time governor
+    // or broken, and the rig's own composite below then runs exactly as it
+    // always did.
+    const T = _glFxTerms;
+    T.sunX = Lx / Lm; T.sunY = Ly / Lm; T.sunZ = Lz;
+    T.sunR = sc[0] / 255 / scL; T.sunG = sc[1] / 255 / scL; T.sunB = sc[2] / 255 / scL;
+    T.sunFlat = sunPow * Lz; T.ambS = ambScalar;
+    T.shadowU = -marchU / slope; T.shadowV = -marchV / slope;
+    T.heightRange = heightRange; T.night = night; T.day = d;
+    T.fog = fog; T.hazeA = hazeA; T.vignette = vignette;
+    T.def = def0; T.underground = underground;
+    if (!glRigFxComposite(gl, W, H, T)) {
+      p = GLRig.prog.comp;
+      gl.useProgram(p);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, W, H);
+      glRigBindTex(gl, p, 'uDiffuse', 0, GLRig.tex.diffuse);
+      glRigBindTex(gl, p, 'uLight', 6, GLRig.fbo.light.tex);
+      gl.uniform3f(p._u.uHaze, fog ? fog[0] / 255 : 0, fog ? fog[1] / 255 : 0, fog ? fog[2] / 255 : 0);
+      gl.uniform1f(p._u.uHazeA, hazeA);
+      gl.uniform1f(p._u.uVignette, vignette);
+      glRigDraw(gl, p, GLRIG_FULL);
+    }
 
     gl.bindVertexArray(null);
 
