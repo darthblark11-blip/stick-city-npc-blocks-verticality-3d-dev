@@ -10464,6 +10464,74 @@ function noteFrameFault(where, err) {
   if (typeof console !== 'undefined' && console.warn) console.warn('frame fault in ' + where, err);
 }
 
+// ###########################################################################
+//  FRAME PROFILER
+//  Where a slow frame actually goes, so a stress test can be read instead of
+//  guessed at. The scene is cut into consecutive laps (one performance.now()
+//  each) and the per-unit AI is timed per unit type. Every PROF_WINDOW frames
+//  the sums are averaged into FrameProf.report, which the graphics diagnostics
+//  report carries as `frame`. A few dozen clock reads a frame: well under a
+//  tenth of a millisecond. ?prof=0 switches it off.
+// ###########################################################################
+const PROF_WINDOW = 120;
+const FrameProf = {
+  on: !(typeof location !== 'undefined' && /[?&]prof=0\b/.test(location.search || '')),
+  last: 0, live: false,
+  acc: Object.create(null),
+  ai: Object.create(null), aiN: Object.create(null),
+  frames: 0, dtAcc: 0, worst: 0,
+  report: null,
+};
+const _profNow = (typeof performance !== 'undefined' && performance.now) ? () => performance.now() : () => Date.now();
+function profStart() {
+  if (!FrameProf.on) return;
+  FrameProf.live = true;
+  FrameProf.last = _profNow();
+}
+function profLap(name) {
+  if (!FrameProf.live) return;
+  const t = _profNow();
+  FrameProf.acc[name] = (FrameProf.acc[name] || 0) + (t - FrameProf.last);
+  FrameProf.last = t;
+}
+function profAI(type, ms) {
+  FrameProf.ai[type] = (FrameProf.ai[type] || 0) + ms;
+  FrameProf.aiN[type] = (FrameProf.aiN[type] || 0) + 1;
+}
+function profEndFrame() {
+  if (!FrameProf.live) return;
+  FrameProf.live = false;
+  const P = FrameProf;
+  const dt = (typeof deltaTime === 'number' && deltaTime > 0 && deltaTime < 1000) ? deltaTime : 16.7;
+  P.frames++; P.dtAcc += dt; if (dt > P.worst) P.worst = dt;
+  if (P.frames < PROF_WINDOW) return;
+  const n = P.frames, r = (v) => Math.round(v * 100) / 100;
+  const sections = {};
+  let sum = 0;
+  for (const k in P.acc) { sections[k] = r(P.acc[k] / n); sum += P.acc[k] / n; }
+  const aiByType = [];
+  for (const k in P.ai) aiByType.push({ type: k, ms: r(P.ai[k] / n), perFrame: r(P.aiN[k] / n) });
+  aiByType.sort((a, b) => b.ms - a.ms);
+  let hostile = 0, friendly = 0, civ = 0;
+  for (const e of enemiesList) {
+    if (!e || e.dead || e.hp <= 0) continue;
+    if (e.isCityCivilian) civ++; else if (e.isFriendly) friendly++; else hostile++;
+  }
+  const avg = P.dtAcc / n;
+  P.report = {
+    fps: r(1000 / avg), frameMs: r(avg), worstMs: r(P.worst),
+    measuredMs: r(sum), unmeasuredMs: r(avg - sum),
+    sections, aiByType: aiByType.slice(0, 10),
+    counts: { hostile, friendly, cityCivilians: civ,
+              townCitizens: typeof townCitizens !== 'undefined' ? townCitizens.length : 0,
+              bullets: bullets.length, particles: particles.length, corpses: corpses.length,
+              pushActors: typeof _pushActors !== 'undefined' ? _pushActors.length : 0 },
+  };
+  for (const k in P.acc) P.acc[k] = 0;
+  for (const k in P.ai) { P.ai[k] = 0; P.aiN[k] = 0; }
+  P.frames = 0; P.dtAcc = 0; P.worst = 0;
+}
+
 function draw() {
   handleControllerUIInput();
   drawGameFrame();
@@ -10926,6 +10994,7 @@ viewBottom = camY + height / zoom + shakePad;
 
   // Residency first: chunk loads and evictions rewrite buildings[], so culling
   // before them would cull against a list that is about to be replaced.
+  profStart();
   manageChunkMemory();
   updateActiveWorld();
   // The clock advances before anything reads it, so the sun and the directive
@@ -10939,6 +11008,7 @@ viewBottom = camY + height / zoom + shakePad;
   // decided once here rather than by each citizen on its own.
   if (typeof updateBuildCrews === 'function' && doTick) updateBuildCrews();
   if (typeof updateBuildPlacement === 'function') updateBuildPlacement();
+  profLap('world');
   if (BIOME_ACTIVE) biomeBackground();
   else if (currentLevel === 1) background(45, 110, 45);
   else if (currentLevel === 2) background(20, 25, 40);
@@ -10983,7 +11053,9 @@ viewBottom = camY + height / zoom + shakePad;
   }
  
   // RENDER MASTER LAYER
+  profLap('background');
   drawGround();
+  profLap('ground');
   if(currentLevel===9){occultUpdateWorld(doTick?deltaTime:0);occultDrawGroundEffects();}
   drawBuildingPads();
   drawGroundLots();
@@ -11005,6 +11077,7 @@ viewBottom = camY + height / zoom + shakePad;
   if (typeof updateSludges === 'function') updateSludges();
   if (typeof updateWaterPuddles === 'function') updateWaterPuddles(); 
   updateCorpses(); 
+  profLap('blood+corpses');
 
   // PROLOGUE CUTSCENE (LEVEL 0)
     if (currentLevel === 0 && prologuePhase === 1) {
@@ -11085,8 +11158,10 @@ viewBottom = camY + height / zoom + shakePad;
    // knocked-out bodies underneath them. Aircraft have their own upper pass.
    _legacyActorsQueued = !_depthOn;
    if (player.hp > 0) { if (!isWin && doTick) player.updatePlayer(); if(player.hp>0&&!player.dead)actorShow(player); } else if (!isWin && !isDead) { playerRespawnTimer--; if (playerRespawnTimer <= 0) { isDead = true; } }
+  profLap('player');
   updateForestBrushInteractions();
   updateEntities();
+  profLap('ent.upkeep');
   if (currentLevel === 8) {
     updateNM0Scientists();
     for (const scientist of nm0Scientists) if (inView(scientist.x, scientist.y, 100)) actorShow(scientist);
@@ -11122,7 +11197,9 @@ viewBottom = camY + height / zoom + shakePad;
     drawFrontierBountyWorld();
   }
   
+  profLap('citizens+wildlife');
   if (typeof drawBuildingShadows === 'function') drawBuildingShadows();
+  profLap('buildingShadows');
   if (_depthOn) {
     // Masses and characters in one pass, ordered by where each of them touches
     // the ground. See the DEPTH SORTING block.
@@ -11133,6 +11210,7 @@ viewBottom = camY + height / zoom + shakePad;
     if (BIOME_ACTIVE) drawBiomeProps();
   }
 
+  profLap('drawActors+buildings');
   if (BIOME_ACTIVE && currentBiome === 3) drawFrontierDecksOverhead();
   if (typeof drawParkingCars === 'function') drawParkingCars();
   if(currentLevel===8){drawHQBranchDoors();drawNM0OfficeDoors();}
@@ -11166,10 +11244,12 @@ viewBottom = camY + height / zoom + shakePad;
   if(currentLevel===9)occultDrawProjectiles();
   if (BIOME_ACTIVE && currentBiome === 2) drawForestWildlifeAirborne();
 
+  profLap('pickups+airborne');
   if (typeof updateFires === 'function') updateFires();
   updateBullets(); updateGrenades(); if (typeof updatePlayerGrenades === 'function') updatePlayerGrenades(); if (typeof updatePlayerFlasks === 'function') updatePlayerFlasks(); updateParticles(); if (typeof updateLightnings === 'function') updateLightnings(); updateOrbs(); if (typeof updateShockwaves === 'function') updateShockwaves();
   boxingAdvanceContactEffects(_boxingWorldEffects, doTick ? deltaTime : 0);
   boxingDrawContactEffects(_boxingWorldEffects);
+  profLap('bullets+particles');
 
   // Weather particles live in world space so they parallax with the camera
   if (BIOME_ACTIVE || currentLevel === 9) { drawNightLights(); if (BIOME_ACTIVE && weather) weather.drawWorld(); }
@@ -11178,6 +11258,7 @@ viewBottom = camY + height / zoom + shakePad;
   // screen HUD that confirms it.
   if (typeof drawBuildGhost === 'function') drawBuildGhost();
   pop();
+  profLap('lamps+weather');
 
   // Lighting first: the rig multiplies the finished world, so a lamp's pool
   // survives instead of being painted over by the darkness. Haze goes on top
@@ -11189,7 +11270,9 @@ viewBottom = camY + height / zoom + shakePad;
   // down, the canvas rig runs instead and nothing else in the frame changes.
   if (BIOME_ACTIVE || currentLevel===9) {
     if (!(typeof glRigFrame === 'function' && glRigFrame())) drawLightPass();
+    profLap('lighting');
     if(BIOME_ACTIVE)drawBiomeScreenLayer();
+    profLap('screenLayer');
   }
 
   } catch (_sceneErr) {
@@ -11197,6 +11280,7 @@ viewBottom = camY + height / zoom + shakePad;
     unwindFrameStack(_sceneDepth);
     resetMatrix();
   }
+  profEndFrame();
 
 
   // SCREEN UI
@@ -32283,7 +32367,9 @@ function updateEntities() {
           }
       }
   }
+    profLap('ent.separation');
 
+    const _profAI = FrameProf.live;
     for (let i = enemiesList.length - 1; i >= 0; i--) { 
       let e = enemiesList[i]; 
       
@@ -32295,7 +32381,11 @@ function updateEntities() {
           let cullDist = currentLevel===9?2400:((nm0AmbushActive || currentLevel === 4) && !e.isFriendly) ? 6000 : 1450;
           const cdx = player.x - e.x, cdy = player.y - e.y;
           if ((e.isFriendly && e.isMilitary) || (gateAmbushIsolated() && e.isAmbush) || cdx * cdx + cdy * cdy < cullDist * cullDist) {
-              e.updateEnemy();
+              if (_profAI) {
+                  const _t0 = _profNow();
+                  e.updateEnemy();
+                  profAI(e.eType || '?', _profNow() - _t0);
+              } else e.updateEnemy();
           }
       }
 
@@ -32303,6 +32393,7 @@ function updateEntities() {
       if (e.hp>0 && !e.dead && inShadowView(e.x, e.y, actorRenderCullPad(e), actorShadowReach())) actorShow(e);
       if (e.hp <= 0 && !e.dead) { e.dead = true; processKill(e.x, e.y, false, e.eType, e.isFriendly, e); enemiesList.splice(i, 1); if (totalKills < MAX_KILLS) setTimeout(spawnSingleEnemy, 100); }
   }
+  profLap('ent.ai+queue');
 
   checkAmbushCleared();
   checkFarmSwarmAlive();
@@ -64762,6 +64853,17 @@ const GLRIG_LIGHTS_MIN = 6;
 // is worth recovering from.
 const GLRIG_SHED_MSG = 'stood down: frame budget';
 
+// STANDING DOWN IS A TRIAL, NOT A VERDICT. The watchdog reads the WHOLE frame,
+// and in a big battle most of that frame is the simulation -- a hundred units'
+// AI, bullets, separation -- which the rig does not cost and switching it off
+// does not buy back. It used to stand down anyway, at its cheapest tier, and
+// the scene lost its lighting for nothing. Now it switches off for this many
+// frames and looks: if the frame did not get at least (1 - GAIN) faster, the
+// rig was not the problem and it comes back on, at its cheapest tier, and is
+// left alone for a while (holdFor, doubling) before it is asked again.
+const GLRIG_TRIAL_FRAMES = 120;
+const GLRIG_TRIAL_GAIN = 0.85;
+
 // Ray march budget for the directional pass. Steps grow geometrically, so 28
 // steps reach ~270x the first step's length: about 950 world units, which is a
 // tall crown's shadow under the lowest sun SUN_SHADOW_MAX allows. The march
@@ -64877,7 +64979,11 @@ function getGameGraphicsDiagnostics() {
     environment:{userAgent,isSecureContext:typeof isSecureContext==='boolean'?isSecureContext:null,
       url:safe(()=>location.href)||null,
       androidWebViewHint:typeof userAgent==='string'&&/Android/i.test(userAgent)?/\bwv\b|\bVersion\/4\.0.*\b(?:Chrome|Chromium)\//i.test(userAgent):null,verticality:typeof ElevatedTerrain!=='undefined'&&ElevatedTerrain&&typeof ElevatedTerrain.getDiagnostics==='function'?safe(()=>ElevatedTerrain.getDiagnostics(currentBiome,BIOME_ACTIVE&&currentLevel>=1&&currentLevel<=7)):null},
+    frame:FrameProf.report,
     lighting:{enabled:!!GLRig.on,ready:!!GLRig.ok,failure:GLRig.failure||'',
+      watchdog:{ms:+(GLRig.ms||0).toFixed(1),tier:GLRig.tier,lightTier:GLRig.lightTier,
+        lights:GLRig.lights?GLRig.lights.length:0,onTrial:!!GLRig.trial,
+        holdFrames:GLRig.holdOn|0,lastTrial:GLRig.lastTrial||null},
       context:gameGraphicsContextInfo(GLRig.gl,GLRig.contextState),
       fx:GLRig.fx?{ready:!!GLRig.fx.ok,enabled:!!(typeof RigFX!=='undefined'&&RigFX&&RigFX.enabled),
         tier:GLRig.fx.gov?GLRig.fx.gov.tier:null,sheds:GLRig.fx.gov?GLRig.fx.gov.sheds:0,
@@ -64919,6 +65025,10 @@ const GLRig = {
   lw: 0, lh: 0,       // the light/normal targets, at GLRIG_LIGHT_SCALE of w/h
   slow: 0,            // consecutive frames over budget
   fast: 0,
+  trial: null,        // {msOn, frames}: standing down on trial -- see GLRIG_TRIAL_FRAMES
+  lastTrial: null,    // the last trial's verdict, for the diagnostics report
+  holdOn: 0,          // frames left during which a trial cleared the rig: no stand-down
+  holdFor: 1800,      // the next clearance's length; doubles each time one is given
   resize: false,      // a tier change is pending; applied at the TOP of a frame
   lights: [],
   hgtXf: new Float32Array([1, 1, 0, 0]),   // screen uv -> height-buffer uv (glRigHgtWindow)
@@ -66280,6 +66390,23 @@ function glRigClock() {
   // ~30 frames of smoothing. A budget that chatters reads as the lamps flicking
   // on and off, which is worse than simply having fewer of them.
   GLRig.ms += (dt - GLRig.ms) * 0.06;
+  if (GLRig.holdOn > 0) GLRig.holdOn--;
+  const tr = GLRig.trial;
+  if (tr) {
+    if (GLRig.on || GLRig.failure !== GLRIG_SHED_MSG) { GLRig.trial = null; return; }
+    if (++tr.frames < GLRIG_TRIAL_FRAMES) return;
+    GLRig.trial = null;
+    const cleared = GLRig.ms > tr.msOn * GLRIG_TRIAL_GAIN;
+    GLRig.lastTrial = { msOn: +tr.msOn.toFixed(1), msOff: +GLRig.ms.toFixed(1),
+                        verdict: cleared ? 'rig not the cost: back on' : 'rig was the cost: stays off' };
+    if (cleared) {
+      GLRig.on = true; GLRig.failure = '';
+      GLRig.slow = 0; GLRig.fast = 0;
+      GLRig.holdOn = GLRig.holdFor;
+      GLRig.holdFor = Math.min(GLRig.holdFor * 2, 28800);
+    }
+    return;
+  }
   if (!GLRig.ok || GLRig.on || GLRig.failure !== GLRIG_SHED_MSG) return;
   // It only ever stands down after exhausting every tier, so it is already at
   // the cheapest settings and can come back without reallocating anything.
@@ -66317,7 +66444,13 @@ function glRigWatchdog() {
     if (GLRig.lightTier < GLRIG_LIGHT_TIERS.length - 1 &&
         GLRig.lights.length > GLRIG_LIGHTS_MIN) GLRig.lightTier++;
     else if (GLRig.tier < GLRIG_SCALES.length - 1) { GLRig.tier++; GLRig.resize = true; }
-    else { GLRig.on = false; GLRig.failure = GLRIG_SHED_MSG; }
+    // A recent trial found the frame is slow for reasons the rig is not:
+    // switching it off again would only cost the picture.
+    else if (GLRig.holdOn > 0) { /* stay on at the cheapest tier */ }
+    else {
+      GLRig.on = false; GLRig.failure = GLRIG_SHED_MSG;
+      GLRig.trial = { msOn: GLRig.ms, frames: 0 };
+    }
   } else if (GLRig.fast > 600) {
     GLRig.fast = 0;
     // ...and back up in the reverse order, so resolution returns before the

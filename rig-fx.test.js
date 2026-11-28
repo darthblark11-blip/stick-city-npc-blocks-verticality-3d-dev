@@ -518,3 +518,110 @@ test('game.js FX composite: a frame that throws retries later instead of switchi
   for (let i = 0; i < 5000 && fx.ok; i++) comp(gl, 1280, 720, terms());
   assert.equal(fx.ok, false);
 });
+
+// ---------------------------------------------------------------------------
+// Light-rig watchdog: standing down is a trial
+// ---------------------------------------------------------------------------
+function watchdogSandbox() {
+  const game = fs.readFileSync(path.join(__dirname, 'game.js'), 'utf8');
+  const a = game.indexOf('let _glDownFor = 0');
+  const b = game.indexOf('\n}\n', game.indexOf('function glRigWatchdog()')) + 3;
+  assert.ok(a > 0 && b > a, 'watchdog block must be present in game.js');
+  const c0 = game.indexOf("const GLRIG_SHED_MSG");
+  const c1 = game.indexOf('const GLRIG_TRIAL_GAIN');
+  const consts = game.slice(c0, game.indexOf('\n', c1) + 1);
+  const sb = {
+    Math, deltaTime: 16,
+    GLRIG_LIGHT_TIERS: [24, 12, 6], GLRIG_SCALES: [1, 0.75, 0.5], GLRIG_LIGHTS_MIN: 6,
+    GLRig: { ok: true, on: true, failure: '', ms: 16, slow: 0, fast: 0, tier: 0, lightTier: 0,
+             lights: [], trial: null, lastTrial: null, holdOn: 0, holdFor: 1800, resize: false },
+  };
+  vm.createContext(sb);
+  vm.runInContext(consts.replace(/^const /gm, 'var ') + game.slice(a, b).replace(/^let /gm, 'var '), sb);
+  // One frame of the real ordering: clock at the top, watchdog at the end of a
+  // frame the rig actually drew.
+  sb.frame = (dt) => {
+    sb.deltaTime = dt;
+    vm.runInContext('glRigClock()', sb);
+    if (sb.GLRig.on) vm.runInContext('glRigWatchdog()', sb);
+  };
+  return sb;
+}
+
+test('watchdog: when the frame is slow for reasons the rig is not, it comes back on and stays on', () => {
+  const sb = watchdogSandbox();
+  const R = sb.GLRig;
+  let stoodDown = false;
+  // A CPU-bound battle: 40 ms whether the rig runs or not.
+  for (let i = 0; i < 3000 && !stoodDown; i++) { sb.frame(40); if (!R.on) stoodDown = true; }
+  assert.ok(stoodDown, 'it does try standing down');
+  assert.equal(R.tier, sb.GLRIG_SCALES.length - 1, 'only after every tier is spent');
+  assert.ok(R.trial, 'standing down starts a trial');
+  for (let i = 0; i < 200; i++) sb.frame(40);
+  assert.equal(R.on, true, 'no gain from switching off: back on');
+  assert.match(R.lastTrial.verdict, /not the cost/);
+  // ...and it is left alone for the hold, however slow the frame stays.
+  for (let i = 0; i < 1500; i++) { sb.frame(40); assert.equal(R.on, true); }
+});
+
+test('watchdog: when the rig really is the cost, it stays off and recovers the old way', () => {
+  const sb = watchdogSandbox();
+  const R = sb.GLRig;
+  // GPU-bound: 40 ms with the rig, 14 ms without.
+  let i = 0;
+  while (R.on && i < 3000) { sb.frame(40); i++; }
+  while (!R.lastTrial && i < 3000) { sb.frame(14); i++; }
+  assert.match(R.lastTrial.verdict, /was the cost/);
+  let back = 0;
+  while (!R.on && back < 3000) { sb.frame(14); back++; }
+  assert.equal(R.on, true, 'eventually recovered (the old ms < 17 path)');
+  assert.ok(back > 600, `recovered after ${back} frames, the old slow way`);
+  const sb2 = watchdogSandbox();
+  for (let i = 0; i < 3000 && sb2.GLRig.on; i++) sb2.frame(40);
+  for (let i = 0; i < 300; i++) sb2.frame(14);
+  assert.equal(sb2.GLRig.on, false, 'a real gain keeps it off through the trial');
+  assert.equal(sb2.GLRig.failure, 'stood down: frame budget');
+});
+
+// ---------------------------------------------------------------------------
+// Frame profiler
+// ---------------------------------------------------------------------------
+test('frame profiler: laps, per-type AI and counts land in a report every window', () => {
+  const game = fs.readFileSync(path.join(__dirname, 'game.js'), 'utf8');
+  const a = game.indexOf('const PROF_WINDOW');
+  const b = game.indexOf('function draw() {', a);
+  assert.ok(a > 0 && b > a);
+  let now = 0;
+  const sb = { Math, Object, deltaTime: 20, performance: { now: () => now },
+               location: { search: '?graphics=1' },
+               enemiesList: [{ hp: 5 }, { hp: 5, isFriendly: true }, { hp: 5, isCityCivilian: true }, { hp: 0 }],
+               townCitizens: [1, 2], bullets: [1], particles: [1, 2, 3], corpses: [] };
+  vm.createContext(sb);
+  vm.runInContext(game.slice(a, b).replace(/^const /gm, 'var '), sb);
+  const run = (code) => vm.runInContext(code, sb);
+  for (let f = 0; f < 120; f++) {
+    run('profStart()');
+    now += 3; run("profLap('world')");
+    now += 9; run("profAI('RIFLE', 6); profAI('RIFLE', 1); profLap('ent.ai+queue')");
+    run('profEndFrame()');
+  }
+  const R = run('FrameProf.report');
+  assert.ok(R, 'report after one window');
+  assert.equal(R.fps, 50);
+  assert.equal(R.sections.world, 3);
+  assert.equal(R.sections['ent.ai+queue'], 9);
+  assert.equal(R.unmeasuredMs, 8);
+  assert.equal(R.aiByType[0].type, 'RIFLE');
+  assert.equal(R.aiByType[0].ms, 7);
+  assert.equal(R.aiByType[0].perFrame, 2);
+  assert.equal(R.counts.hostile, 1);
+  assert.equal(R.counts.friendly, 1);
+  assert.equal(R.counts.cityCivilians, 1);
+  // Laps outside a started frame are ignored, and ?prof=0 switches it off.
+  run("profLap('stray')");
+  assert.equal(run("FrameProf.acc.stray"), undefined);
+  const off = { Math, Object, location: { search: '?prof=0' } };
+  vm.createContext(off);
+  vm.runInContext(game.slice(a, b).replace(/^const /gm, 'var '), off);
+  assert.equal(vm.runInContext('FrameProf.on', off), false);
+});
