@@ -10,6 +10,7 @@ const BLOCKED_PREFIXES = [
   '/terrain-renderer.test.js',
   '/elevated-terrain.test.js',
   '/rig-fx.test.js',
+  '/player3d-batch.test.js',
   '/package.json',
   '/package-lock.json',
   '/metadata.json',

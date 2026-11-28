@@ -65032,7 +65032,9 @@ function getGameGraphicsDiagnostics() {
         bufferCreates:characterDetails.bufferCreates,resizes:characterDetails.resizes,
         failures:characterDetails.failures,validationReadbacks:characterDetails.validationReadbacks,
         lastDrawMs:characterDetails.lastDrawMs,lastSubmitMs:characterDetails.lastSubmitMs,
-        lastCopyMs:characterDetails.lastCopyMs,timing:'CPU elapsed time; not GPU execution time'
+        lastCopyMs:characterDetails.lastCopyMs,timing:'CPU elapsed time; not GPU execution time',
+        batch:characterDetails.batch||null,batchedDraws:characterDetails.batchedDraws|0,
+        unbatchedDraws:characterDetails.unbatchedDraws|0,batchGeometries:characterDetails.batchGeometries|0
       }:null}
   };
 }
@@ -79279,7 +79281,7 @@ void main() {
   const lightDirection=new Float32Array(3),localKeys=new Array(4),localWeights=new Float64Array(4);
   const lighting={sunWeight:0,localWeight:0,contrast:1,direction:lightDirection,localSources:0};
   const now = () => typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
-  const api = { enabled:true, maxSize:1024, stats, ensure, draw, validateAsset, dispose,
+  const api = { enabled:true, batch:true, maxSize:1024, stats, ensure, draw, validateAsset, dispose,
     sampleLighting,
     requestValidation(){
       if(lost||!program)return false;
@@ -79291,6 +79293,7 @@ void main() {
     get canvas(){return canvas;}, get gl(){return gl;},
     get failure(){return failure;}, get ready(){return !!program&&!lost&&!failed;},
     getDiagnostics(){return {enabled:api.enabled,ready:api.ready,failure,generation,
+      batch:{ready:!!batchProgram,failure:batchFailure},
       width:canvas?canvas.width:0,height:canvas?canvas.height:0,...stats,
       pipeline:{...pipeline},
       context:typeof gameGraphicsContextInfo==='function'?gameGraphicsContextInfo(gl,lost?'lost':failed&&!gl?'unavailable':null):null,
@@ -79444,6 +79447,7 @@ void main() {
       }
       if(program) gl.deleteProgram(program);
     }
+    releaseBatch();
     meshes=Object.create(null);program=null;uniforms=null;
   }
 
@@ -79505,6 +79509,7 @@ void main() {
     invalidatePipeline();
     // Lost WebGL handles cannot be reused after restoration.
     meshes=Object.create(null);program=null;uniforms=null;
+    batchGeometry.clear();batchProgram=null;batchUniforms=null;
   }
 
   function contextRestored() {
@@ -79574,6 +79579,7 @@ void main() {
       }
       gl.bindVertexArray(null);stats.triangles=checked.triangles;generation++;failed=false;failure='';
       checkErrors('initialization');
+      buildBatchProgram(activeFragment);
       return true;
     } catch(error) {
       failure=String(error&&error.message||error);failed=true;stats.failures++;
@@ -79661,7 +79667,259 @@ void main() {
     }
   }
 
-  function groupColor(part,mesh,group) {
+
+  // ---- one draw call per pass, not one per part ----------------------------
+  //
+  // A soldier is ~20 parts, and the per-part path makes two matrix uploads and
+  // a draw for every part, plus a colour upload and a draw for every material
+  // group inside it (a rifle alone is 13): ~44 draws and ~90 GL calls per
+  // figure, for the outline and the body. In a 95-unit battle that was ~3400
+  // draw calls a frame and 13 ms of submission on a phone -- the GPU itself
+  // was idle. Here a figure's parts are merged, once per combination of meshes,
+  // into one vertex buffer that carries each vertex's part and colour slot.
+  // The part matrices and the slot colours go up as two uniform arrays, and
+  // each pass is ONE draw. The vertex shader repeats uModel and normalMatrix()
+  // exactly; the fragment shader is the same source with uColor/uAlpha read
+  // from flat varyings, so the pixels are the per-part path's.
+  //
+  // Not batched, and drawn exactly as before: a figure with wounds (the
+  // per-part stencil the blood caps need), one with more parts or colour
+  // slots than the arrays hold (the refined player), and everything when the
+  // batch program fails to build. ?p3dbatch=0 turns it off for comparison.
+  const BATCH_MAX_PARTS=48,BATCH_MAX_SLOTS=80,BATCH_MAX_GEOMETRIES=40;
+  const batchVertexSource=`#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPosition;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec2 aRef;
+uniform vec4 uM[${BATCH_MAX_PARTS*3}];
+uniform vec4 uS[${BATCH_MAX_SLOTS}];
+uniform vec4 uBounds;
+uniform vec2 uDepth;
+uniform vec4 uView;
+uniform float uOutline;
+out vec3 vNormal;
+out vec3 vPos;
+flat out vec3 vBColor;
+flat out float vBAlpha;
+void main() {
+  vec4 slot = uS[int(aRef.y + 0.5)];
+  vBColor = slot.rgb;
+  vBAlpha = slot.a;
+  if (slot.a < 0.0) {
+    vNormal = vec3(0.0, 0.0, 1.0); vPos = vec3(0.0);
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  int k = int(aRef.x + 0.5) * 3;
+  vec4 r0 = uM[k], r1 = uM[k + 1], r2 = uM[k + 2];
+  vec3 a = vec3(r0.x, r1.x, r2.x), b = vec3(r0.y, r1.y, r2.y), c = vec3(r0.z, r1.z, r2.z);
+  vec3 bc = cross(b, c);
+  mat3 normalM = mat3(bc, cross(c, a), cross(a, b)) / dot(a, bc);
+  vec3 n = normalize(normalM * aNormal);
+  vec4 q = vec4(aPosition, 1.0);
+  vec3 p = vec3(dot(r0, q), dot(r1, q), dot(r2, q)) + n * uOutline;
+  vPos = p;
+  float h = (p.z-uView.w)*uView.z;
+  float w = 1.0-h;
+  vec2 numerator = p.xy+uView.xy*h;
+  vec2 crop = (numerator-uBounds.xy*w)*uBounds.zw;
+  float t = (p.z-uDepth.x)*uDepth.y;
+  float wFar = 1.0-(uDepth.x-uView.w)*uView.z;
+  float wNear = 1.0-(uDepth.x+1.0/uDepth.y-uView.w)*uView.z;
+  gl_Position = vec4(crop.x*2.0-w,w-crop.y*2.0,mix(wFar,-wNear,t),w);
+  vNormal = n;
+}`;
+  let batchProgram=null,batchUniforms=null,batchFailure='';
+  const batchGeometry=new Map();
+  const batchM=new Float32Array(BATCH_MAX_PARTS*12),batchS=new Float32Array(BATCH_MAX_SLOTS*4);
+  const batchNeg=new Uint8Array(BATCH_MAX_PARTS),batchSkip=new Uint8Array(BATCH_MAX_PARTS);
+  stats.batchedDraws=0;stats.unbatchedDraws=0;stats.batchGeometries=0;
+  const batchWanted=!(typeof location!=='undefined'&&/[?&]p3dbatch=0\b/.test(location.search||''));
+
+  // The fragment shader with its two per-part uniforms read from the batch
+  // vertex shader instead. Null when the source does not declare them as
+  // expected, which simply leaves batching off.
+  function batchFragment(text) {
+    const col=/^uniform vec3 uColor;$/m,alpha=/^uniform float uAlpha;$/m;
+    if(!col.test(text)||!alpha.test(text))return null;
+    return text.replace(col,'flat in vec3 vBColor;\n#define uColor vBColor')
+      .replace(alpha,'flat in float vBAlpha;\n#define uAlpha vBAlpha');
+  }
+  function buildBatchProgram(activeFragment) {
+    batchProgram=null;batchUniforms=null;batchFailure='';
+    if(!batchWanted){batchFailure='off (?p3dbatch=0)';return;}
+    let made=null;
+    try {
+      const need=BATCH_MAX_PARTS*3+BATCH_MAX_SLOTS+8;
+      const have=gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS)|0;
+      if(have<need)throw Error('only '+have+' vertex uniform vectors');
+      const frag=batchFragment(activeFragment);
+      if(!frag)throw Error('fragment shader does not declare uColor/uAlpha');
+      const v=shader(gl.VERTEX_SHADER,batchVertexSource),f=shader(gl.FRAGMENT_SHADER,frag);
+      made=gl.createProgram();gl.attachShader(made,v);gl.attachShader(made,f);
+      gl.linkProgram(made);gl.deleteShader(v);gl.deleteShader(f);
+      if(!gl.getProgramParameter(made,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(made)||'link failed');
+      const U={};
+      for(const name of ['uM','uS','uBounds','uDepth','uView','uOutline','uLight','uBands','uThresholds','uShadeContrast','uInk','uTint','uShadeBox','uShadeTop','uShadeDir','uShadeSoft','uShadeGround','uShadeDisc','uShadeSpan','uShadeLeaf'])
+        U[name]=gl.getUniformLocation(made,name);
+      if(!U.uM||!U.uS)throw Error('batch arrays were optimised away');
+      batchProgram=made;batchUniforms=U;stats.programCreates++;
+    } catch(error) {
+      if(made)gl.deleteProgram(made);
+      batchFailure=String(error&&error.message||error);
+      // A shader error must not leave an error code behind for checkErrors().
+      while(gl.getError()!==gl.NO_ERROR){}
+    }
+  }
+  function releaseBatch() {
+    if(gl&&!lost){
+      for(const g of batchGeometry.values()){for(const b of g.buffers)gl.deleteBuffer(b);gl.deleteVertexArray(g.vao);}
+      if(batchProgram)gl.deleteProgram(batchProgram);
+    }
+    batchGeometry.clear();batchProgram=null;batchUniforms=null;stats.batchGeometries=0;
+  }
+
+  // Whether this draw can go through the batch path at all. The cast pass
+  // never marks parts, so wounds only rule out the body passes.
+  function batchable(snapshot,options) {
+    if(!batchProgram||!api.batch)return false;
+    const parts=snapshot.parts;
+    if(parts.length>BATCH_MAX_PARTS)return false;
+    if(!options.cast&&snapshot.stains&&snapshot.stains.length)return false;
+    let slots=0;
+    for(let i=0;i<parts.length;i++){
+      const mesh=meshes[parts[i].mesh];
+      if(!mesh)continue;
+      if(mesh.batchOK===undefined)mesh.batchOK=batchMeshOK(mesh);
+      if(!mesh.batchOK)return false;
+      slots+=mesh.groups.length;
+    }
+    return slots<=BATCH_MAX_SLOTS;
+  }
+  // The batch path draws a mesh as the union of its material groups; the ink
+  // pass draws the whole index range. Only a mesh whose groups tile it exactly
+  // gives the same triangles both ways.
+  function batchMeshOK(mesh) {
+    const g=mesh.groups.slice().sort((p,q)=>p.start-q.start);
+    let at=0;
+    for(const x of g){if(x.start!==at)return false;at+=x.count;}
+    return at===mesh.count;
+  }
+  function det3(m){
+    return m[0]*(m[5]*m[10]-m[6]*m[9])-m[4]*(m[1]*m[10]-m[2]*m[9])+m[8]*(m[1]*m[6]-m[2]*m[5]);
+  }
+  // Merged geometry for one sequence of (mesh, mirrored) parts. A mirrored
+  // part's triangles are stored with their winding reversed, so the whole
+  // figure is drawn with the unmirrored front face (the per-part path flips
+  // gl.frontFace instead). Each material group gets its own copy of the
+  // vertices it uses, so a vertex belongs to exactly one colour slot.
+  function batchGeometryFor(parts,key) {
+    let g=batchGeometry.get(key);
+    if(g){batchGeometry.delete(key);batchGeometry.set(key,g);return g;}
+    let verts=0,tris=0;
+    for(let i=0;i<parts.length;i++){const m=meshes[parts[i].mesh];if(m){verts+=m.geometry.positions.length/3*m.groups.length;tris+=m.count;}}
+    const pos=new Float32Array(verts*3),nor=new Float32Array(verts*3),ref=new Float32Array(verts*2),idx=new Uint32Array(tris);
+    let v=0,t=0,slot=0;
+    for(let i=0;i<parts.length;i++){
+      const mesh=meshes[parts[i].mesh];if(!mesh)continue;
+      const G=mesh.geometry,P=G.positions,N=G.normals,I=G.indices,neg=batchNeg[i]===1;
+      const remap=new Int32Array(P.length/3);
+      for(const group of mesh.groups){
+        remap.fill(-1);
+        for(let j=group.start;j<group.start+group.count;j+=3){
+          for(let k=0;k<3;k++){
+            const src=I[j+(neg?(k===0?0:3-k):k)];
+            let dst=remap[src];
+            if(dst<0){
+              dst=remap[src]=v;
+              pos[v*3]=P[src*3];pos[v*3+1]=P[src*3+1];pos[v*3+2]=P[src*3+2];
+              nor[v*3]=N[src*3];nor[v*3+1]=N[src*3+1];nor[v*3+2]=N[src*3+2];
+              ref[v*2]=i;ref[v*2+1]=slot;v++;
+            }
+            idx[t++]=dst;
+          }
+        }
+        slot++;
+      }
+    }
+    const vao=gl.createVertexArray(),buffers=[];
+    gl.bindVertexArray(vao);
+    for(const [location,data,size] of [[0,pos.subarray(0,v*3),3],[1,nor.subarray(0,v*3),3],[2,ref.subarray(0,v*2),2]]){
+      const buffer=gl.createBuffer();buffers.push(buffer);
+      gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(location);gl.vertexAttribPointer(location,size,gl.FLOAT,false,0,0);
+    }
+    const ib=gl.createBuffer();buffers.push(ib);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,idx.subarray(0,t),gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    stats.bufferCreates+=4;
+    g={vao,buffers,count:t};
+    batchGeometry.set(key,g);
+    while(batchGeometry.size>BATCH_MAX_GEOMETRIES){
+      const [oldKey,old]=batchGeometry.entries().next().value;
+      for(const b of old.buffers)gl.deleteBuffer(b);gl.deleteVertexArray(old.vao);
+      batchGeometry.delete(oldKey);
+    }
+    stats.batchGeometries=batchGeometry.size;
+    return g;
+  }
+
+  // pass(), as one draw. Same selection, same skips, same colours and alpha;
+  // a skipped part's slots carry alpha -1 and its triangles are clipped away.
+  function batchPass(snapshot,options,ink,outline) {
+    const U=batchUniforms,parts=snapshot.parts;
+    const cast=ink===2?options.cast:null;
+    if(cast)ink=0;
+    gl.uniform1f(U.uInk,ink);gl.uniform1f(U.uOutline,outline);
+    gl.cullFace(ink?gl.FRONT:gl.BACK);gl.depthMask(!ink);
+    gl.disable(gl.STENCIL_TEST);gl.frontFace(gl.CW);
+    let key='',any=false;
+    for(let i=0;i<parts.length;i++){
+      const part=parts[i],mesh=meshes[part.mesh];
+      let skip=!mesh||!selected(part,options)||!validMatrix(part.matrix)||((ink||cast)&&part.noInk)||
+        (cast&&Number.isFinite(part.alpha)&&part.alpha<.5);
+      let neg=0;
+      if(!skip){
+        const m=cast?castMatrix(cast.matrix,part.matrix):part.matrix;
+        const d=det3(m);
+        if(Math.abs(d)<1e-12)skip=true;
+        else {
+          neg=d<0?1:0;
+          const o=i*12;
+          batchM[o]=m[0];batchM[o+1]=m[4];batchM[o+2]=m[8];batchM[o+3]=m[12];
+          batchM[o+4]=m[1];batchM[o+5]=m[5];batchM[o+6]=m[9];batchM[o+7]=m[13];
+          batchM[o+8]=m[2];batchM[o+9]=m[6];batchM[o+10]=m[10];batchM[o+11]=m[14];
+          any=true;
+        }
+      }
+      batchSkip[i]=skip?1:0;batchNeg[i]=neg;
+      key+=mesh?(part.mesh+(neg?'-':'+')):'~';key+='|';
+    }
+    if(!any)return;
+    let slot=0;
+    for(let i=0;i<parts.length;i++){
+      const part=parts[i],mesh=meshes[part.mesh];if(!mesh)continue;
+      const alpha=cast?1:Number.isFinite(part.alpha)?Math.max(0,Math.min(1,part.alpha)):1;
+      for(const group of mesh.groups){
+        const o=slot*4;
+        if(batchSkip[i]){batchS[o+3]=-1;}
+        else{
+          if(cast){batchS[o]=cast.color[0];batchS[o+1]=cast.color[1];batchS[o+2]=cast.color[2];}
+          else{groupColor(part,mesh,group,true);batchS[o]=color[0];batchS[o+1]=color[1];batchS[o+2]=color[2];}
+          batchS[o+3]=alpha;
+        }
+        slot++;
+      }
+    }
+    const geometry=batchGeometryFor(parts,key);
+    gl.uniform4fv(U.uM,batchM,0,parts.length*12);
+    gl.uniform4fv(U.uS,batchS,0,slot*4);
+    gl.bindVertexArray(geometry.vao);
+    gl.drawElements(gl.TRIANGLES,geometry.count,gl.UNSIGNED_INT,0);stats.gpuDrawCalls++;
+  }
+
+  function groupColor(part,mesh,group,noUpload) {
     let value=part.materials&&part.materials[group.material],byteColor=false;
     if(!value&&part.color&&(group.material===mesh.material||part.overrideMaterials)) {
       value=part.color.levels||part.color;byteColor=true;
@@ -79672,7 +79930,7 @@ void main() {
     // Exporter palette is normalized sRGB; actor color overrides use p5 bytes.
     const k=byteColor?1/255:1;
     color[0]=value[0]*k;color[1]=value[1]*k;color[2]=value[2]*k;
-    gl.uniform3fv(uniforms.uColor,color);
+    if(!noUpload)gl.uniform3fv(uniforms.uColor,color);
   }
 
   function pass(snapshot,options,ink,outline) {
@@ -79794,7 +80052,9 @@ void main() {
         canvas.width=backingW;canvas.height=backingH;stats.resizes++;invalidatePipeline();
       }
       const callsBefore=stats.gpuDrawCalls,submitStarted=now();
-      gl.useProgram(program);gl.disable(gl.SCISSOR_TEST);
+      const batched=batchable(snapshot,options),U=batched?batchUniforms:uniforms,drawPass=batched?batchPass:pass;
+      if(batched)stats.batchedDraws++;else stats.unbatchedDraws++;
+      gl.useProgram(batched?batchProgram:program);gl.disable(gl.SCISSOR_TEST);
       gl.viewport(0,canvas.height-pixelH,pixelW,pixelH);
       gl.colorMask(true,true,true,true);gl.depthMask(true);gl.stencilMask(255);
       gl.clearColor(0,0,0,0);gl.clearDepth(1);gl.clearStencil(0);
@@ -79804,27 +80064,27 @@ void main() {
       gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_ADD);
       gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
       gl.disable(gl.STENCIL_TEST);gl.disable(gl.POLYGON_OFFSET_FILL);
-      gl.uniform4f(uniforms.uBounds,x,y,1/w,1/h);
-      gl.uniform2f(uniforms.uDepth,minZ,1/Math.max(.1,maxZ-minZ));
-      gl.uniform4f(uniforms.uView,view.offsetX,view.offsetY,view.invH,view.pivotZ);
+      gl.uniform4f(U.uBounds,x,y,1/w,1/h);
+      gl.uniform2f(U.uDepth,minZ,1/Math.max(.1,maxZ-minZ));
+      gl.uniform4f(U.uView,view.offsetX,view.offsetY,view.invH,view.pivotZ);
       const cast=options.cast||null,shade=options.shade||null;
       if(shade) {
-        gl.uniform3f(uniforms.uTint,shade.tint[0],shade.tint[1],shade.tint[2]);
-        gl.uniform4fv(uniforms.uShadeBox,shade.boxes);gl.uniform1fv(uniforms.uShadeTop,shade.tops);
-        gl.uniform3f(uniforms.uShadeDir,shade.dir[0],shade.dir[1],shade.dir[2]);
-        gl.uniform1f(uniforms.uShadeSoft,shade.soft);gl.uniform1f(uniforms.uShadeGround,cast?1:0);
-        if(shade.spans){gl.uniform4fv(uniforms.uShadeDisc,shade.discs);gl.uniform2fv(uniforms.uShadeSpan,shade.spans);
-          gl.uniform1f(uniforms.uShadeLeaf,shade.leaf);}
-        else gl.uniform2fv(uniforms.uShadeSpan,noShadeSpans);
+        gl.uniform3f(U.uTint,shade.tint[0],shade.tint[1],shade.tint[2]);
+        gl.uniform4fv(U.uShadeBox,shade.boxes);gl.uniform1fv(U.uShadeTop,shade.tops);
+        gl.uniform3f(U.uShadeDir,shade.dir[0],shade.dir[1],shade.dir[2]);
+        gl.uniform1f(U.uShadeSoft,shade.soft);gl.uniform1f(U.uShadeGround,cast?1:0);
+        if(shade.spans){gl.uniform4fv(U.uShadeDisc,shade.discs);gl.uniform2fv(U.uShadeSpan,shade.spans);
+          gl.uniform1f(U.uShadeLeaf,shade.leaf);}
+        else gl.uniform2fv(U.uShadeSpan,noShadeSpans);
       } else {
-        gl.uniform3f(uniforms.uTint,1,1,1);gl.uniform1fv(uniforms.uShadeTop,noShadeTops);gl.uniform2fv(uniforms.uShadeSpan,noShadeSpans);
-        gl.uniform3f(uniforms.uShadeDir,1,1,1);gl.uniform1f(uniforms.uShadeSoft,1);gl.uniform1f(uniforms.uShadeGround,cast?1:0);
+        gl.uniform3f(U.uTint,1,1,1);gl.uniform1fv(U.uShadeTop,noShadeTops);gl.uniform2fv(U.uShadeSpan,noShadeSpans);
+        gl.uniform3f(U.uShadeDir,1,1,1);gl.uniform1f(U.uShadeSoft,1);gl.uniform1f(U.uShadeGround,cast?1:0);
       }
       const light=sampleLighting(snapshot,transform,options.lighting);
-      gl.uniform3fv(uniforms.uLight,light.direction);
-      gl.uniform1f(uniforms.uShadeContrast,cast?0:light.contrast);
+      gl.uniform3fv(U.uLight,light.direction);
+      gl.uniform1f(U.uShadeContrast,cast?0:light.contrast);
       if(cast) {
-        pass(snapshot,options,2,0);gl.bindVertexArray(null);gl.depthMask(true);
+        drawPass(snapshot,options,2,0);gl.bindVertexArray(null);gl.depthMask(true);
         if(pipeline.validation==='failed')return false;
         // The stretch IS the penumbra, so it must be filtered whatever the
         // sketch has set for sprites.
@@ -79861,10 +80121,10 @@ void main() {
         return true;
       }
       const toon=source.toon||emptyOptions,bands=toon.bands||defaultBands,thresholds=toon.thresholds||defaultThresholds;
-      gl.uniform3f(uniforms.uBands,bands[0],bands[1],bands[2]);
-      gl.uniform2f(uniforms.uThresholds,thresholds[0],thresholds[1]);
-      if(outline) pass(snapshot,options,1,outline);
-      pass(snapshot,options,0,0);drawStains(snapshot,options);gl.bindVertexArray(null);gl.depthMask(true);
+      gl.uniform3f(U.uBands,bands[0],bands[1],bands[2]);
+      gl.uniform2f(U.uThresholds,thresholds[0],thresholds[1]);
+      if(outline) drawPass(snapshot,options,1,outline);
+      drawPass(snapshot,options,0,0);if(!batched)drawStains(snapshot,options);gl.bindVertexArray(null);gl.depthMask(true);
       stats.lastGpuDrawCalls=stats.gpuDrawCalls-callsBefore;stats.lastSubmitMs=now()-submitStarted;
       // Transparent snapshots (including alpha below RGBA8 precision) can
       // legitimately be empty. Wait for a visible selection before checking.
