@@ -6654,6 +6654,7 @@ function drawDepthSorted() {
   }
   _standDecor.length = 0;
   masses.sort((p, q) => p._depthKey - q._depthKey);
+  profLap('dds.gather+sort');
 
   // Cast shade belongs to the floor. Keep it below actors, then depth-sort
   // rooted bark with feet while the raised foliage waits for the upper pass.
@@ -6672,6 +6673,7 @@ function drawDepthSorted() {
     // Trees off the screen toward the sun: their crown's shadow, nothing else.
     if (celTrees) for (let i = 0; i < _standShadow.length; i++) celTreeShadow(_standShadow[i], false);
   } finally { if (celTrees) celTreeShadowFlush(); _standShadow.length = 0; }
+  profLap('dds.treeShadows');
 
   const actors = _depthActors;
   drawFrontierCanyonRailShadows(window);
@@ -6686,7 +6688,9 @@ function drawDepthSorted() {
     try { drawBuildings(roofs, 0, roofs.length); } finally { _massPart = 0; }
     _depthSplitOn = true;
   }
+  profLap('dds.roofWalls');
   drawGroundBodyActors(actors);
+  profLap('dds.groundBodies');
   for (let i = 0; i < actors.length; i++) {
     const actor=actors[i];let depth=actor.y;
     // Standing upper bodies and raised guns clear these waist-high sacks.
@@ -6707,17 +6711,33 @@ function drawDepthSorted() {
   actors.sort((p, q) => p._depthKey - q._depthKey);
   const previousBoxingPass = boxingBeginFigurePass(actors);
   try {
+    profLap('dds.actorDepth');
     let mi = 0;
+    const _pf = FrameProf.live;
     for (let ai = 0; ai < actors.length; ai++) {
       const ad = actors[ai]._depthKey;
       const start = mi;
       while (mi < masses.length && masses[mi]._depthKey <= ad) mi++;
-      if (mi > start) { drawMassRun(masses, start, mi); celFigureWallFlush(masses[mi - 1]._depthKey); }
-      canyon3dShowActor(actors[ai]);
-      boxingFlushFigureOverlays(actors[ai]);
+      if (_pf) {
+        let t = _profNow();
+        if (mi > start) {
+          drawMassRun(masses, start, mi);
+          let t2 = _profNow(); profSub('dds.masses', t2 - t); t = t2;
+          celFigureWallFlush(masses[mi - 1]._depthKey);
+          t2 = _profNow(); profSub('dds.wallFlush', t2 - t); t = t2;
+        }
+        canyon3dShowActor(actors[ai]);
+        boxingFlushFigureOverlays(actors[ai]);
+        profSub('dds.actor:' + (actors[ai].isPlayer ? 'PLAYER' : (actors[ai].eType || actors[ai].constructor && actors[ai].constructor.name || '?')), _profNow() - t);
+      } else {
+        if (mi > start) { drawMassRun(masses, start, mi); celFigureWallFlush(masses[mi - 1]._depthKey); }
+        canyon3dShowActor(actors[ai]);
+        boxingFlushFigureOverlays(actors[ai]);
+      }
     }
     if (mi < masses.length) drawMassRun(masses, mi, masses.length);
     celFigureWallFlush(Infinity);
+    profLap('dds.interleave');
     // Roofs last: over everybody, and over the props that stand under an eave.
     if (roofs.length) {
       _depthSplitOn = false;
@@ -6739,6 +6759,7 @@ function drawDepthSorted() {
       _massPart = 2;
       try { drawBuildings(roofs, 0, roofs.length); } finally { _massPart = 0; }
     }
+    profLap('dds.roofs');
   } finally {
     _depthSplitOn = false; _massPart = 0;
     _cfsJobN = 0;
@@ -10479,6 +10500,7 @@ const FrameProf = {
   last: 0, live: false,
   acc: Object.create(null),
   ai: Object.create(null), aiN: Object.create(null),
+  sub: Object.create(null), subN: Object.create(null),
   frames: 0, dtAcc: 0, worst: 0,
   report: null,
 };
@@ -10498,6 +10520,13 @@ function profAI(type, ms) {
   FrameProf.ai[type] = (FrameProf.ai[type] || 0) + ms;
   FrameProf.aiN[type] = (FrameProf.aiN[type] || 0) + 1;
 }
+// A breakdown INSIDE a lap (one actor's draw, one kind of mass): reported on
+// its own, never added into the lap sums.
+function profSub(name, ms) {
+  if (!FrameProf.live) return;
+  FrameProf.sub[name] = (FrameProf.sub[name] || 0) + ms;
+  FrameProf.subN[name] = (FrameProf.subN[name] || 0) + 1;
+}
 function profEndFrame() {
   if (!FrameProf.live) return;
   FrameProf.live = false;
@@ -10512,6 +10541,8 @@ function profEndFrame() {
   const aiByType = [];
   for (const k in P.ai) aiByType.push({ type: k, ms: r(P.ai[k] / n), perFrame: r(P.aiN[k] / n) });
   aiByType.sort((a, b) => b.ms - a.ms);
+  const subsections = {};
+  for (const k in P.sub) subsections[k] = { ms: r(P.sub[k] / n), perFrame: r(P.subN[k] / n) };
   let hostile = 0, friendly = 0, civ = 0;
   for (const e of enemiesList) {
     if (!e || e.dead || e.hp <= 0) continue;
@@ -10521,7 +10552,7 @@ function profEndFrame() {
   P.report = {
     fps: r(1000 / avg), frameMs: r(avg), worstMs: r(P.worst),
     measuredMs: r(sum), unmeasuredMs: r(avg - sum),
-    sections, aiByType: aiByType.slice(0, 10),
+    sections, subsections, aiByType: aiByType.slice(0, 10),
     counts: { hostile, friendly, cityCivilians: civ,
               townCitizens: typeof townCitizens !== 'undefined' ? townCitizens.length : 0,
               bullets: bullets.length, particles: particles.length, corpses: corpses.length,
@@ -10529,6 +10560,7 @@ function profEndFrame() {
   };
   for (const k in P.acc) P.acc[k] = 0;
   for (const k in P.ai) { P.ai[k] = 0; P.aiN[k] = 0; }
+  for (const k in P.sub) { P.sub[k] = 0; P.subN[k] = 0; }
   P.frames = 0; P.dtAcc = 0; P.worst = 0;
 }
 
@@ -11073,11 +11105,13 @@ viewBottom = camY + height / zoom + shakePad;
   drawShovelExcavationGround();
   updateBloodPools();
   drawBloodChunks();
+  profLap('blood');
 
   if (typeof updateSludges === 'function') updateSludges();
   if (typeof updateWaterPuddles === 'function') updateWaterPuddles(); 
+  profLap('sludge+puddles');
   updateCorpses(); 
-  profLap('blood+corpses');
+  profLap('corpses');
 
   // PROLOGUE CUTSCENE (LEVEL 0)
     if (currentLevel === 0 && prologuePhase === 1) {
@@ -79823,6 +79857,7 @@ void main() {
         context.globalAlpha=full;
         context.imageSmoothingEnabled=smoothing;if(quality)context.imageSmoothingQuality=quality;
         stats.castDraws=(stats.castDraws||0)+1;
+        if(typeof profSub==='function')profSub('p3d.cast',now()-started);
         return true;
       }
       const toon=source.toon||emptyOptions,bands=toon.bands||defaultBands,thresholds=toon.thresholds||defaultThresholds;
@@ -79848,6 +79883,7 @@ void main() {
       for(const name of Object.keys(sockets))projected[name]=Player3DView.project(sockets[name],view,projected[name]);
       lastView=snapshot.renderView;if(view.enabled)stats.perspectiveDraws++;
       stats.draws++;stats.lastDrawMs=now()-started;stats.totalDrawMs+=stats.lastDrawMs;
+      if(typeof profSub==='function'){profSub(shade?'p3d.shaded':'p3d.body',stats.lastDrawMs);profSub('p3d.copyOnly',stats.lastCopyMs);}
       return true;
     } catch(error) {
       failure=String(error&&error.message||error);stats.failures++;
