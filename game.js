@@ -79326,7 +79326,9 @@ void main() {
   const lightDirection=new Float32Array(3),localKeys=new Array(4),localWeights=new Float64Array(4);
   const lighting={sunWeight:0,localWeight:0,contrast:1,direction:lightDirection,localSources:0};
   const now = () => typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
-  const api = { enabled:true, batch:true, batchStains:true, noBatch:0, maxSize:1024, stats, ensure, draw, validateAsset, dispose,
+  const api = { enabled:true, batch:true, batchStains:true, noBatch:0,
+    // ?wound3d=0: corpse wounds stay flat 2D circles, for comparison.
+    wound3D:!(typeof location!=='undefined'&&/[?&]wound3d=0\b/.test(location.search||'')), maxSize:1024, stats, ensure, draw, validateAsset, dispose,
     sampleLighting,
     requestValidation(){
       if(lost||!program)return false;
@@ -80031,9 +80033,12 @@ void main() {
 
   // Intersect the overhead ray with the exported triangles, rather than using
   // a guessed torso/head height. This is only evaluated for visible wounds.
+  // The surface normal of the triangle stainSurface() last answered with,
+  // facing up -- what a corpse wound lies flat against (stain.align).
+  const stainHitNormal=new Float64Array([0,0,1]);
   function stainSurface(part,x,y) {
     const mesh=meshes[part.mesh],geometry=mesh.geometry,p=geometry.positions,ix=geometry.indices,m=part.matrix;
-    let top=-Infinity;
+    let top=-Infinity;stainHitNormal[0]=0;stainHitNormal[1]=0;stainHitNormal[2]=1;
     for(let i=0;i<ix.length;i+=3) {
       const ai=ix[i]*3,bi=ix[i+1]*3,ci=ix[i+2]*3;
       const ax=m[0]*p[ai]+m[4]*p[ai+1]+m[8]*p[ai+2]+m[12];
@@ -80050,7 +80055,14 @@ void main() {
       const az=m[2]*p[ai]+m[6]*p[ai+1]+m[10]*p[ai+2]+m[14];
       const bz=m[2]*p[bi]+m[6]*p[bi+1]+m[10]*p[bi+2]+m[14];
       const cz=m[2]*p[ci]+m[6]*p[ci+1]+m[10]*p[ci+2]+m[14];
-      top=Math.max(top,a*az+b*bz+c*cz);
+      const z=a*az+b*bz+c*cz;
+      if(z>top){
+        top=z;
+        const ux=bx-ax,uy=by-ay,uz=bz-az,vx=cx-ax,vy=cy-ay,vz=cz-az;
+        let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
+        const l=Math.hypot(nx,ny,nz)||1;if(nz<0){nx=-nx;ny=-ny;nz=-nz;}
+        stainHitNormal[0]=nx/l;stainHitNormal[1]=ny/l;stainHitNormal[2]=nz/l;
+      }
     }
     return top;
   }
@@ -80101,11 +80113,15 @@ void main() {
     const key=part.mesh+':'+h,hit=stainSurfaceCache.get(key);
     if(hit&&hit.x===x&&hit.y===y&&hit.mesh===part.mesh){
       let same=true;for(let i=0;i<16;i++)if(hit.m[i]!==m[i]){same=false;break;}
-      if(same){stats.stainSurfaceHits=(stats.stainSurfaceHits||0)+1;return hit.z;}
+      if(same){
+        stats.stainSurfaceHits=(stats.stainSurfaceHits||0)+1;
+        stainHitNormal[0]=hit.n[0];stainHitNormal[1]=hit.n[1];stainHitNormal[2]=hit.n[2];
+        return hit.z;
+      }
     }
     const z=stainSurface(part,x,y);
-    if(stainSurfaceCache.size>=1024)stainSurfaceCache.clear();
-    stainSurfaceCache.set(key,{m:Float64Array.from(m),x,y,mesh:part.mesh,z});
+    if(stainSurfaceCache.size>=4096)stainSurfaceCache.clear();
+    stainSurfaceCache.set(key,{m:Float64Array.from(m),x,y,mesh:part.mesh,z,n:Float64Array.from(stainHitNormal)});
     return z;
   }
 
@@ -80116,6 +80132,31 @@ void main() {
   // can never share a pixel -- each pixel holds one part id -- so only the
   // order within a part matters, and that is kept. Same shading uniforms
   // (common), same cull (the cap matrix is never mirrored), same blending.
+  // A cap's three axes and its centre, column-major like stainMatrix: the
+  // authored thin X goes along the surface normal, Y and Z span the disc.
+  // Flat (every living wound, as it always was): normal straight up, so this
+  // is exactly the old stainMatrix. Aligned (a corpse wound): the normal of the
+  // triangle under the wound, so a hit on the side of a head lies on the side
+  // of the head and reads foreshortened from above.
+  const capAxes=new Float64Array(12);
+  function stainCapAxes(x,y,z,size,align) {
+    let nx=0,ny=0,nz=1;
+    if(align){nx=stainHitNormal[0];ny=stainHitNormal[1];nz=stainHitNormal[2];}
+    // Tangent: world X with its normal component removed (world Y if X is
+    // nearly the normal), then the bitangent n x t, so the frame is
+    // right-handed and the cap is never mirrored.
+    let tx=1-nx*nx,ty=-nx*ny,tz=-nx*nz,tl=Math.hypot(tx,ty,tz);
+    if(tl<1e-4){tx=-ny*nx;ty=1-ny*ny;tz=-ny*nz;tl=Math.hypot(tx,ty,tz)||1;}
+    tx/=tl;ty/=tl;tz/=tl;
+    const bx=ny*tz-nz*ty,by=nz*tx-nx*tz,bz=nx*ty-ny*tx;
+    const A=capAxes;
+    A[0]=nx*.08;A[1]=ny*.08;A[2]=nz*.08;
+    A[3]=tx*size;A[4]=ty*size;A[5]=tz*size;
+    A[6]=bx*size;A[7]=by*size;A[8]=bz*size;
+    A[9]=x+nx*.08;A[10]=y+ny*.08;A[11]=z+nz*.08;
+    return A;
+  }
+
   const STAIN_RUN=BATCH_MAX_PARTS,stainRunParts=[];
   const stainItems=[],stainGroups=new Map();
   function drawStainsBatched(snapshot,options,common) {
@@ -80128,8 +80169,8 @@ void main() {
       if(partIndex<0)continue;
       const part=parts[partIndex];if(!selected(part,options)||!meshes[part.mesh]||!validMatrix(part.matrix))continue;
       const z=stainSurfaceCached(part,stain.x,stain.y);if(!Number.isFinite(z))continue;
-      const it=stainItems[n]||(stainItems[n]={c:new Float32Array(4)});n++;
-      it.x=stain.x;it.y=stain.y;it.z=z+.08;it.size=stain.size;
+      const it=stainItems[n]||(stainItems[n]={c:new Float32Array(4),a:new Float64Array(12)});n++;
+      it.a.set(stainCapAxes(stain.x,stain.y,z,stain.size,!!stain.align));
       const value=stain.color&&(stain.color.levels||stain.color)||[102,4,14,220];
       it.c[0]=value[0]/255;it.c[1]=value[1]/255;it.c[2]=value[2]/255;
       it.c[3]=value[3]===undefined?1:Math.max(0,Math.min(1,value[3]/255));
@@ -80150,10 +80191,11 @@ void main() {
         const k=Math.min(STAIN_RUN,list.length-at);
         for(let i=0;i<k;i++){
           const it=list[at+i],o=i*12,q=i*4;
-          // stainMatrix, as rows: x <- size*Y, y <- size*Z, z <- .08*X
-          batchM[o]=0;batchM[o+1]=it.size;batchM[o+2]=0;batchM[o+3]=it.x;
-          batchM[o+4]=0;batchM[o+5]=0;batchM[o+6]=it.size;batchM[o+7]=it.y;
-          batchM[o+8]=.08;batchM[o+9]=0;batchM[o+10]=0;batchM[o+11]=it.z;
+          // The cap matrix (stainCapAxes columns), as rows.
+          const A=it.a;
+          batchM[o]=A[0];batchM[o+1]=A[3];batchM[o+2]=A[6];batchM[o+3]=A[9];
+          batchM[o+4]=A[1];batchM[o+5]=A[4];batchM[o+6]=A[7];batchM[o+7]=A[10];
+          batchM[o+8]=A[2];batchM[o+9]=A[5];batchM[o+10]=A[8];batchM[o+11]=A[11];
           batchS[q]=it.c[0];batchS[q+1]=it.c[1];batchS[q+2]=it.c[2];batchS[q+3]=it.c[3];
         }
         gl.uniform4fv(U.uM,batchM,0,k*12);gl.uniform4fv(U.uS,batchS,0,k*4);
@@ -80164,6 +80206,35 @@ void main() {
     gl.stencilMask(255);gl.disable(gl.STENCIL_TEST);gl.enable(gl.CULL_FACE);
     return true;
   }
+
+  // The topmost part of a posed snapshot straight below (x, y), in the
+  // snapshot's own frame: {part, z}, or null where no part's surface is. Only
+  // a part whose name finds itself (drawStains finds a wound's part by name)
+  // can carry one. Boxes first; only a part whose box covers the point walks
+  // its triangles, and that answer is remembered while the part is still.
+  function surfaceAt(snapshot,x,y) {
+    if(!ensure())return null;
+    const parts=snapshot.parts;let best=null,bestZ=-Infinity;
+    for(let i=0;i<parts.length;i++){
+      const part=parts[i],mesh=meshes[part.mesh];
+      if(!mesh||!validMatrix(part.matrix))continue;
+      const m=part.matrix,b=mesh.box;
+      let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
+      for(let k=0;k<8;k++){
+        const px=b[k&1?3:0],py=b[k&2?4:1],pz=b[k&4?5:2];
+        const wx=m[0]*px+m[4]*py+m[8]*pz+m[12],wy=m[1]*px+m[5]*py+m[9]*pz+m[13];
+        if(wx<x0)x0=wx;if(wx>x1)x1=wx;if(wy<y0)y0=wy;if(wy>y1)y1=wy;
+      }
+      if(x<x0||x>x1||y<y0||y>y1)continue;
+      const z=stainSurfaceCached(part,x,y);
+      if(!(z>bestZ))continue;
+      const name=part.part||part.name||part.mesh;
+      if(parts.findIndex(p=>(p.part||p.name||p.mesh)===name)!==i)continue;
+      bestZ=z;best=name;
+    }
+    return best?{part:best,z:bestZ}:null;
+  }
+  api.surfaceAt=surfaceAt;
 
   function drawStains(snapshot,options,common) {
     const cap=meshes.cap;if(!cap||!snapshot.stains||!snapshot.stains.length)return;
@@ -80179,9 +80250,11 @@ void main() {
       const z=stainSurfaceCached(part,stain.x,stain.y);if(!Number.isFinite(z))continue;
       // The cap is authored in the YZ plane. Rotate its thin X dimension into
       // height and retain the native wound diameter in the overhead plane.
-      stainMatrix[6]=stainMatrix[9]=0;
-      stainMatrix[2]=.08;stainMatrix[4]=stain.size;stainMatrix[9]=stain.size;
-      stainMatrix[12]=stain.x;stainMatrix[13]=stain.y;stainMatrix[14]=z+.08;
+      const A=stainCapAxes(stain.x,stain.y,z,stain.size,!!stain.align);
+      stainMatrix[0]=A[0];stainMatrix[1]=A[1];stainMatrix[2]=A[2];
+      stainMatrix[4]=A[3];stainMatrix[5]=A[4];stainMatrix[6]=A[5];
+      stainMatrix[8]=A[6];stainMatrix[9]=A[7];stainMatrix[10]=A[8];
+      stainMatrix[12]=A[9];stainMatrix[13]=A[10];stainMatrix[14]=A[11];
       normalMatrix(stainMatrix);
       gl.uniformMatrix4fv(uniforms.uModel,false,stainMatrix);gl.uniformMatrix3fv(uniforms.uNormal,false,normal);
       const value=stain.color&&(stain.color.levels||stain.color)||[102,4,14,220];
@@ -81180,28 +81253,62 @@ function player3DCorpseRender(r, snapshot, options) {
   finally { Player3D.noBatch--; }
 }
 
-function player3DCorpseDecals(r,c,snapshot) {
-  if (!FrameProf.live) return _player3DCorpseDecalsImpl(r,c,snapshot);
+function player3DCorpseDecals(r,c,snapshot,skip) {
+  if (!FrameProf.live) return _player3DCorpseDecalsImpl(r,c,snapshot,skip);
   const t0 = _profNow();
-  try { return _player3DCorpseDecalsImpl(r,c,snapshot); } finally { profSub('corpse.decals', _profNow() - t0); }
+  try { return _player3DCorpseDecalsImpl(r,c,snapshot,skip); } finally { profSub('corpse.decals', _profNow() - t0); }
 }
-function _player3DCorpseDecalsImpl(r,c,snapshot) {
+// Where a corpse's wound is painted, in world coordinates, with its scale:
+// the one rule both the flat 2D circle and the 3D wound use.
+function player3DCorpseDecalFrame(c,snapshot) {
+  const playerSockets=c&&c.id&&c.id.isPlayer&&snapshot&&snapshot.sockets?snapshot.sockets:null;
+  const yaw=playerSockets?(c.fall?figureFallYaw(c.fall,c.rag):(c.aA||0)+(c.rag&&c.rag.ang||0)):0;
+  return {playerSockets,co:Math.cos(yaw),si:Math.sin(yaw)};
+}
+function player3DCorpseDecalPoint(c,d,f) {
+  if((c.swordHeadless||c.dT===4||c.dT===9)&&d.isHead)return null;
+  let p=fatalWoundPoint(c,d);
+  if(f.playerSockets&&!d.isLeg&&!c.blast&&!c.wallSit&&!c.sword){
+    const anchor=d.isHead?f.playerSockets.head:f.playerSockets.chest;
+    if(anchor){
+      const lx=(Number(d.x)||0)*.62,ly=(Number(d.y)||0)*.62;
+      p={x:c.x+anchor.x+(f.co*lx-f.si*ly),y:c.y+anchor.y+(f.si*lx+f.co*ly),scale:d.isHead?.78:.86};
+    }
+  }
+  return p&&Number.isFinite(p.x)&&Number.isFinite(p.y)?p:null;
+}
+
+// A corpse's wounds as 3D wounds on the body itself. Each keeps the flat
+// circle's point, diameter and colour; it goes on whichever part of the body
+// is topmost at that point -- what the circle stood for, seen from above --
+// and lies against that part's surface. A wound with no body under it (a
+// piece mid-flight, a point off the silhouette) and a particle-beam burn keep
+// the flat circle: `converted` is what the 3D body now carries.
+function player3DCorpseWoundStains(c,snapshot) {
+  if(!c||!c.dec||!c.dec.length||typeof Player3D==='undefined'||!Player3D||!Player3D.wound3D||
+     typeof Player3D.surfaceAt!=='function')return null;
+  const f=player3DCorpseDecalFrame(c,snapshot),stains=[],converted=new Set();
+  for(const d of c.dec){
+    if(d.particleBeam)continue;
+    const p=player3DCorpseDecalPoint(c,d,f);if(!p)continue;
+    const size=(Number(d.sz)||0)*(p.scale||1);if(!(size>0))continue;
+    const x=p.x-c.x,y=p.y-c.y,hit=Player3D.surfaceAt(snapshot,x,y);
+    if(!hit)continue;
+    stains.push({x,y,part:hit.part,size,color:d.col||[90,0,0,220],align:true});
+    converted.add(d);
+  }
+  if(!stains.length)return null;
+  return {snapshot:{...snapshot,stains:(snapshot.stains||[]).concat(stains)},converted};
+}
+
+function _player3DCorpseDecalsImpl(r,c,snapshot,skip) {
   r.push();r.noStroke();
   try{
-    const playerSockets=c&&c.id&&c.id.isPlayer&&snapshot&&snapshot.sockets?snapshot.sockets:null;
-    const yaw=playerSockets?(c.fall?figureFallYaw(c.fall,c.rag):(c.aA||0)+(c.rag&&c.rag.ang||0)):0;
-    const co=Math.cos(yaw),si=Math.sin(yaw);
+    const f=player3DCorpseDecalFrame(c,snapshot);
     for(const d of c.dec||[]){
-      if((c.swordHeadless||c.dT===4||c.dT===9)&&d.isHead)continue;
-      let p=fatalWoundPoint(c,d);
-      if(playerSockets&&!d.isLeg&&!c.blast&&!c.wallSit&&!c.sword){
-        const anchor=d.isHead?playerSockets.head:playerSockets.chest;
-        if(anchor){
-          const lx=(Number(d.x)||0)*.62,ly=(Number(d.y)||0)*.62;
-          p={x:c.x+anchor.x+(co*lx-si*ly),y:c.y+anchor.y+(si*lx+co*ly),scale:d.isHead?.78:.86};
-        }
-      }
-      if(!p||!Number.isFinite(p.x)||!Number.isFinite(p.y))continue;
+      if(skip&&skip.has(d))continue;
+      const p=player3DCorpseDecalPoint(c,d,f);
+      if(!p)continue;
       if(typeof drawParticleBeamWound==='function'&&drawParticleBeamWound(r,d,p.x,p.y,d.sz*(p.scale||1)))continue;
       r.fill(...(d.col||[90,0,0,220]));r.ellipse(p.x,p.y,d.sz*(p.scale||1),d.sz*(p.scale||1));
     }
@@ -81579,6 +81686,7 @@ function drawPlayer3DCorpse(r,c) {
   if(c.swordHeadless||c.dT===4||c.dT===9)snapshot=player3DCorpseFilter(snapshot,p=>!player3DCorpsePartIs(p,'head'));
   if(c._drawWallOverlay)snapshot=player3DCorpseFilter(snapshot,p=>!player3DCorpsePartIs(p,'legs'));
   if(!halving)player3DCorpseCloseEyes(c,snapshot);
+  let wounds=null;
   r.push();r.translate(c.x,c.y);
   try{
     if(falling)_player3DCorpseView=player3DFallRenderOptions(r,c,snapshot);
@@ -81592,17 +81700,20 @@ function drawPlayer3DCorpse(r,c) {
       if(c.dT===2||c.dT===4){const p=c.separatedTorso;
         if(p){const t=corpsePiecePose(p);r.translate(p.x+t.dx,p.y+t.dy);if(p.wallImpact){r.rotate(t.rot-((c.aA||0)+(c.rag&&c.rag.ang||0)));r.scale(t.sx,t.sy);}}
         else r.translate(Math.cos(c.bA||0)*(c.sep||0),Math.sin(c.bA||0)*(c.sep||0));}
-      if(c.dT===1||c.dT===6||c.dT===8){
-        player3DCorpseRender(r,player3DCorpseFilter(snapshot,p=>!player3DCorpsePartIs(p,'head')));
-        player3DCorpseDamagedHead(r,c,snapshot);
-      }else player3DCorpseRender(r,snapshot);
+      // The body as drawn -- without its head where the head is drawn damaged
+      // on its own -- carries the wounds that land on it.
+      const damagedHead=c.dT===1||c.dT===6||c.dT===8;
+      const body=damagedHead?player3DCorpseFilter(snapshot,p=>!player3DCorpsePartIs(p,'head')):snapshot;
+      if(c.dT!==2&&c.dT!==4)wounds=player3DCorpseWoundStains(c,body);
+      player3DCorpseRender(r,wounds?wounds.snapshot:body);
+      if(damagedHead)player3DCorpseDamagedHead(r,c,snapshot);
       if(c.dT===4||c.dT===9){const head=snapshot.sockets.head;
         if(head)player3DCorpseRender(r,player3DCorpseSnapshot([player3DCorpsePrimitive('head',head.x,head.y,head.z-2,5,4.8,1.3,[90,0,0],0,'neck_cut')]));}
       if(!falling)player3DCorpseHeadwear(r,c,snapshot);
       player3DCorpseHead(r,c,snapshot,falling);
     }
   }finally{r.pop();_player3DCorpseView=null;}
-  player3DCorpseSpray(r,c,snapshot);player3DCorpseDecals(r,c,snapshot);
+  player3DCorpseSpray(r,c,snapshot);player3DCorpseDecals(r,c,snapshot,wounds&&wounds.converted);
   return true;
   } finally { _player3DCorpseOrigin=previousOrigin; }
 }
