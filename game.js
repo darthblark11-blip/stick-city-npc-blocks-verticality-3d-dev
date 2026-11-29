@@ -65535,7 +65535,10 @@ function glRigInit() {
       // that was just rendered if the drawing buffer is preserved. It costs a
       // copy the driver would otherwise skip, and it is the difference between
       // a lit frame and a black one on the browsers that clear eagerly.
-      preserveDrawingBuffer: true,
+      // ?rigpdb=0 tries it off: the canvas is never on the page and is read
+      // in the same frame it is drawn, which the spec says is enough, and the
+      // stress profile puts the copy back into the 2D canvas at 18 ms.
+      preserveDrawingBuffer: !(typeof location !== 'undefined' && /[?&]rigpdb=0\b/.test(location.search || '')),
       premultipliedAlpha: false,
       powerPreference: 'high-performance',
       failIfMajorPerformanceCaveat: false
@@ -79567,7 +79570,9 @@ void main() {
         // These small actor images are immediately scaled/composited by p5.
         // A single-sample target avoids an MSAA resolve for every actor copy,
         // and removes that extra ANGLE/Vulkan dependency on mobile WebViews.
-        antialias:false,premultipliedAlpha:true,preserveDrawingBuffer:true,
+        // ?p3dpdb=0: off, for the same reason as the light rig's ?rigpdb=0.
+        antialias:false,premultipliedAlpha:true,
+        preserveDrawingBuffer:!(typeof location!=='undefined'&&/[?&]p3dpdb=0\b/.test(location.search||'')),
         powerPreference:'high-performance',failIfMajorPerformanceCaveat:false});
       if(!gl) throw Error('WebGL2 is unavailable for the player renderer');
       if(typeof gameGraphicsContextInfo==='function')gameGraphicsContextInfo(gl);
