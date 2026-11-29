@@ -21890,7 +21890,8 @@ function updateCorpses() {
           // has to run wherever it is, or it never reaches its target and never
           // retires.
           if (inView(c.x, c.y, 800) || (c.dT === 12 && !c.exploded)) {
-              c.update();
+              if (FrameProf.live) { const t0 = _profNow(); c.update(); profSub('corpse.update', _profNow() - t0); }
+              else c.update();
           } else {
               // Off screen, and it still has to finish falling -- otherwise it
               // never satisfies the test below and sits in the live list until
@@ -21932,7 +21933,8 @@ function updateCorpses() {
                 if(typeof player3DKeepCorpseLive==='function'&&player3DKeepCorpseLive(c)) {
                   c._player3DLightingLive=true;
                 } else {
-                  stampCorpse(c);         // Stamp it permanently to the ground chunk
+                  if (FrameProf.live) { const t0 = _profNow(); stampCorpse(c); profSub('corpse.stamp', _profNow() - t0); }
+                  else stampCorpse(c);    // Stamp it permanently to the ground chunk
                   corpses.splice(i, 1);   // Delete the object to save CPU & GPU
                   continue;               // Skip the rest of the loop
                 }
@@ -21953,12 +21955,16 @@ function updateCorpses() {
   for (let i = 0; i < corpses.length; i++) {
       const c = corpses[i];
       if (!c.wallSit && inView(c.x, c.y, c.blast?blastCorpseReach(c,true):150)) {
+        const t0 = FrameProf.live ? _profNow() : 0;
         if (shovelBelowGroundActor(c)) actorShow(c);
         else canyon3dShowActor(c);
+        if (t0) profSub(c.isStatic ? 'corpse.showSettled' : 'corpse.showFalling', _profNow() - t0);
       }
   }
 
+  const tc = FrameProf.live ? _profNow() : 0;
   if (doTick) cullCorpseStacks();
+  if (tc) profSub('corpse.cullStacks', _profNow() - tc);
 }
 
 // Press the buried bodies into the ground.
