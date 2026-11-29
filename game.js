@@ -79326,7 +79326,7 @@ void main() {
   const lightDirection=new Float32Array(3),localKeys=new Array(4),localWeights=new Float64Array(4);
   const lighting={sunWeight:0,localWeight:0,contrast:1,direction:lightDirection,localSources:0};
   const now = () => typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
-  const api = { enabled:true, batch:true, noBatch:0, maxSize:1024, stats, ensure, draw, validateAsset, dispose,
+  const api = { enabled:true, batch:true, batchStains:true, noBatch:0, maxSize:1024, stats, ensure, draw, validateAsset, dispose,
     sampleLighting,
     requestValidation(){
       if(lost||!program)return false;
@@ -80087,8 +80087,87 @@ void main() {
   }
   const markScratch=[];
 
-  function drawStains(snapshot,options) {
+  // stainSurface() walks every triangle of the wounded part -- 1004 for a
+  // head -- for every wound, every frame, though a body on the ground does not
+  // move. The answer is a pure function of the part's mesh, its matrix and the
+  // wound's point, so it is remembered against exactly those and recomputed
+  // the moment any of them differs: the same height, every time.
+  const stainSurfaceCache=new Map();
+  function stainSurfaceCached(part,x,y) {
+    const m=part.matrix;
+    let h=0;
+    for(let i=0;i<16;i++)h=(Math.imul(h,31)+Math.round(m[i]*4096))|0;
+    h=(Math.imul(h,31)+Math.round(x*4096))|0;h=(Math.imul(h,31)+Math.round(y*4096))|0;
+    const key=part.mesh+':'+h,hit=stainSurfaceCache.get(key);
+    if(hit&&hit.x===x&&hit.y===y&&hit.mesh===part.mesh){
+      let same=true;for(let i=0;i<16;i++)if(hit.m[i]!==m[i]){same=false;break;}
+      if(same){stats.stainSurfaceHits=(stats.stainSurfaceHits||0)+1;return hit.z;}
+    }
+    const z=stainSurface(part,x,y);
+    if(stainSurfaceCache.size>=1024)stainSurfaceCache.clear();
+    stainSurfaceCache.set(key,{m:Float64Array.from(m),x,y,mesh:part.mesh,z});
+    return z;
+  }
+
+  // One draw per wounded PART, not per wound. Each cap keeps its own matrix,
+  // colour and alpha (the batch program's uM/uS arrays, one entry per cap of
+  // a cached run of cap meshes) and the part's stencil id, so a cap still
+  // lands only where its part is the visible surface. Caps on different parts
+  // can never share a pixel -- each pixel holds one part id -- so only the
+  // order within a part matters, and that is kept. Same shading uniforms
+  // (common), same cull (the cap matrix is never mirrored), same blending.
+  const STAIN_RUN=BATCH_MAX_PARTS,stainRunParts=[];
+  const stainItems=[],stainGroups=new Map();
+  function drawStainsBatched(snapshot,options,common) {
+    const cap=meshes.cap,parts=snapshot.parts;
+    if(!batchProgram||!api.batchStains||!common||!cap.batchOK&&!(cap.batchOK=batchMeshOK(cap)))return false;
+    stainGroups.clear();let n=0;
+    for(const stain of snapshot.stains) {
+      if(!Number.isFinite(stain.x)||!Number.isFinite(stain.y)||!Number.isFinite(stain.size)||stain.size<=0)continue;
+      const partIndex=parts.findIndex(p=>(p.part||p.name||p.mesh)===(stain.part||'torso'));
+      if(partIndex<0)continue;
+      const part=parts[partIndex];if(!selected(part,options)||!meshes[part.mesh]||!validMatrix(part.matrix))continue;
+      const z=stainSurfaceCached(part,stain.x,stain.y);if(!Number.isFinite(z))continue;
+      const it=stainItems[n]||(stainItems[n]={c:new Float32Array(4)});n++;
+      it.x=stain.x;it.y=stain.y;it.z=z+.08;it.size=stain.size;
+      const value=stain.color&&(stain.color.levels||stain.color)||[102,4,14,220];
+      it.c[0]=value[0]/255;it.c[1]=value[1]/255;it.c[2]=value[2]/255;
+      it.c[3]=value[3]===undefined?1:Math.max(0,Math.min(1,value[3]/255));
+      let g=stainGroups.get(partIndex);if(!g)stainGroups.set(partIndex,g=[]);g.push(it);
+    }
+    if(!n)return true;
+    if(stainRunParts.length!==STAIN_RUN){stainRunParts.length=0;for(let i=0;i<STAIN_RUN;i++)stainRunParts.push({mesh:'cap'});}
+    const run=batchGeometryFor(stainRunParts,'stain-caps');
+    const U=batchUniforms;
+    gl.useProgram(batchProgram);common(U);
+    gl.enable(gl.STENCIL_TEST);gl.stencilMask(0);gl.stencilOp(gl.KEEP,gl.KEEP,gl.KEEP);
+    gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.frontFace(gl.CW);
+    gl.uniform1f(U.uInk,0);gl.uniform1f(U.uOutline,0);gl.uniform1f(U.uBCullFront,0);
+    gl.bindVertexArray(run.vao);
+    for(const [partIndex,list] of stainGroups) {
+      gl.stencilFunc(gl.EQUAL,partIndex%254+1,255);
+      for(let at=0;at<list.length;at+=STAIN_RUN) {
+        const k=Math.min(STAIN_RUN,list.length-at);
+        for(let i=0;i<k;i++){
+          const it=list[at+i],o=i*12,q=i*4;
+          // stainMatrix, as rows: x <- size*Y, y <- size*Z, z <- .08*X
+          batchM[o]=0;batchM[o+1]=it.size;batchM[o+2]=0;batchM[o+3]=it.x;
+          batchM[o+4]=0;batchM[o+5]=0;batchM[o+6]=it.size;batchM[o+7]=it.y;
+          batchM[o+8]=.08;batchM[o+9]=0;batchM[o+10]=0;batchM[o+11]=it.z;
+          batchS[q]=it.c[0];batchS[q+1]=it.c[1];batchS[q+2]=it.c[2];batchS[q+3]=it.c[3];
+        }
+        gl.uniform4fv(U.uM,batchM,0,k*12);gl.uniform4fv(U.uS,batchS,0,k*4);
+        gl.drawElements(gl.TRIANGLES,k*cap.count,gl.UNSIGNED_INT,0);
+        stats.gpuDrawCalls++;stats.stainDraws+=k;stats.stainBatches=(stats.stainBatches||0)+1;
+      }
+    }
+    gl.stencilMask(255);gl.disable(gl.STENCIL_TEST);gl.enable(gl.CULL_FACE);
+    return true;
+  }
+
+  function drawStains(snapshot,options,common) {
     const cap=meshes.cap;if(!cap||!snapshot.stains||!snapshot.stains.length)return;
+    if(drawStainsBatched(snapshot,options,common))return;
     gl.enable(gl.STENCIL_TEST);gl.stencilMask(0);gl.stencilOp(gl.KEEP,gl.KEEP,gl.KEEP);
     gl.depthMask(false);gl.cullFace(gl.BACK);gl.frontFace(gl.CW);
     gl.uniform1f(uniforms.uInk,0);gl.uniform1f(uniforms.uOutline,0);gl.bindVertexArray(cap.vao);
@@ -80097,7 +80176,7 @@ void main() {
       const partIndex=snapshot.parts.findIndex(p=>(p.part||p.name||p.mesh)===(stain.part||'torso'));
       if(partIndex<0)continue;
       const part=snapshot.parts[partIndex];if(!selected(part,options)||!meshes[part.mesh]||!validMatrix(part.matrix))continue;
-      const z=stainSurface(part,stain.x,stain.y);if(!Number.isFinite(z))continue;
+      const z=stainSurfaceCached(part,stain.x,stain.y);if(!Number.isFinite(z))continue;
       // The cap is authored in the YZ plane. Rotate its thin X dimension into
       // height and retain the native wound diameter in the overhead plane.
       stainMatrix[6]=stainMatrix[9]=0;
@@ -80222,10 +80301,10 @@ void main() {
       }
       if(outline) drawPass(snapshot,options,1,outline);
       drawPass(snapshot,options,0,0);
-      if(!batched)drawStains(snapshot,options);
+      if(!batched)drawStains(snapshot,options,setCommon);
       else if(snapshot.stains&&snapshot.stains.length&&meshes.cap){
         gl.useProgram(program);setCommon(uniforms);
-        markStainParts(snapshot,options);drawStains(snapshot,options);
+        markStainParts(snapshot,options);drawStains(snapshot,options,setCommon);
       }
       gl.bindVertexArray(null);gl.depthMask(true);
       stats.lastGpuDrawCalls=stats.gpuDrawCalls-callsBefore;stats.lastSubmitMs=now()-submitStarted;
