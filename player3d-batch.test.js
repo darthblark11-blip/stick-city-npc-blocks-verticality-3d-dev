@@ -449,3 +449,75 @@ test('corpses keep the original per-part path', () => {
   assert.match(flush, /if \(job\.noBatch\) Player3D\.noBatch\+\+/);
   assert.equal((GAME.match(/Player3D\.draw\(/g) || []).length, 5, 'no new unguarded Player3D.draw call sites');
 });
+
+// ---------------------------------------------------------------------------
+// Corpse wounds in 3D
+// ---------------------------------------------------------------------------
+test('a living wound is still the flat cap it always was', () => {
+  const snap = wounded(13);
+  const { P, gl, ctx } = loadPlayer3D('?p3dbatch=0');
+  P.draw(snap, ctx, {});
+  const caps = gl.st.draws.filter((d) => d.stencilOn && d.stencilFn === ENUMS.EQUAL);
+  assert.equal(caps.length, 4);
+  for (const d of caps) {
+    const m = d.u.get('uModel'), size = m[4];
+    // the literal old stainMatrix: [0,0,.08,0, size,0,0,0, 0,size,0,0, x,y,z+.08,1]
+    const want = [0, 0, 0.08, 0, size, 0, 0, 0, 0, size, 0, 0];
+    for (let k = 0; k < 12; k++) assert.ok(Math.abs(m[k] - want[k]) < 1e-6, `stainMatrix[${k}]`);
+  }
+});
+
+test('a corpse wound lies against the surface under it, same diameter, never mirrored', () => {
+  for (const search of ['?p3dbatch=0', '']) {
+    const { P, gl, ctx } = loadPlayer3D(search);
+    // A head turned onto its side: its top surface under the wound slopes.
+    const snap = soldier(14);
+    const head = snap.parts[0];
+    const x = head.matrix[12] + 0.3, y = head.matrix[13];
+    const hit = P.surfaceAt(snap, x, y);
+    assert.ok(hit, 'something is under the head');
+    snap.stains = [{ x, y, part: hit.part, size: 2, color: [90, 0, 0, 220], align: true }];
+    P.noBatch = 1;
+    assert.equal(P.draw(snap, ctx, {}), true);
+    const caps = capsOf(gl.st.draws);
+    assert.equal(caps.length, 1, search + ': drawn');
+    const m = caps[0].m;   // [col0 xyz, col1 xyz, col2 xyz, t xyz]
+    const c0 = m.slice(0, 3), c1 = m.slice(3, 6), c2 = m.slice(6, 9);
+    const len = (v) => Math.hypot(...v), dotp = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    assert.ok(Math.abs(len(c0) - 0.08) < 1e-6, 'thin axis is .08 along the normal');
+    assert.ok(Math.abs(len(c1) - 2) < 1e-5 && Math.abs(len(c2) - 2) < 1e-5, 'disc spans the old diameter');
+    assert.ok(Math.abs(dotp(c0, c1)) < 1e-5 && Math.abs(dotp(c0, c2)) < 1e-5 && Math.abs(dotp(c1, c2)) < 1e-4, 'orthogonal');
+    const cr = [c1[1] * c2[2] - c1[2] * c2[1], c1[2] * c2[0] - c1[0] * c2[2], c1[0] * c2[1] - c1[1] * c2[0]];
+    assert.ok(dotp(c0, cr) > 0, 'right-handed: culled like every other cap');
+    assert.ok(c0[2] > 0, 'faces up, toward the camera');
+    // It sits on the surface it was placed on, lifted along its normal.
+    const t = m.slice(9, 12);
+    assert.ok(Math.abs(t[0] - x - c0[0]) < 1e-5 && Math.abs(t[1] - y - c0[1]) < 1e-5, 'centred on the wound point');
+    assert.ok(Math.abs(t[2] - (hit.z + c0[2])) < 1e-4, 'on the surface');
+  }
+});
+
+test('surfaceAt finds the topmost part, and nothing off the body', () => {
+  const { P } = loadPlayer3D('');
+  const snap = soldier(15);
+  // Stack: the vest (18) is lifted above the torso (1) at the same place.
+  snap.parts[18].matrix = snap.parts[1].matrix.slice(); snap.parts[18].matrix[14] += 3;
+  const x = snap.parts[1].matrix[12], y = snap.parts[1].matrix[13];
+  const hit = P.surfaceAt(snap, x, y);
+  assert.ok(hit);
+  const zs = [1, 18].map((i) => ({ i, z: P.surfaceAt({ parts: [snap.parts[i]] }, x, y) }));
+  assert.equal(hit.part, snap.parts[18].part, 'the part on top wins');
+  assert.equal(P.surfaceAt(snap, 1e4, 1e4), null, 'nothing out in the street');
+});
+
+test('the main corpse draw converts wounds and paints only the rest flat', () => {
+  const draw = slice('function drawPlayer3DCorpse(', '// END GENERATED PLAYER3D');
+  assert.match(draw, /wounds=player3DCorpseWoundStains\(c,body\)/);
+  assert.match(draw, /player3DCorpseRender\(r,wounds\?wounds\.snapshot:body\)/);
+  assert.match(draw, /player3DCorpseDecals\(r,c,snapshot,wounds&&wounds\.converted\)/);
+  const conv = slice('function player3DCorpseWoundStains(', '\nfunction ');
+  assert.match(conv, /if\(d\.particleBeam\)continue;/, 'beam burns stay 2D');
+  assert.match(conv, /if\(!hit\)continue;/, 'no body under it: stays 2D');
+  const flat = slice('function _player3DCorpseDecalsImpl(', '\nfunction ');
+  assert.match(flat, /if\(skip&&skip\.has\(d\)\)continue;/);
+});
