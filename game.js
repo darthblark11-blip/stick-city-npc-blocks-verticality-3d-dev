@@ -29266,6 +29266,11 @@ if (this.eType === "COW") {
         // ###################################################################
         if (this.allyTick === undefined || frameCount % 10 === this.aiOffset) {
             this.allyTick = frameCount;
+            if (ALLY_SQUAD_ON) {
+                const foe = allyChooseFoe(this);
+                if (foe !== this.allyFoe) { this.allyRangeScale = 1; this.allyBlindMs = 0; this.allyEngage = null; }
+                this.allyFoe = foe;
+            } else {
             // Nearest hostile. Ranked by the SQUARE -- the same ranking, and
             // the one threshold that reads it is squared to match.
             let best = null, bestD2 = Infinity;
@@ -29278,6 +29283,7 @@ if (this.eType === "COW") {
                 }
             }
             this.allyFoe = best;
+            }
         }
 
         // Revalidated EVERY frame, because a target can die between slices and
@@ -29303,6 +29309,11 @@ if (this.eType === "COW") {
         let angToTarget = atan2(trg.y - this.y, trg.x - this.x);
         let shouldMove = false;
         let moveTargetX = this.x, moveTargetY = this.y;
+        if (ALLY_SQUAD_ON && isFighting && (this.allyTick === frameCount || this.allyEngageOf !== trg)) {
+            // Sight from the last slice: the fresh test is made further down,
+            // and planning one slice behind it costs nothing you can see.
+            allyPlanEngagement(this, trg, this.allySeeOf === trg ? !!this.allySee : true);
+        } else if (!isFighting) { this.allyEngage = null; this.allyEngageOf = null; }
 
         if (this.baseState === "HOLD_PERIMETER") {
             if (isFighting && dist(this.holdPos.x, this.holdPos.y, trg.x, trg.y) < 300) {
@@ -29322,7 +29333,8 @@ if (this.eType === "COW") {
         else if (this.baseState === "SEARCH_DIRECTION") {
             if (isFighting) {
                 this.aimAngle = angToTarget;
-                if (distToTarget > 200) { moveTargetX = trg.x; moveTargetY = trg.y; shouldMove = true; }
+                if (ALLY_SQUAD_ON) { const ep = this.allyEngage; if (ep && dist(this.x, this.y, ep.x, ep.y) > ALLY_HOLD_SLACK) { moveTargetX = ep.x; moveTargetY = ep.y; shouldMove = true; } }
+                else if (distToTarget > 200) { moveTargetX = trg.x; moveTargetY = trg.y; shouldMove = true; }
             } else {
                 let moveSpeed = ALLY_COMMAND_SPEED * spd;
                 let vx = 0, vy = 0;
@@ -29338,7 +29350,8 @@ if (this.eType === "COW") {
         else { 
             if (isFighting) {
                 this.aimAngle = angToTarget;
-                if (distToTarget > 200) { moveTargetX = trg.x; moveTargetY = trg.y; shouldMove = true; }
+                if (ALLY_SQUAD_ON) { const ep = this.allyEngage; if (ep && dist(this.x, this.y, ep.x, ep.y) > ALLY_HOLD_SLACK) { moveTargetX = ep.x; moveTargetY = ep.y; shouldMove = true; } }
+                else if (distToTarget > 200) { moveTargetX = trg.x; moveTargetY = trg.y; shouldMove = true; }
             } else {
                 // Stamped for the whole column once a frame by updateEntities().
                 // This was enemiesList.filter(...).indexOf(this) -- an array of
@@ -32253,12 +32266,125 @@ function updateWorldBoxingOpponents() {
     if (e.isMoving) e.walkCycle += gaitPose(.4).cadence;
   }
 }
+// ###########################################################################
+//  ALLY SQUAD TACTICS
+//  The escort used to fight as one animal: every ally picked the NEAREST
+//  visible hostile -- the same one or two for the whole column -- and ran
+//  straight at it until it was 200 units away. The squad piled into the same
+//  corner, shot at the same man, and the rest of the fight went unanswered.
+//
+//  Now, on the same one-frame-in-ten slice an ally already thinks on:
+//   - TARGETS ARE SHARED OUT. Distance is the base score; a hostile already
+//     taken by ALLY_FOCUS_FREE allies costs more for every extra one, a
+//     hostile shooting at this ally or the player costs less, and an ally
+//     keeps its current target unless another is clearly better.
+//   - ALLIES TAKE A FIRING POSITION, NOT THE ENEMY'S POSITION: a point at the
+//     weapon's preferred range, on a bearing fanned out by squad slot so the
+//     men on one target spread round it, skipping points inside a solid or
+//     within ALLY_SPACING of another ally's point.
+//   - AN ALLY THAT CANNOT SEE ITS TARGET FROM THERE CLOSES IN, a step at a
+//     time, until it can -- nobody stands behind a wall all fight.
+//  ?squad=0 restores the old behaviour for comparison.
+// ###########################################################################
+const ALLY_SQUAD_ON = !(typeof location !== 'undefined' && /[?&]squad=0\b/.test(location.search || ''));
+const ALLY_FOCUS_FREE = 2;          // allies on one hostile before it costs extra
+const ALLY_FOCUS_PENALTY = 0.45;    // per ally beyond that
+const ALLY_STICKY = 0.8;            // current target's score is scaled by this
+const ALLY_THREAT_BONUS = 0.7;      // hostile aggroed on this ally or the player
+const ALLY_SPACING = 70;            // minimum gap between firing positions
+const ALLY_HOLD_SLACK = 30;         // close enough to the firing position to stop
+const ALLY_FAN = [0, 0.55, -0.55, 1.05, -1.05, 1.5, -1.5, 2.0, -2.0];
+
+// How many allies are on each hostile this frame. Two cheap passes over the
+// list, once a frame, so target scoring reads a number instead of counting.
+function allyTallyPressure() {
+  for (let i = 0; i < enemiesList.length; i++) { const e = enemiesList[i]; if (e) e._allyPressure = 0; }
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (e && e.isFriendly && !e.dead && e.hp > 0 && e.allyFoe && !e.allyFoe.dead) e.allyFoe._allyPressure++;
+  }
+}
+
+function allyPreferredRange(a) {
+  const n = (a.currentWeapon && a.currentWeapon.name) || '';
+  if (/SHOTGUN|COACH/.test(n)) return 170;
+  if (/SMG|MACHINE/.test(n)) return 240;
+  if (/PISTOL|REVOLVER|MAGNUM|TASER/.test(n)) return 260;
+  if (/ROCKET/.test(n)) return 420;
+  if (/RIFLE|BOW|BEAM|SNIPER/.test(n)) return 380;
+  return 300;
+}
+
+// Which hostile this ally should fight. Same candidates and the same sight
+// test as before; only the ranking changed.
+function allyChooseFoe(a) {
+  let best = null, bestS = Infinity;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || e.isFriendly || e.dead || !(e.hp > 0) || !shovelActorsVisible(a, e)) continue;
+    const ex = a.x - e.x, ey = a.y - e.y;
+    let score = Math.sqrt(ex * ex + ey * ey);
+    let load = e._allyPressure || 0;
+    if (a.allyFoe === e) load--;                       // do not count yourself
+    if (load >= ALLY_FOCUS_FREE) score *= 1 + ALLY_FOCUS_PENALTY * (load - ALLY_FOCUS_FREE + 1);
+    if (e.aggroTarget === a || e.aggroTarget === player) score *= ALLY_THREAT_BONUS;
+    if (a.allyFoe === e) score *= ALLY_STICKY;
+    if (score < bestS) { bestS = score; best = e; }
+  }
+  return best;
+}
+
+// Whether a firing position is taken: another ally's chosen point, or another
+// ally standing there.
+function allySpotCrowded(a, x, y) {
+  const r2 = ALLY_SPACING * ALLY_SPACING;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const o = enemiesList[i];
+    if (!o || o === a || !o.isFriendly || o.dead || !(o.hp > 0)) continue;
+    const ep = o.allyEngage;
+    if (ep) { const dx = ep.x - x, dy = ep.y - y; if (dx * dx + dy * dy < r2) return true; }
+    const dx = o.x - x, dy = o.y - y;
+    if (dx * dx + dy * dy < r2) return true;
+  }
+  return false;
+}
+
+// A firing position on `foe` for ally `a`: preferred range (shrunk while the
+// ally could not see from its last one), on the ally's own side of the foe,
+// fanned by squad slot so the men on one target spread round it.
+function allyEngagePoint(a, foe) {
+  const R = allyPreferredRange(a) * (a.allyRangeScale || 1);
+  const base = Math.atan2(a.y - foe.y, a.x - foe.x);
+  const start = (a.allySlot || 0) % ALLY_FAN.length;
+  let fallback = null;
+  for (let k = 0; k < ALLY_FAN.length; k++) {
+    const ang = base + ALLY_FAN[(start + k) % ALLY_FAN.length];
+    const x = foe.x + Math.cos(ang) * R, y = foe.y + Math.sin(ang) * R;
+    if (typeof a.checkCol === 'function' && a.checkCol(x, y)) continue;
+    if (!fallback) fallback = { x, y };
+    if (!allySpotCrowded(a, x, y)) return { x, y };
+  }
+  return fallback || { x: foe.x + Math.cos(base) * R, y: foe.y + Math.sin(base) * R };
+}
+
+// Once per slice while fighting: refresh the firing position, and close in
+// while the target cannot be seen from where the ally is.
+function allyPlanEngagement(a, foe, canSee) {
+  if (canSee) a.allyBlindMs = 0;
+  else a.allyBlindMs = (a.allyBlindMs || 0) + 167;   // one slice is ten frames
+  if (a.allyBlindMs > 1500) { a.allyRangeScale = Math.max(0.35, (a.allyRangeScale || 1) * 0.75); a.allyBlindMs = 0; }
+  else if (canSee && (a.allyRangeScale || 1) < 1) a.allyRangeScale = Math.min(1, a.allyRangeScale + 0.05);
+  a.allyEngage = allyEngagePoint(a, foe);
+  a.allyEngageOf = foe;
+}
+
 function updateEntities() {
   if (gateAmbushIsolated()) suspendGateOverworld();
   else resumeGateOverworld();
   if (comboTimer > 0) { comboTimer--; if (comboTimer <= 0) consecutiveKills = 0; }
 
   if (doTick) {
+      if (ALLY_SQUAD_ON) allyTallyPressure();
       // Sound ages and running displacement advances even with no listeners.
       // Individual guards reuse this frame-stamped queue rather than owning it.
       stealthUpdateNoise(deltaTime);
