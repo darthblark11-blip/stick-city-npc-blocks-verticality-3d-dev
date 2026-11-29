@@ -284,6 +284,105 @@ test('batched cast shadow matches the per-part cast', () => {
   close(a, b, 1e-4, 'cast');
 });
 
+// Every blood cap a run of draws paints, as {ref, m (column-major 4x4 xyz
+// rows), color, alpha}, whether drawn one per call (uModel/uColor/uAlpha) or
+// many per call (uM/uS rows, cap meshes back to back).
+const CAP_COUNT = ASSET.meshes.cap.indices.length;
+function capsOf(draws) {
+  const out = [];
+  for (const d of draws) {
+    if (!(d.stencilOn && d.stencilFn === ENUMS.EQUAL)) continue;
+    if (d.u.has('uM') && d.vao.attribs[2]) {
+      const M = d.u.get('uM'), S = d.u.get('uS'), n = d.count / CAP_COUNT;
+      assert.equal(n, Math.floor(n), 'whole caps per draw');
+      for (let i = 0; i < n; i++) {
+        const r = M.slice(i * 12, i * 12 + 12);
+        out.push({ ref: d.stencilRef, m: [r[0], r[4], r[8], r[1], r[5], r[9], r[2], r[6], r[10], r[3], r[7], r[11]],
+                   color: S.slice(i * 4, i * 4 + 3), alpha: S[i * 4 + 3] });
+      }
+    } else {
+      const m = d.u.get('uModel');
+      out.push({ ref: d.stencilRef, m: [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10], m[12], m[13], m[14]],
+                 color: Array.from(d.u.get('uColor')), alpha: d.u.get('uAlpha')[0] });
+    }
+  }
+  return out;
+}
+// Caps on different parts never share a pixel, so compare per part, in order.
+function sameCaps(a, b) {
+  assert.equal(b.length, a.length, 'same number of caps');
+  const byRef = (list) => { const m = new Map(); for (const c of list) { if (!m.has(c.ref)) m.set(c.ref, []); m.get(c.ref).push(c); } return m; };
+  const A = byRef(a), B = byRef(b);
+  assert.deepEqual([...B.keys()].sort(), [...A.keys()].sort(), 'same parts');
+  for (const [ref, la] of A) {
+    const lb = B.get(ref);
+    assert.equal(lb.length, la.length, `part ${ref} cap count`);
+    for (let i = 0; i < la.length; i++) {
+      for (let k = 0; k < 12; k++) assert.ok(Math.abs(la[i].m[k] - lb[i].m[k]) < 1e-5, `part ${ref} cap ${i} matrix[${k}]`);
+      for (let k = 0; k < 3; k++) assert.ok(Math.abs(la[i].color[k] - lb[i].color[k]) < 1e-6, `part ${ref} cap ${i} colour`);
+      assert.ok(Math.abs(la[i].alpha - lb[i].alpha) < 1e-6, `part ${ref} cap ${i} alpha`);
+    }
+  }
+}
+function wounded(seed) {
+  const snap = soldier(seed);
+  const at = (i) => ({ x: snap.parts[i].matrix[12], y: snap.parts[i].matrix[13] });
+  snap.stains = [
+    { ...at(1), z: 0, part: 'torso1', size: 2, color: [102, 4, 14, 220] },
+    { ...at(0), z: 0, part: 'head0', size: 1, color: [120, 10, 20, 200] },
+    { ...at(1), z: 0, part: 'torso1', size: 1.5, color: [90, 0, 10, 255] },
+    { ...at(0), z: 0, part: 'head0', size: 0.8, color: [80, 0, 0] },
+  ];
+  return snap;
+}
+
+test('blood caps: one draw per wounded part, the same caps as one draw per wound', () => {
+  const snap = wounded(8);
+  const per = render('?p3dbatch=0', snap), bat = render('', snap);
+  const a = capsOf(per.gl.st.draws), b = capsOf(bat.gl.st.draws);
+  assert.ok(a.length === 4, `per-wound path drew ${a.length} caps`);
+  sameCaps(a, b);
+  const capDraws = bat.gl.st.draws.filter((d) => d.stencilOn && d.stencilFn === ENUMS.EQUAL);
+  assert.equal(capDraws.length, 2, 'one cap draw per wounded part');
+  for (const d of capDraws) assert.equal(d.cullOn, false, 'culled in the shader, like the body');
+  for (const d of capDraws) assert.equal(d.u.get('uBCullFront')[0], 0, 'back faces culled, as cullFace(BACK)');
+  for (const d of capDraws) assert.equal(d.depthMask, false);
+});
+
+test('a corpse keeps its per-part body and gets the same blood', () => {
+  const snap = wounded(11);
+  const per = loadPlayer3D('?p3dbatch=0'), bat = loadPlayer3D('');
+  per.P.noBatch = 1; bat.P.noBatch = 1;
+  assert.equal(per.P.draw(snap, per.ctx, {}), true);
+  assert.equal(bat.P.draw(snap, bat.ctx, {}), true);
+  assert.equal(bat.P.stats.batchedDraws, 0, 'body per part');
+  // Identical body draws...
+  const body = (g) => g.st.draws.filter((d) => !(d.stencilOn && d.stencilFn === ENUMS.EQUAL));
+  const pb = body(per.gl), bb = body(bat.gl);
+  assert.equal(bb.length, pb.length);
+  for (let i = 0; i < pb.length; i++) for (const k of ['uModel', 'uColor', 'uAlpha', 'uInk'])
+    assert.deepEqual(bb[i].u.get(k), pb[i].u.get(k), `body draw ${i} ${k}`);
+  // ...and the same caps.
+  sameCaps(capsOf(per.gl.st.draws), capsOf(bat.gl.st.draws));
+});
+
+test('a wound\'s surface height is remembered only while its part has not moved', () => {
+  const { P, ctx } = loadPlayer3D('');
+  const snap = wounded(12);
+  P.noBatch = 1;
+  P.draw(snap, ctx, {});
+  const first = P.stats.stainSurfaceHits || 0;
+  P.draw(snap, ctx, {});
+  assert.equal((P.stats.stainSurfaceHits || 0) - first, 4, 'all four reused while still');
+  snap.parts[1].matrix[14] += 0.5;                     // the torso moved
+  const before = P.stats.stainSurfaceHits;
+  P.draw(snap, ctx, {});
+  // The two head wounds are reused; of the two torso wounds -- both at the
+  // same point -- the first is recomputed against the new matrix and the
+  // second reuses that fresh answer (identical inputs, identical height).
+  assert.equal(P.stats.stainSurfaceHits - before, 3, 'head wounds reused, torso recomputed once');
+});
+
 test('wounded figures are batched and their blood caps match the per-part path', () => {
   const snap = soldier(5);
   // Wounds on two parts, two on the torso; positions inside each part's mesh
@@ -296,23 +395,17 @@ test('wounded figures are batched and their blood caps match the per-part path',
   ];
   const per = render('?p3dbatch=0', snap), bat = render('', snap);
   assert.equal(bat.P.stats.batchedDraws, 1, 'wounded figure took the batch path');
-  const caps = (draws) => draws.filter((d) => d.stencilOn && d.stencilFn === ENUMS.EQUAL);
-  const a = caps(per.gl.st.draws), b = caps(bat.gl.st.draws);
+  const a = capsOf(per.gl.st.draws), b = capsOf(bat.gl.st.draws);
   assert.ok(a.length >= 2, `per-part path drew ${a.length} caps`);
-  assert.equal(b.length, a.length, 'same caps');
-  for (let i = 0; i < a.length; i++) {
-    for (const k of ['uModel', 'uColor', 'uAlpha'])
-      assert.deepEqual(b[i].u.get(k), a[i].u.get(k), `cap ${i} ${k}`);
-    assert.equal(b[i].stencilRef, a[i].stencilRef, `cap ${i} part id`);
-    assert.equal(b[i].count, a[i].count);
-  }
+  sameCaps(a, b);
   // The batch path marks each wounded part once, colour off, with its id.
   const marks = bat.gl.st.draws.filter((d) => d.colorOn === false);
   assert.deepEqual(marks.map((d) => d.stencilRef).sort(), [1 % 254 + 1, 0 % 254 + 1].sort());
   for (const m of marks) assert.equal(m.stencilFn, ENUMS.ALWAYS);
-  // ...and the shared uniforms the caps read were set on the per-part program.
-  for (const k of ['uBounds', 'uDepth', 'uView', 'uLight', 'uBands'])
-    assert.deepEqual(b[0].u.get(k), a[0].u.get(k), `cap sees ${k}`);
+  // ...and the cap draws see the same view and light as the per-part caps.
+  const capDraw = (g) => g.st.draws.find((d) => d.stencilOn && d.stencilFn === ENUMS.EQUAL);
+  for (const k of ['uBounds', 'uDepth', 'uView', 'uLight', 'uBands', 'uThresholds', 'uShadeContrast', 'uTint'])
+    assert.deepEqual(capDraw(bat.gl).u.get(k), capDraw(per.gl).u.get(k), `cap sees ${k}`);
 });
 
 test('oversized figures fall back to the per-part path', () => {
