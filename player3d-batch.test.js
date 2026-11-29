@@ -62,7 +62,8 @@ function mockGL() {
     drawElements: (mode, count, type, offset) => {
       st.draws.push({ program: st.program, vao: st.vao, count, type, offset,
                       u: new Map([...st.program.u].map(([k, v]) => [k, Array.from(v)])),
-                      frontFace: st.frontFace, cull: st.cull, cullOn: st.cullOn, depthMask: st.depthMask });
+                      frontFace: st.frontFace, cull: st.cull, cullOn: st.cullOn, depthMask: st.depthMask,
+                      colorOn: st.colorOn, stencilOn: st.stencil, stencilFn: st.stencilFn, stencilRef: st.stencilRef });
     },
   };
   const setU = (loc, v) => { if (loc) loc.p.u.set(loc.name, Float32Array.from(v)); };
@@ -72,9 +73,12 @@ function mockGL() {
     gl[n] = (loc, v, off, len) => setU(loc, Array.from(v).slice(off || 0, len ? (off || 0) + len : undefined));
   gl.uniformMatrix4fv = (loc, t, v) => setU(loc, v);
   gl.uniformMatrix3fv = (loc, t, v) => setU(loc, v);
-  for (const n of ['viewport', 'colorMask', 'stencilMask', 'clearColor', 'clearDepth', 'clearStencil', 'clear',
-                   'scissor', 'depthFunc', 'blendEquation', 'blendFuncSeparate', 'stencilOp', 'stencilFunc',
-                   'pixelStorei'])
+  st.colorOn = true;
+  gl.colorMask = (r) => { st.colorOn = r; };
+  gl.stencilFunc = (fn, ref) => { st.stencilFn = fn; st.stencilRef = ref; };
+  for (const n of ['viewport', 'stencilMask', 'clearColor', 'clearDepth', 'clearStencil', 'clear',
+                   'scissor', 'depthFunc', 'blendEquation', 'blendFuncSeparate', 'stencilOp',
+                   'pixelStorei', 'polygonOffset'])
     gl[n] = () => {};
   return gl;
 }
@@ -280,12 +284,38 @@ test('batched cast shadow matches the per-part cast', () => {
   close(a, b, 1e-4, 'cast');
 });
 
-test('wounded figures and oversized figures fall back to the per-part path', () => {
+test('wounded figures are batched and their blood caps match the per-part path', () => {
   const snap = soldier(5);
-  snap.stains = [{ x: 0, y: 0, z: 0, part: 'torso1', size: 2, color: [102, 4, 14, 220] }];
-  const w = render('', snap);
-  assert.equal(w.P.stats.batchedDraws, 0);
-  assert.equal(w.P.stats.unbatchedDraws, 1);
+  // Wounds on two parts, two on the torso; positions inside each part's mesh
+  // so stainSurface() finds a surface.
+  const at = (i) => ({ x: snap.parts[i].matrix[12], y: snap.parts[i].matrix[13] });
+  snap.stains = [
+    { ...at(1), z: 0, part: 'torso1', size: 2, color: [102, 4, 14, 220] },
+    { ...at(1), z: 0, part: 'torso1', size: 1.5, color: [90, 0, 10, 255] },
+    { ...at(0), z: 0, part: 'head0', size: 1, color: [120, 10, 20, 200] },
+  ];
+  const per = render('?p3dbatch=0', snap), bat = render('', snap);
+  assert.equal(bat.P.stats.batchedDraws, 1, 'wounded figure took the batch path');
+  const caps = (draws) => draws.filter((d) => d.stencilOn && d.stencilFn === ENUMS.EQUAL);
+  const a = caps(per.gl.st.draws), b = caps(bat.gl.st.draws);
+  assert.ok(a.length >= 2, `per-part path drew ${a.length} caps`);
+  assert.equal(b.length, a.length, 'same caps');
+  for (let i = 0; i < a.length; i++) {
+    for (const k of ['uModel', 'uColor', 'uAlpha'])
+      assert.deepEqual(b[i].u.get(k), a[i].u.get(k), `cap ${i} ${k}`);
+    assert.equal(b[i].stencilRef, a[i].stencilRef, `cap ${i} part id`);
+    assert.equal(b[i].count, a[i].count);
+  }
+  // The batch path marks each wounded part once, colour off, with its id.
+  const marks = bat.gl.st.draws.filter((d) => d.colorOn === false);
+  assert.deepEqual(marks.map((d) => d.stencilRef).sort(), [1 % 254 + 1, 0 % 254 + 1].sort());
+  for (const m of marks) assert.equal(m.stencilFn, ENUMS.ALWAYS);
+  // ...and the shared uniforms the caps read were set on the per-part program.
+  for (const k of ['uBounds', 'uDepth', 'uView', 'uLight', 'uBands'])
+    assert.deepEqual(b[0].u.get(k), a[0].u.get(k), `cap sees ${k}`);
+});
+
+test('oversized figures fall back to the per-part path', () => {
   const big = soldier(6);
   while (big.parts.length <= 48) big.parts.push({ ...big.parts[3], part: 'extra' + big.parts.length });
   const b = render('', big);

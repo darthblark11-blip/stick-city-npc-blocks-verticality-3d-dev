@@ -79712,10 +79712,13 @@ void main() {
   // exactly; the fragment shader is the same source with uColor/uAlpha read
   // from flat varyings, so the pixels are the per-part path's.
   //
-  // Not batched, and drawn exactly as before: a figure with wounds (the
-  // per-part stencil the blood caps need), one with more parts or colour
-  // slots than the arrays hold (the refined player), and everything when the
-  // batch program fails to build. ?p3dbatch=0 turns it off for comparison.
+  // A wounded figure is batched too: its blood caps need each wounded part's
+  // id in the stencil, which one draw cannot write, so after the batched body
+  // only the wounded parts are drawn again, colour off, to mark it (see
+  // markStainParts), and the caps follow exactly as before. Not batched: a
+  // figure with more parts or colour slots than the arrays hold (the refined
+  // player), and everything when the batch program fails to build.
+  // ?p3dbatch=0 turns it off for comparison.
   const BATCH_MAX_PARTS=48,BATCH_MAX_SLOTS=80,BATCH_MAX_GEOMETRIES=64;
   const batchVertexSource=`#version 300 es
 precision highp float;
@@ -79821,13 +79824,11 @@ void main() {
     batchGeometry.clear();batchProgram=null;batchUniforms=null;stats.batchGeometries=0;
   }
 
-  // Whether this draw can go through the batch path at all. The cast pass
-  // never marks parts, so wounds only rule out the body passes.
+  // Whether this draw can go through the batch path at all.
   function batchable(snapshot,options) {
     if(!batchProgram||!api.batch)return false;
     const parts=snapshot.parts;
     if(parts.length>BATCH_MAX_PARTS)return false;
-    if(!options.cast&&snapshot.stains&&snapshot.stains.length)return false;
     let slots=0;
     for(let i=0;i<parts.length;i++){
       const mesh=meshes[parts[i].mesh];
@@ -80034,6 +80035,38 @@ void main() {
     return top;
   }
 
+  // The per-part path writes each part's id into the stencil as it draws, so
+  // a blood cap (stencil EQUAL its part) stays on the part's visible surface.
+  // After a batched body only the parts that carry a wound are drawn again,
+  // per part, colour and depth writes off, depth-tested against the body just
+  // drawn -- pulled forward by a polygon offset so the same surface passes
+  // where the two vertex shaders round differently -- which marks exactly
+  // where that part is the visible one.
+  function markStainParts(snapshot,options) {
+    const parts=snapshot.parts;
+    gl.colorMask(false,false,false,false);gl.depthMask(false);
+    gl.enable(gl.STENCIL_TEST);gl.stencilMask(255);gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE);
+    gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(-1,-4);
+    gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);
+    gl.uniform1f(uniforms.uInk,0);gl.uniform1f(uniforms.uOutline,0);gl.uniform1f(uniforms.uAlpha,1);
+    const marked=markScratch;marked.length=0;
+    for(const stain of snapshot.stains) {
+      const partIndex=parts.findIndex(p=>(p.part||p.name||p.mesh)===(stain.part||'torso'));
+      if(partIndex<0||marked.indexOf(partIndex)>=0)continue;
+      marked.push(partIndex);
+      const part=parts[partIndex],mesh=meshes[part.mesh];
+      if(!mesh||!selected(part,options)||!validMatrix(part.matrix))continue;
+      const determinant=normalMatrix(part.matrix);if(!determinant)continue;
+      gl.frontFace(determinant<0?gl.CCW:gl.CW);
+      gl.uniformMatrix4fv(uniforms.uModel,false,part.matrix);gl.uniformMatrix3fv(uniforms.uNormal,false,normal);
+      gl.stencilFunc(gl.ALWAYS,partIndex%254+1,255);
+      gl.bindVertexArray(mesh.vao);
+      gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);stats.gpuDrawCalls++;stats.stainMarks=(stats.stainMarks||0)+1;
+    }
+    gl.disable(gl.POLYGON_OFFSET_FILL);gl.colorMask(true,true,true,true);
+  }
+  const markScratch=[];
+
   function drawStains(snapshot,options) {
     const cap=meshes.cap;if(!cap||!snapshot.stains||!snapshot.stains.length)return;
     gl.enable(gl.STENCIL_TEST);gl.stencilMask(0);gl.stencilOp(gl.KEEP,gl.KEEP,gl.KEEP);
@@ -80103,25 +80136,33 @@ void main() {
       gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_ADD);
       gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
       gl.disable(gl.STENCIL_TEST);gl.disable(gl.POLYGON_OFFSET_FILL);
-      gl.uniform4f(U.uBounds,x,y,1/w,1/h);
-      gl.uniform2f(U.uDepth,minZ,1/Math.max(.1,maxZ-minZ));
-      gl.uniform4f(U.uView,view.offsetX,view.offsetY,view.invH,view.pivotZ);
       const cast=options.cast||null,shade=options.shade||null;
-      if(shade) {
-        gl.uniform3f(U.uTint,shade.tint[0],shade.tint[1],shade.tint[2]);
-        gl.uniform4fv(U.uShadeBox,shade.boxes);gl.uniform1fv(U.uShadeTop,shade.tops);
-        gl.uniform3f(U.uShadeDir,shade.dir[0],shade.dir[1],shade.dir[2]);
-        gl.uniform1f(U.uShadeSoft,shade.soft);gl.uniform1f(U.uShadeGround,cast?1:0);
-        if(shade.spans){gl.uniform4fv(U.uShadeDisc,shade.discs);gl.uniform2fv(U.uShadeSpan,shade.spans);
-          gl.uniform1f(U.uShadeLeaf,shade.leaf);}
-        else gl.uniform2fv(U.uShadeSpan,noShadeSpans);
-      } else {
-        gl.uniform3f(U.uTint,1,1,1);gl.uniform1fv(U.uShadeTop,noShadeTops);gl.uniform2fv(U.uShadeSpan,noShadeSpans);
-        gl.uniform3f(U.uShadeDir,1,1,1);gl.uniform1f(U.uShadeSoft,1);gl.uniform1f(U.uShadeGround,cast?1:0);
-      }
       const light=sampleLighting(snapshot,transform,options.lighting);
-      gl.uniform3fv(U.uLight,light.direction);
-      gl.uniform1f(U.uShadeContrast,cast?0:light.contrast);
+      const toon=source.toon||emptyOptions,bands=toon.bands||defaultBands,thresholds=toon.thresholds||defaultThresholds;
+      // Everything both programs read, so a wounded figure's blood caps (drawn
+      // by the per-part program after a batched body) see the same frame.
+      const setCommon=U=>{
+        gl.uniform4f(U.uBounds,x,y,1/w,1/h);
+        gl.uniform2f(U.uDepth,minZ,1/Math.max(.1,maxZ-minZ));
+        gl.uniform4f(U.uView,view.offsetX,view.offsetY,view.invH,view.pivotZ);
+        if(shade) {
+          gl.uniform3f(U.uTint,shade.tint[0],shade.tint[1],shade.tint[2]);
+          gl.uniform4fv(U.uShadeBox,shade.boxes);gl.uniform1fv(U.uShadeTop,shade.tops);
+          gl.uniform3f(U.uShadeDir,shade.dir[0],shade.dir[1],shade.dir[2]);
+          gl.uniform1f(U.uShadeSoft,shade.soft);gl.uniform1f(U.uShadeGround,cast?1:0);
+          if(shade.spans){gl.uniform4fv(U.uShadeDisc,shade.discs);gl.uniform2fv(U.uShadeSpan,shade.spans);
+            gl.uniform1f(U.uShadeLeaf,shade.leaf);}
+          else gl.uniform2fv(U.uShadeSpan,noShadeSpans);
+        } else {
+          gl.uniform3f(U.uTint,1,1,1);gl.uniform1fv(U.uShadeTop,noShadeTops);gl.uniform2fv(U.uShadeSpan,noShadeSpans);
+          gl.uniform3f(U.uShadeDir,1,1,1);gl.uniform1f(U.uShadeSoft,1);gl.uniform1f(U.uShadeGround,cast?1:0);
+        }
+        gl.uniform3fv(U.uLight,light.direction);
+        gl.uniform1f(U.uShadeContrast,cast?0:light.contrast);
+        gl.uniform3f(U.uBands,bands[0],bands[1],bands[2]);
+        gl.uniform2f(U.uThresholds,thresholds[0],thresholds[1]);
+      };
+      setCommon(U);
       if(cast) {
         drawPass(snapshot,options,2,0);gl.bindVertexArray(null);gl.depthMask(true);
         if(pipeline.validation==='failed')return false;
@@ -80159,11 +80200,14 @@ void main() {
         if(typeof profSub==='function')profSub('p3d.cast',now()-started);
         return true;
       }
-      const toon=source.toon||emptyOptions,bands=toon.bands||defaultBands,thresholds=toon.thresholds||defaultThresholds;
-      gl.uniform3f(U.uBands,bands[0],bands[1],bands[2]);
-      gl.uniform2f(U.uThresholds,thresholds[0],thresholds[1]);
       if(outline) drawPass(snapshot,options,1,outline);
-      drawPass(snapshot,options,0,0);if(!batched)drawStains(snapshot,options);gl.bindVertexArray(null);gl.depthMask(true);
+      drawPass(snapshot,options,0,0);
+      if(!batched)drawStains(snapshot,options);
+      else if(snapshot.stains&&snapshot.stains.length&&meshes.cap){
+        gl.useProgram(program);setCommon(uniforms);
+        markStainParts(snapshot,options);drawStains(snapshot,options);
+      }
+      gl.bindVertexArray(null);gl.depthMask(true);
       stats.lastGpuDrawCalls=stats.gpuDrawCalls-callsBefore;stats.lastSubmitMs=now()-submitStarted;
       // Transparent snapshots (including alpha below RGBA8 precision) can
       // legitimately be empty. Wait for a visible selection before checking.
