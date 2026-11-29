@@ -58172,6 +58172,8 @@ function _cfsWallJob(b, wall, plane, q, n, ox, oy, A, k, model) {
   let job = _cfsJobs[_cfsJobN];
   if (!job) job = _cfsJobs[_cfsJobN] = { caps: new Float32Array(8 * 28), quad: new Float32Array(8) };
   _cfsJobN++;
+  // A body's wall shadow is drawn later, outside its own draw: remember.
+  job.noBatch = typeof Player3D !== 'undefined' && Player3D && Player3D.noBatch > 0;
   job.model = model || null;
   if (!model) job.caps.set(_cfsCaps);
   job.n = n; job.ox = ox; job.oy = oy; job.A = A; job.k = k;
@@ -58301,7 +58303,9 @@ function celFigureWallFlush(depth) {
         _celCastOpts.resolutionScale = 0.5;
         { const c = celShadowRGB(job.ox, job.oy); CEL_CAST_COLOR[0] = c[0] / 255; CEL_CAST_COLOR[1] = c[1] / 255; CEL_CAST_COLOR[2] = c[2] / 255; }
         ctx.globalAlpha = job.A;
-        Player3D.draw(job.model.snapshot, ctx, _celCastOpts);
+        if (job.noBatch) Player3D.noBatch++;
+        try { Player3D.draw(job.model.snapshot, ctx, _celCastOpts); }
+        finally { if (job.noBatch) Player3D.noBatch--; }
       }
       job.model = null;
     } else _cfsPaint(ctx, job.caps, job.n, job.ox, job.oy, job.A, job.fine, job.ox, job.oy);
@@ -79322,7 +79326,7 @@ void main() {
   const lightDirection=new Float32Array(3),localKeys=new Array(4),localWeights=new Float64Array(4);
   const lighting={sunWeight:0,localWeight:0,contrast:1,direction:lightDirection,localSources:0};
   const now = () => typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
-  const api = { enabled:true, batch:true, maxSize:1024, stats, ensure, draw, validateAsset, dispose,
+  const api = { enabled:true, batch:true, noBatch:0, maxSize:1024, stats, ensure, draw, validateAsset, dispose,
     sampleLighting,
     requestValidation(){
       if(lost||!program)return false;
@@ -79839,7 +79843,10 @@ void main() {
 
   // Whether this draw can go through the batch path at all.
   function batchable(snapshot,options) {
-    if(!batchProgram||!api.batch)return false;
+    // Bodies keep the per-part path, exactly as they were drawn before
+    // batching existed: player3DCorpseRender() and the falling body's cast
+    // shadow raise api.noBatch around their draws.
+    if(!batchProgram||!api.batch||api.noBatch>0)return false;
     const parts=snapshot.parts;
     if(parts.length>BATCH_MAX_PARTS)return false;
     let slots=0;
@@ -80619,7 +80626,9 @@ function player3DFallRenderOptions(r, c, snapshot) {
   if(typeof celFigureCast3D==='function'&&!(c.fall&&c.fall.done)&&!c.isSwordHalf) {
     const s=c.fall3D,actor=s.castActor||(s.castActor={x:0,y:0});
     actor.x=c.x;actor.y=c.y;
+    Player3D.noBatch++;
     try{shade=celFigureCast3D(actor,snapshot,ctx,{});}catch(_){shade=null;}
+    finally{Player3D.noBatch--;}
   }
   return shade?{view:true,shade}:{view:true};
 }
@@ -81084,7 +81093,12 @@ function player3DCorpsePartIs(p, region) {
 
 function player3DCorpseRender(r, snapshot, options) {
   if(_player3DCorpseOrigin)snapshot={...snapshot,worldOrigin:_player3DCorpseOrigin};
-  return !snapshot.parts.length || Player3D.draw(snapshot,r.drawingContext,options||_player3DCorpseView||{});
+  if(!snapshot.parts.length)return true;
+  // Corpses are drawn per part, never batched: the original look of a body
+  // on the ground is kept exactly (see Player3D batchable()).
+  Player3D.noBatch++;
+  try { return Player3D.draw(snapshot,r.drawingContext,options||_player3DCorpseView||{}); }
+  finally { Player3D.noBatch--; }
 }
 
 function player3DCorpseDecals(r,c,snapshot) {
