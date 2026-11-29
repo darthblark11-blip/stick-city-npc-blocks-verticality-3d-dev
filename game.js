@@ -10530,6 +10530,7 @@ function profSub(name, ms) {
 function profEndFrame() {
   if (!FrameProf.live) return;
   FrameProf.live = false;
+  FrameProf.sceneEnd = _profNow();
   const P = FrameProf;
   const dt = (typeof deltaTime === 'number' && deltaTime > 0 && deltaTime < 1000) ? deltaTime : 16.7;
   P.frames++; P.dtAcc += dt; if (dt > P.worst) P.worst = dt;
@@ -10568,6 +10569,12 @@ function draw() {
   handleControllerUIInput();
   drawGameFrame();
   drawControllerUIFocus();
+  // Everything after the scene -- HUD, menus, sticks -- counted as its own
+  // lap, so what is left of the frame is the browser and the GPU.
+  if (FrameProf.sceneEnd) {
+    FrameProf.acc.hud = (FrameProf.acc.hud || 0) + (_profNow() - FrameProf.sceneEnd);
+    FrameProf.sceneEnd = 0;
+  }
 }
 function drawGameFrame() {
   updateUndergroundRoute(typeof deltaTime==='number'?deltaTime:16.67);
@@ -81038,6 +81045,11 @@ function player3DCorpseSkeleton(c, options = {}) {
 }
 
 function player3DCorpsePose(c, options = {}) {
+  if (!FrameProf.live) return _player3DCorpsePoseImpl(c, options);
+  const t0 = _profNow();
+  try { return _player3DCorpsePoseImpl(c, options); } finally { profSub('corpse.pose', _profNow() - t0); }
+}
+function _player3DCorpsePoseImpl(c, options = {}) {
   const scale=options.scale===undefined?(typeof RAG_SCALE==='number'?RAG_SCALE:.8):options.scale;
   const floorFn=options.floorHeightFn!==undefined?options.floorHeightFn:corpseFloorHeightFn(c);
   const pose=player3DCorpseSkeleton(c,{...options,floorHeightFn:floorFn});
@@ -81076,6 +81088,11 @@ function player3DCorpseRender(r, snapshot, options) {
 }
 
 function player3DCorpseDecals(r,c,snapshot) {
+  if (!FrameProf.live) return _player3DCorpseDecalsImpl(r,c,snapshot);
+  const t0 = _profNow();
+  try { return _player3DCorpseDecalsImpl(r,c,snapshot); } finally { profSub('corpse.decals', _profNow() - t0); }
+}
+function _player3DCorpseDecalsImpl(r,c,snapshot) {
   r.push();r.noStroke();
   try{
     const playerSockets=c&&c.id&&c.id.isPlayer&&snapshot&&snapshot.sockets?snapshot.sockets:null;
@@ -81099,6 +81116,11 @@ function player3DCorpseDecals(r,c,snapshot) {
 }
 
 function player3DCorpseSpray(r,c,snapshot) {
+  if (!FrameProf.live) return _player3DCorpseSprayImpl(r,c,snapshot);
+  const t0 = _profNow();
+  try { return _player3DCorpseSprayImpl(r,c,snapshot); } finally { profSub('corpse.spray', _profNow() - t0); }
+}
+function _player3DCorpseSprayImpl(r,c,snapshot) {
   if(!c.spray&&!c.headSpatter)return;
   const yaw=c.fall?figureFallYaw(c.fall,c.rag):(c.aA||0)+(c.rag&&c.rag.ang||0);
   const co=Math.cos(yaw),si=Math.sin(yaw),sc=typeof RAG_SCALE==='number'?RAG_SCALE:.8;
