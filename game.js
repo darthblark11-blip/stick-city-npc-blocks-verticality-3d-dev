@@ -64896,6 +64896,7 @@ const GLRIG_SHED_MSG = 'stood down: frame budget';
 // rig was not the problem and it comes back on, at its cheapest tier, and is
 // left alone for a while (holdFor, doubling) before it is asked again.
 const GLRIG_TRIAL_FRAMES = 120;
+const _glRigSync = typeof location !== 'undefined' && /[?&]rigsync=1\b/.test(location.search || '');
 const GLRIG_TRIAL_GAIN = 0.85;
 
 // Ray march budget for the directional pass. Steps grow geometrically, so 28
@@ -66459,6 +66460,9 @@ function glRigClock() {
 }
 
 function glRigWatchdog() {
+  // ?rigsync=1 is a measuring mode that slows every frame on purpose: the rig
+  // must stay on, at whatever tier it is, or there is nothing to measure.
+  if (_glRigSync) return;
   const dt = (typeof deltaTime === 'number' && deltaTime > 0) ? deltaTime : 16;
   // WEIGHTED BY HOW LONG THE FRAME TOOK, NOT COUNTED. Frames were the wrong
   // unit: at twelve frames a second, ninety "slow frames" is seven and a half
@@ -66779,9 +66783,22 @@ function glRigFrame() {
   // the final composite is full size.
   const LW = GLRig.lw || W, LH = GLRig.lh || H;
 
+  // Per-stage timing for the frame profiler (rig.* subsections). The CPU
+  // side of these stages is small; what they cost is GPU and cross-context
+  // copies, which land wherever the browser next has to wait. ?rigsync=1 makes
+  // the rig wait for the GPU after every stage (gl.finish), so each stage is
+  // charged its own cost -- the frame gets slower, the breakdown honest.
+  let _rt = FrameProf.live ? _profNow() : 0;
+  const rigMark = (name) => {
+    if (!_rt) return;
+    if (_glRigSync) gl.finish();
+    const t = _profNow(); profSub('rig.' + name, t - _rt); _rt = t;
+  };
   try {
     // --- G-buffer -----------------------------------------------------------
+    if (_rt && _glRigSync) { gl.finish(); _rt = _profNow(); }
     glRigPaintHeight();
+    rigMark('paintHeight');
 
     gl.bindVertexArray(GLRig.vao);
     gl.disable(gl.DEPTH_TEST);
@@ -66795,11 +66812,13 @@ function glRigFrame() {
     gl.bindTexture(gl.TEXTURE_2D, GLRig.tex.diffuse);
     glRigUploadCanvas(gl, GLRig.tex.diffuse, GLRig.host);
     GLRig.boundTex[0] = GLRig.tex.diffuse;
+    rigMark('uploadFrame');
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, GLRig.tex.height);
     glRigUploadCanvas(gl, GLRig.tex.height, GLRig.hgt.canvas || GLRig.hgt.elt);
     GLRig.boundTex[1] = GLRig.tex.height;
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    rigMark('uploadHeight');
 
     // --- scene terms --------------------------------------------------------
     const underground = currentLevel === 9;
@@ -66841,6 +66860,7 @@ function glRigFrame() {
     gl.uniform1f(p._u.uRelief, relief);
     gl.uniform1f(p._u.uAtlasMix, GLRig.atlasMix || 0);
     glRigDraw(gl, p, GLRIG_FULL);
+    rigMark('normal');
 
     // --- pass 2: ambient + sun, with the heightmap ray march ----------------
     p = GLRig.prog.sun;
@@ -66906,6 +66926,7 @@ function glRigFrame() {
     gl.uniform1f(p._u.uSpec, 0.85 * key * (0.35 + 0.65 * sh));
     gl.uniform1f(p._u.uShine, 26);
     glRigDraw(gl, p, GLRIG_FULL);
+    rigMark('sun');
 
     // --- pass 3: batched local lights (shadow-capped polar + single-bind composite) ---
     const lights = glRigGatherLights();
@@ -67045,6 +67066,7 @@ function glRigFrame() {
     // --- pass 4: composite --------------------------------------------------
     // Haze folded in here rather than run as its own full-screen pass, exactly
     // as drawLightPass() does it -- one composite instead of two.
+    rigMark('lamps');
     const hazeA = fog ? (fog[3] / 255) * (0.34 + 0.66 * night) : 0;
     const vignette = (underground ? .12 : .26) * night;
 
@@ -67079,6 +67101,7 @@ function glRigFrame() {
     // Not onto the page. Everything after this line in draw() -- the HUD, the
     // sticks, the cutscene bars -- is painted on the p5 canvas, and a GL canvas
     // stacked on top of it would bury all of them.
+    rigMark('composite');
     const ctx = drawingContext;
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
@@ -67086,6 +67109,8 @@ function glRigFrame() {
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(GLRig.canvas, 0, 0, width, height);
     ctx.restore();
+    if (_rt && _glRigSync && typeof ctx.getImageData === 'function') ctx.getImageData(0, 0, 1, 1);
+    rigMark('blitBack');
 
     // The rig has taken the haze, so drawBiomeScreenLayer() must not lay it
     // down a second time. Same contract drawLightPass() has with that pass.
@@ -79686,7 +79711,7 @@ void main() {
   // per-part stencil the blood caps need), one with more parts or colour
   // slots than the arrays hold (the refined player), and everything when the
   // batch program fails to build. ?p3dbatch=0 turns it off for comparison.
-  const BATCH_MAX_PARTS=48,BATCH_MAX_SLOTS=80,BATCH_MAX_GEOMETRIES=40;
+  const BATCH_MAX_PARTS=48,BATCH_MAX_SLOTS=80,BATCH_MAX_GEOMETRIES=64;
   const batchVertexSource=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPosition;
@@ -79702,10 +79727,12 @@ out vec3 vNormal;
 out vec3 vPos;
 flat out vec3 vBColor;
 flat out float vBAlpha;
+flat out float vBNeg;
 void main() {
   vec4 slot = uS[int(aRef.y + 0.5)];
   vBColor = slot.rgb;
   vBAlpha = slot.a;
+  vBNeg = 0.0;
   if (slot.a < 0.0) {
     vNormal = vec3(0.0, 0.0, 1.0); vPos = vec3(0.0);
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -79715,7 +79742,9 @@ void main() {
   vec4 r0 = uM[k], r1 = uM[k + 1], r2 = uM[k + 2];
   vec3 a = vec3(r0.x, r1.x, r2.x), b = vec3(r0.y, r1.y, r2.y), c = vec3(r0.z, r1.z, r2.z);
   vec3 bc = cross(b, c);
-  mat3 normalM = mat3(bc, cross(c, a), cross(a, b)) / dot(a, bc);
+  float det = dot(a, bc);
+  vBNeg = det < 0.0 ? 1.0 : 0.0;
+  mat3 normalM = mat3(bc, cross(c, a), cross(a, b)) / det;
   vec3 n = normalize(normalM * aNormal);
   vec4 q = vec4(aPosition, 1.0);
   vec3 p = vec3(dot(r0, q), dot(r1, q), dot(r2, q)) + n * uOutline;
@@ -79733,7 +79762,7 @@ void main() {
   let batchProgram=null,batchUniforms=null,batchFailure='';
   const batchGeometry=new Map();
   const batchM=new Float32Array(BATCH_MAX_PARTS*12),batchS=new Float32Array(BATCH_MAX_SLOTS*4);
-  const batchNeg=new Uint8Array(BATCH_MAX_PARTS),batchSkip=new Uint8Array(BATCH_MAX_PARTS);
+  const batchSkip=new Uint8Array(BATCH_MAX_PARTS);
   stats.batchedDraws=0;stats.unbatchedDraws=0;stats.batchGeometries=0;
   const batchWanted=!(typeof location!=='undefined'&&/[?&]p3dbatch=0\b/.test(location.search||''));
 
@@ -79743,8 +79772,15 @@ void main() {
   function batchFragment(text) {
     const col=/^uniform vec3 uColor;$/m,alpha=/^uniform float uAlpha;$/m;
     if(!col.test(text)||!alpha.test(text))return null;
+    const main=/void main\(\) \{/;
+    if(!main.test(text))return null;
+    // Face culling, per part. The per-part path flips gl.frontFace for a
+    // mirrored part; one draw cannot, so culling is off and the same test is
+    // made here: a fragment is on its part's front when it faces the CW front
+    // XOR the part is mirrored, and the pass culls fronts (outline) or backs.
     return text.replace(col,'flat in vec3 vBColor;\n#define uColor vBColor')
-      .replace(alpha,'flat in float vBAlpha;\n#define uAlpha vBAlpha');
+      .replace(alpha,'flat in float vBAlpha;\nflat in float vBNeg;\nuniform float uBCullFront;\n#define uAlpha vBAlpha')
+      .replace(main,'void main() {\n  if ((gl_FrontFacing != (vBNeg > 0.5)) == (uBCullFront > 0.5)) discard;');
   }
   function buildBatchProgram(activeFragment) {
     batchProgram=null;batchUniforms=null;batchFailure='';
@@ -79761,9 +79797,9 @@ void main() {
       gl.linkProgram(made);gl.deleteShader(v);gl.deleteShader(f);
       if(!gl.getProgramParameter(made,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(made)||'link failed');
       const U={};
-      for(const name of ['uM','uS','uBounds','uDepth','uView','uOutline','uLight','uBands','uThresholds','uShadeContrast','uInk','uTint','uShadeBox','uShadeTop','uShadeDir','uShadeSoft','uShadeGround','uShadeDisc','uShadeSpan','uShadeLeaf'])
+      for(const name of ['uM','uS','uBCullFront','uBounds','uDepth','uView','uOutline','uLight','uBands','uThresholds','uShadeContrast','uInk','uTint','uShadeBox','uShadeTop','uShadeDir','uShadeSoft','uShadeGround','uShadeDisc','uShadeSpan','uShadeLeaf'])
         U[name]=gl.getUniformLocation(made,name);
-      if(!U.uM||!U.uS)throw Error('batch arrays were optimised away');
+      if(!U.uM||!U.uS||!U.uBCullFront)throw Error('batch uniforms were optimised away');
       batchProgram=made;batchUniforms=U;stats.programCreates++;
     } catch(error) {
       if(made)gl.deleteProgram(made);
@@ -79809,11 +79845,11 @@ void main() {
   function det3(m){
     return m[0]*(m[5]*m[10]-m[6]*m[9])-m[4]*(m[1]*m[10]-m[2]*m[9])+m[8]*(m[1]*m[6]-m[2]*m[5]);
   }
-  // Merged geometry for one sequence of (mesh, mirrored) parts. A mirrored
-  // part's triangles are stored with their winding reversed, so the whole
-  // figure is drawn with the unmirrored front face (the per-part path flips
-  // gl.frontFace instead). Each material group gets its own copy of the
-  // vertices it uses, so a vertex belongs to exactly one colour slot.
+  // Merged geometry for one sequence of meshes -- mirroring is not part of
+  // it (the fragment shader culls per part), so a figure turning round or a
+  // shadow thrown the other way reuses the same buffers. Each material group
+  // gets its own copy of the vertices it uses, so a vertex belongs to exactly
+  // one colour slot.
   function batchGeometryFor(parts,key) {
     let g=batchGeometry.get(key);
     if(g){batchGeometry.delete(key);batchGeometry.set(key,g);return g;}
@@ -79823,13 +79859,13 @@ void main() {
     let v=0,t=0,slot=0;
     for(let i=0;i<parts.length;i++){
       const mesh=meshes[parts[i].mesh];if(!mesh)continue;
-      const G=mesh.geometry,P=G.positions,N=G.normals,I=G.indices,neg=batchNeg[i]===1;
+      const G=mesh.geometry,P=G.positions,N=G.normals,I=G.indices;
       const remap=new Int32Array(P.length/3);
       for(const group of mesh.groups){
         remap.fill(-1);
         for(let j=group.start;j<group.start+group.count;j+=3){
           for(let k=0;k<3;k++){
-            const src=I[j+(neg?(k===0?0:3-k):k)];
+            const src=I[j+k];
             let dst=remap[src];
             if(dst<0){
               dst=remap[src]=v;
@@ -79872,20 +79908,18 @@ void main() {
     const cast=ink===2?options.cast:null;
     if(cast)ink=0;
     gl.uniform1f(U.uInk,ink);gl.uniform1f(U.uOutline,outline);
-    gl.cullFace(ink?gl.FRONT:gl.BACK);gl.depthMask(!ink);
+    gl.disable(gl.CULL_FACE);gl.uniform1f(U.uBCullFront,ink?1:0);gl.depthMask(!ink);
     gl.disable(gl.STENCIL_TEST);gl.frontFace(gl.CW);
     let key='',any=false;
     for(let i=0;i<parts.length;i++){
       const part=parts[i],mesh=meshes[part.mesh];
       let skip=!mesh||!selected(part,options)||!validMatrix(part.matrix)||((ink||cast)&&part.noInk)||
         (cast&&Number.isFinite(part.alpha)&&part.alpha<.5);
-      let neg=0;
       if(!skip){
         const m=cast?castMatrix(cast.matrix,part.matrix):part.matrix;
         const d=det3(m);
         if(Math.abs(d)<1e-12)skip=true;
         else {
-          neg=d<0?1:0;
           const o=i*12;
           batchM[o]=m[0];batchM[o+1]=m[4];batchM[o+2]=m[8];batchM[o+3]=m[12];
           batchM[o+4]=m[1];batchM[o+5]=m[5];batchM[o+6]=m[9];batchM[o+7]=m[13];
@@ -79893,8 +79927,8 @@ void main() {
           any=true;
         }
       }
-      batchSkip[i]=skip?1:0;batchNeg[i]=neg;
-      key+=mesh?(part.mesh+(neg?'-':'+')):'~';key+='|';
+      batchSkip[i]=skip?1:0;
+      key+=mesh?part.mesh:'~';key+='|';
     }
     if(!any)return;
     let slot=0;

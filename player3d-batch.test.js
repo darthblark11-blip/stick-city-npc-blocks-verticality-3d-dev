@@ -56,13 +56,13 @@ function mockGL() {
     vertexAttribPointer: (loc, size) => { st.vao.attribs[loc] = { buf: st.arrayBuf, size }; },
     frontFace: (f) => { st.frontFace = f; }, cullFace: (f) => { st.cull = f; },
     depthMask: (m) => { st.depthMask = m; },
-    enable: (c) => { if (c === gl.STENCIL_TEST) st.stencil = true; },
-    disable: (c) => { if (c === gl.STENCIL_TEST) st.stencil = false; },
+    enable: (c) => { if (c === gl.STENCIL_TEST) st.stencil = true; if (c === gl.CULL_FACE) st.cullOn = true; },
+    disable: (c) => { if (c === gl.STENCIL_TEST) st.stencil = false; if (c === gl.CULL_FACE) st.cullOn = false; },
     readPixels: (x, y, w, h, f, t, out) => out.fill(255),
     drawElements: (mode, count, type, offset) => {
       st.draws.push({ program: st.program, vao: st.vao, count, type, offset,
                       u: new Map([...st.program.u].map(([k, v]) => [k, Array.from(v)])),
-                      frontFace: st.frontFace, cull: st.cull, depthMask: st.depthMask });
+                      frontFace: st.frontFace, cull: st.cull, cullOn: st.cullOn, depthMask: st.depthMask });
     },
   };
   const setU = (loc, v) => { if (loc) loc.p.u.set(loc.name, Float32Array.from(v)); };
@@ -138,7 +138,10 @@ function project(p, u) {
   const crop = [(num[0] - B[0] * w) * B[2], (num[1] - B[1] * w) * B[3]];
   return [(crop[0] * 2 - w) / w, (w - crop[1] * 2) / w];
 }
-// Triangles of one draw, as [{verts:[[x,y]...], n:[...], color, alpha, area}] in order.
+// The triangles of one draw that survive culling, in order. The per-part path
+// culls in fixed function (frontFace per part, cullFace per pass); the batch
+// path turns culling off and discards in the fragment shader when the
+// triangle's facing (against CW) XOR its part's mirroring equals uBCullFront.
 function trianglesOf(draw) {
   const u = draw.u, vao = draw.vao, P = vao.attribs[0].buf.data, N = vao.attribs[1].buf.data;
   const I = vao.elements.data, outline = u.get('uOutline')[0];
@@ -148,7 +151,7 @@ function trianglesOf(draw) {
   const batched = !!vao.attribs[2];
   for (let t = first; t < first + draw.count; t += 3) {
     const verts = [], ns = [];
-    let color, alpha, skip = false;
+    let color, alpha, skip = false, neg = false;
     for (let k = 0; k < 3; k++) {
       const vi = I[t + k], pos = [P[vi * 3], P[vi * 3 + 1], P[vi * 3 + 2]], nor = [N[vi * 3], N[vi * 3 + 1], N[vi * 3 + 2]];
       let a, b, c, tr;
@@ -165,6 +168,7 @@ function trianglesOf(draw) {
         color = Array.from(u.get('uColor') || [0, 0, 0]); alpha = u.get('uAlpha') ? u.get('uAlpha')[0] : 1;
       }
       const bc = cross(b, c), det = dot(a, bc);
+      if (k === 0) neg = det < 0;
       const cols = [bc, cross(c, a), cross(a, b)].map((v) => v.map((x) => x / det));
       const n = norm([0, 1, 2].map((r) => cols[0][r] * nor[0] + cols[1][r] * nor[1] + cols[2][r] * nor[2]));
       const p = [0, 1, 2].map((r) => a[r] * pos[0] + b[r] * pos[1] + c[r] * pos[2] + tr[r] + n[r] * outline);
@@ -173,28 +177,37 @@ function trianglesOf(draw) {
     if (skip) continue;
     const [p0, p1, p2] = verts;
     const area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
-    // Whether this triangle survives culling, in the per-part path's terms.
-    out.push({ verts, ns, color, alpha, front: draw.frontFace, area });
+    // NDC y up: counter-clockwise has positive area.
+    const ccw = area > 0;
+    let kept;
+    if (batched) {
+      assert.equal(draw.cullOn, false, 'batch draws with fixed-function culling off');
+      const frontCW = !ccw;                       // gl.frontFace(gl.CW)
+      const effFront = frontCW !== neg;
+      kept = effFront !== (draw.u.get('uBCullFront')[0] > 0.5);
+    } else {
+      const isFront = draw.frontFace === ENUMS.CCW ? ccw : !ccw;
+      kept = draw.cull === ENUMS.BACK ? isFront : !isFront;
+    }
+    if (kept) out.push({ verts, ns, color, alpha });
   }
   return out;
 }
 // Canonical form: which way a triangle faces after the draw's own frontFace.
-function canon(list, gl) {
+function canon(list) {
   return list.map((t) => {
-    const facing = (t.area > 0) === (t.front === gl.CCW) ? 'front' : 'back';
     // Facing is compared on its own, so the vertices can be put in a fixed
     // order: a mirrored part's triangle is stored reversed in the batch.
     const order = [0, 1, 2].sort((i, j) => (t.verts[i][0] - t.verts[j][0]) || (t.verts[i][1] - t.verts[j][1]));
     const verts = order.map((i) => t.verts[i]);
     const ns = order.map((i) => t.ns[i]);
-    return { verts, ns, color: t.color, alpha: t.alpha, facing };
+    return { verts, ns, color: t.color, alpha: t.alpha };
   });
 }
 function close(a, b, eps, what, ink) {
   assert.equal(a.length, b.length, what + ': triangle count');
   for (let i = 0; i < a.length; i++) {
     const x = a[i], y = b[i];
-    assert.equal(x.facing, y.facing, `${what}: triangle ${i} facing`);
     for (let k = 0; k < 3; k++) for (let j = 0; j < 2; j++)
       assert.ok(Math.abs(x.verts[k][j] - y.verts[k][j]) < eps, `${what}: triangle ${i} vertex ${k} ${x.verts[k]} vs ${y.verts[k]}`);
     for (let k = 0; k < 3; k++) for (let j = 0; j < 3; j++)
@@ -209,7 +222,7 @@ function close(a, b, eps, what, ink) {
 function passes(draws) {
   const out = [];
   for (const d of draws) {
-    const key = d.u.get('uInk')[0] + '/' + d.u.get('uOutline')[0] + '/' + d.cull;
+    const key = d.u.get('uInk')[0] + '/' + d.u.get('uOutline')[0];
     if (!out.length || out[out.length - 1].key !== key) out.push({ key, draws: [] });
     out[out.length - 1].draws.push(d);
   }
@@ -223,8 +236,10 @@ function render(search, snap, options) {
 }
 
 test('batched character path draws exactly the per-part path, outline and body', () => {
-  for (const seed of [1, 7, 42]) {
-    const snap = soldier(seed);
+  for (const seed of [1, 7, 42, -1]) {
+    const snap = soldier(Math.abs(seed));
+    // seed -1: the whole figure mirrored, as when it turns to face the other way
+    if (seed < 0) for (const p of snap.parts) for (const k of [0, 1, 2]) p.matrix[k] *= -1;
     const per = render('?p3dbatch=0', snap), bat = render('', snap);
     assert.equal(per.P.getDiagnostics().batch.ready, false);
     assert.equal(bat.P.getDiagnostics().batch.ready, true, bat.P.getDiagnostics().batch.failure);
@@ -234,8 +249,8 @@ test('batched character path draws exactly the per-part path, outline and body',
     assert.ok(per.gl.st.draws.length > 40, `per-part path issued ${per.gl.st.draws.length} draws`);
     for (let i = 0; i < pp.length; i++) {
       assert.equal(pp[i].key, bp[i].key);
-      const a = canon(pp[i].draws.flatMap(trianglesOf), per.gl);
-      const b = canon(bp[i].draws.flatMap(trianglesOf), bat.gl);
+      const a = canon(pp[i].draws.flatMap(trianglesOf));
+      const b = canon(bp[i].draws.flatMap(trianglesOf));
       close(a, b, 1e-4, `seed ${seed} pass ${pp[i].key}`, pp[i].draws[0].u.get('uInk')[0] === 1);
     }
     assert.equal(bat.P.stats.batchedDraws, 1);
@@ -251,6 +266,7 @@ test('both fragment shaders paint the outline without reading uColor', () => {
     assert.ok(!/uColor/.test(ink), 'ink branch reads no uColor');
     assert.match(f, /^uniform vec3 uColor;$/m, 'batchFragment() can rewrite uColor');
     assert.match(f, /^uniform float uAlpha;$/m, 'batchFragment() can rewrite uAlpha');
+    assert.match(f, /void main\(\) \{/, 'batchFragment() can add the cull test');
   }
 });
 
@@ -259,8 +275,8 @@ test('batched cast shadow matches the per-part cast', () => {
   const cast = { matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0.55, 0.7, 0.05, 0, 0, 0, 0, 1], color: [0.1, 0.1, 0.12] };
   const per = render('?p3dbatch=0', snap, { cast }), bat = render('', snap, { cast });
   assert.equal(bat.gl.st.draws.length, 1);
-  const a = canon(per.gl.st.draws.flatMap(trianglesOf), per.gl);
-  const b = canon(bat.gl.st.draws.flatMap(trianglesOf), bat.gl);
+  const a = canon(per.gl.st.draws.flatMap(trianglesOf));
+  const b = canon(bat.gl.st.draws.flatMap(trianglesOf));
   close(a, b, 1e-4, 'cast');
 });
 
@@ -276,12 +292,16 @@ test('wounded figures and oversized figures fall back to the per-part path', () 
   assert.equal(b.P.stats.batchedDraws, 0);
 });
 
-test('geometry is cached per mesh combination and mirroring', () => {
+test('geometry is cached per mesh combination, not per mirroring', () => {
   const { P, gl, ctx } = loadPlayer3D('');
   const snap = soldier(9);
   for (let i = 0; i < 5; i++) P.draw(snap, ctx, {});
   assert.equal(P.stats.batchGeometries, 1);
-  for (const k of [0, 1, 2]) snap.parts[3].matrix[k] *= -1;   // un-mirror a part: a second combination
+  for (const k of [0, 1, 2]) snap.parts[3].matrix[k] *= -1;   // mirroring flips: same geometry
+  for (const k of [0, 1, 2, 4, 5, 6]) snap.parts[0].matrix[k] *= -1;
+  P.draw(snap, ctx, {});
+  assert.equal(P.stats.batchGeometries, 1, 'mirroring is not part of the cache key');
+  snap.parts[19].mesh = 'pistol';                                  // a different weapon is
   P.draw(snap, ctx, {});
   assert.equal(P.stats.batchGeometries, 2);
 });
