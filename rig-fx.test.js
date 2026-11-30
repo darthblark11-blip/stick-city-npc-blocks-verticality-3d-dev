@@ -528,7 +528,7 @@ function watchdogSandbox() {
   const b = game.indexOf('\n}\n', game.indexOf('function glRigWatchdog()')) + 3;
   assert.ok(a > 0 && b > a, 'watchdog block must be present in game.js');
   const c0 = game.indexOf("const GLRIG_SHED_MSG");
-  const c1 = game.indexOf('const GLRIG_TRIAL_GAIN');
+  const c1 = game.indexOf('const GLRIG_TRIAL_COST');
   const consts = game.slice(c0, game.indexOf('\n', c1) + 1);
   const sb = {
     Math, deltaTime: 16,
@@ -570,17 +570,32 @@ test('watchdog: when the rig really is the cost, it stays off and recovers the o
   // GPU-bound: 40 ms with the rig, 14 ms without.
   let i = 0;
   while (R.on && i < 3000) { sb.frame(40); i++; }
-  while (!R.lastTrial && i < 3000) { sb.frame(14); i++; }
+  while (!R.lastTrial && i < 3000) { sb.frame(R.on ? 40 : 14); i++; }
   assert.match(R.lastTrial.verdict, /was the cost/);
+  assert.equal(JSON.stringify(R.lastTrial.pairs), '[[14,40],[14,40]]', 'off/on measured twice');
   let back = 0;
   while (!R.on && back < 3000) { sb.frame(14); back++; }
   assert.equal(R.on, true, 'eventually recovered (the old ms < 17 path)');
   assert.ok(back > 600, `recovered after ${back} frames, the old slow way`);
   const sb2 = watchdogSandbox();
   for (let i = 0; i < 3000 && sb2.GLRig.on; i++) sb2.frame(40);
-  for (let i = 0; i < 300; i++) sb2.frame(14);
+  for (let i = 0; i < 300; i++) sb2.frame(sb2.GLRig.on ? 40 : 14);
   assert.equal(sb2.GLRig.on, false, 'a real gain keeps it off through the trial');
   assert.equal(sb2.GLRig.failure, 'stood down: frame budget');
+});
+
+test('watchdog: a fight that eases during the trial does not pass for the rig\'s cost', () => {
+  const sb = watchdogSandbox();
+  const R = sb.GLRig;
+  for (let i = 0; i < 3000 && R.on; i++) sb.frame(40);
+  assert.ok(R.trial, 'trial started');
+  // The battle calms down right as the rig switches off, whatever the rig does:
+  // the old before/after comparison read this as "the rig was the cost".
+  let i = 0;
+  while (R.trial && i < 1000) { sb.frame(i < 45 ? 22 : 18); i++; }
+  assert.equal(R.on, true, 'back on: the rig is not slower in both pairs');
+  assert.match(R.lastTrial.verdict, /not the cost/);
+  assert.equal(R.lastTrial.pairs.length, 2);
 });
 
 // ---------------------------------------------------------------------------
@@ -648,7 +663,7 @@ test('particle paints hand p5 the same colour string, made once', () => {
 test('rig GPU timers: per-stage results arrive later, and a failing timer never breaks the rig', () => {
   const game = fs.readFileSync(path.join(__dirname, 'game.js'), 'utf8');
   const a = game.indexOf('const _rigGpu = {');
-  const b = game.indexOf('\nconst GLRIG_TRIAL_GAIN');
+  const b = game.indexOf('\n// The trial alternates');
   const subs = [];
   const sb = { FrameProf: { live: true }, profSub: (k, v) => subs.push([k, v]) };
   vm.createContext(sb);
