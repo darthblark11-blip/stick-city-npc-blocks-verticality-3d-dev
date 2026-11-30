@@ -83,7 +83,7 @@ function mockGL() {
   return gl;
 }
 
-function loadPlayer3D(search) {
+function loadPlayer3D(search, extra) {
   const gl = mockGL();
   const ctx2d = () => ({ drawImage() {}, getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }),
                          getTransform: () => ({ a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 }) });
@@ -96,6 +96,7 @@ function loadPlayer3D(search) {
     document: { createElement: () => ({ width: 32, height: 32, addEventListener() {},
                                        getContext: (k) => (k === 'webgl2' ? gl : ctx2d()) }) },
   };
+  if (extra) extra(sb, gl);
   sb.window = sb; sb.globalThis = sb;
   vm.createContext(sb);
   vm.runInContext(slice('const Player3DView = (() => {', 'const Player3DMath = (() => {').replace(/^const /, 'var '), sb);
@@ -582,4 +583,52 @@ test('living figures, shadows and ?p3dcache=0 are never cached', () => {
   assert.equal(Pc.stats.renderCacheHits, 0, 'shadows: never');
   const { P: Poff } = corpseDraws('?p3dcache=0', [{ snap }, { snap }, { snap }]);
   assert.equal(Poff.stats.renderCacheHits, 0, 'switched off');
+});
+
+// ---------------------------------------------------------------------------
+// ?p3dbitmap=1: renders handed over as ImageBitmaps
+// ---------------------------------------------------------------------------
+function bitmapWorld() {
+  const events = [], bitmaps = [];
+  const extra = (sb, gl) => {
+    const read = gl.readPixels;
+    gl.readPixels = (...a) => { events.push('readPixels'); return read(...a); };
+    sb.OffscreenCanvas = class { constructor(w, h) { this.width = w; this.height = h; }
+      getContext(k) { return k === 'webgl2' ? gl : null; } addEventListener() {}
+      transferToImageBitmap() { events.push('transfer'); const b = { bitmap: bitmaps.length, closed: 0, close() { this.closed++; } }; bitmaps.push(b); return b; } };
+  };
+  return { events, bitmaps, extra };
+}
+test('?p3dbitmap=1 hands each render over as one bitmap, after the pixel check, and releases it', () => {
+  const w = bitmapWorld();
+  const { P, gl } = loadPlayer3D('?p3dbitmap=1', w.extra);
+  const ctx = spyCtx();
+  const snap = soldier(21);
+  assert.equal(P.draw(snap, ctx, {}), true);
+  assert.equal(P.getDiagnostics().bitmap, true);
+  assert.deepEqual(w.events.slice(0, 2), ['readPixels', 'transfer'], 'pixels checked before the buffer is handed over');
+  const main = ctx.calls[ctx.calls.length - 1];
+  assert.equal(main[0], w.bitmaps[0], 'drawn from the bitmap');
+  assert.equal(w.bitmaps.length, 1, 'one bitmap per render, shared by every reader');
+  assert.ok(w.bitmaps.every((b) => b.closed === 1), 'released once');
+  // Same GL work as the ordinary path, same destination.
+  const plain = loadPlayer3D(''); const pctx = spyCtx();
+  plain.P.draw(soldier(21), pctx, {});
+  assert.equal(gl.st.draws.length, plain.gl.st.draws.length);
+  assert.deepEqual(main.slice(1), pctx.calls[pctx.calls.length - 1].slice(1), 'same source rect and destination');
+  // Shadows: the four taps read a copy made from the bitmap, then it is released.
+  const cast = { matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0.55, 0.7, 0.05, 0, 0, 0, 0, 1], color: [0.1, 0.1, 0.12] };
+  P.draw(snap, ctx, { cast });
+  assert.equal(w.bitmaps.length, 2);
+  assert.equal(w.bitmaps[1].closed, 1);
+});
+test('without ?p3dbitmap=1, or without OffscreenCanvas, renders copy from the canvas as before', () => {
+  const w = bitmapWorld();
+  const { P } = loadPlayer3D('', w.extra);
+  P.draw(soldier(22), spyCtx(), {});
+  assert.equal(P.getDiagnostics().bitmap, false);
+  assert.equal(w.bitmaps.length, 0);
+  const none = loadPlayer3D('?p3dbitmap=1');                 // no OffscreenCanvas in this sandbox
+  assert.equal(none.P.draw(soldier(22), spyCtx(), {}), true);
+  assert.equal(none.P.getDiagnostics().bitmap, false);
 });
