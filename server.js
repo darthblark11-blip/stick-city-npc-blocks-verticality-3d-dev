@@ -12,6 +12,8 @@ const BLOCKED_PREFIXES = [
   '/rig-fx.test.js',
   '/player3d-batch.test.js',
   '/ally-squad.test.js',
+  '/pose-golden.test.js',
+  '/tools/',
   '/package.json',
   '/package-lock.json',
   '/metadata.json',
