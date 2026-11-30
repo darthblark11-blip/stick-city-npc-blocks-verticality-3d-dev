@@ -443,9 +443,10 @@ test('corpses keep the original per-part path', () => {
   // shadow through player3DFallRenderOptions(); both raise the hold, and a
   // queued wall shadow remembers it.
   const render = slice('function player3DCorpseRender(', '\nfunction ');
-  assert.match(render, /Player3D\.noBatch\+\+[\s\S]*Player3D\.draw[\s\S]*Player3D\.noBatch--/);
+  assert.match(render, /const hold=!PLAYER3D_CORPSE_BATCH;\s*if\(hold\)Player3D\.noBatch\+\+[\s\S]*Player3D\.draw[\s\S]*if\(hold\)Player3D\.noBatch--/);
   const fall = slice('function player3DFallRenderOptions(', '\nfunction ');
-  assert.match(fall, /Player3D\.noBatch\+\+[\s\S]*celFigureCast3D[\s\S]*Player3D\.noBatch--/);
+  assert.match(fall, /const hold=!PLAYER3D_CORPSE_BATCH;\s*if\(hold\)Player3D\.noBatch\+\+[\s\S]*celFigureCast3D[\s\S]*if\(hold\)Player3D\.noBatch--/);
+  assert.match(GAME, /const PLAYER3D_CORPSE_BATCH = typeof location !== 'undefined' && \/\[\?&\]corpsebatch=1\\b\//, 'only on request');
   const flush = slice('function celFigureWallFlush(', '\nfunction ');
   assert.match(flush, /if \(job\.noBatch\) Player3D\.noBatch\+\+/);
   assert.equal((GAME.match(/Player3D\.draw\(/g) || []).length, 5, 'no new unguarded Player3D.draw call sites');
