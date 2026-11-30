@@ -6729,6 +6729,7 @@ function drawDepthSorted() {
         canyon3dShowActor(actors[ai]);
         boxingFlushFigureOverlays(actors[ai]);
         profSub('dds.actor:' + (actors[ai].isPlayer ? 'PLAYER' : (actors[ai].eType || actors[ai].constructor && actors[ai].constructor.name || '?')), _profNow() - t);
+        profSub('dds.actorAll', _profNow() - t);
       } else {
         if (mi > start) { drawMassRun(masses, start, mi); celFigureWallFlush(masses[mi - 1]._depthKey); }
         canyon3dShowActor(actors[ai]);
@@ -10513,7 +10514,8 @@ let _profBenchSink = 0;
 function profCpuBench() {
   const t0 = _profNow();
   let acc = 0;
-  for (let i = 1; i <= 40000; i++) acc += Math.sqrt(i) * ((i & 7) - 3.5);
+  // Long enough (~0.4 ms) to read on a timer browsers round to 0.1 ms.
+  for (let i = 1; i <= 250000; i++) acc += Math.sqrt(i) * ((i & 7) - 3.5);
   _profBenchSink = acc;
   return _profNow() - t0;
 }
@@ -10557,6 +10559,12 @@ function profEndFrame() {
   aiByType.sort((a, b) => b.ms - a.ms);
   const subsections = {};
   for (const k in P.sub) subsections[k] = { ms: r(P.sub[k] / n), perFrame: r(P.subN[k] / n) };
+  // What drawing a figure costs outside its pose, its shadow and its 3D draw:
+  // the 2D work around the model (guns, flashes, bars, overlays).
+  if (P.sub['dds.actorAll'] !== undefined) {
+    const other = (P.sub['dds.actorAll'] - (P.sub['actor.pose'] || 0) - (P.sub['actor.shadow'] || 0) - (P.sub['actor.draw'] || 0)) / n;
+    subsections['actor.other'] = { ms: r(Math.max(0, other)), perFrame: r((P.subN['dds.actorAll'] || 0) / n) };
+  }
   let hostile = 0, friendly = 0, civ = 0;
   for (const e of enemiesList) {
     if (!e || e.dead || e.hp <= 0) continue;
@@ -10568,7 +10576,7 @@ function profEndFrame() {
   if (!P.started) P.started = _profNow();
   P.report = {
     fps: r(1000 / avg), frameMs: r(avg), worstMs: r(P.worst),
-    cpuBenchMs: r(bench), throttle: P.benchBest > 0 && P.benchBest < Infinity ? r(bench / P.benchBest) : 1,
+    cpuBenchMs: r(bench), throttle: bench > 0 && P.benchBest > 0 && P.benchBest < Infinity ? r(bench / P.benchBest) : null,
     minutesPlayed: r((_profNow() - P.started) / 60000),
     measuredMs: r(sum), unmeasuredMs: r(avg - sum),
     sections, subsections, aiByType: aiByType.slice(0, 10),
@@ -27337,7 +27345,10 @@ function player3DDrawActor(actor, g = window, options = {}) {
   if (!target || typeof target.drawImage !== 'function') return false;
   try {
     _player3DResetFrameBudget();
+    const _pf = FrameProf.live && !options.includeParts;
+    let _t = _pf ? _profNow() : 0;
     const snapshot = options.snapshot || player3DPose(actor, options);
+    if (_pf) { const t = _profNow(); profSub('actor.pose', t - _t); _t = t; }
     const view=options.view!==false&&options.mode!=='QUICKDRAW'&&target===window.drawingContext;
     if(!snapshot)return false;
     const stance=actorStancePose(actor);
@@ -27351,11 +27362,14 @@ function player3DDrawActor(actor, g = window, options = {}) {
     // shadow shades the model. Both come back from one call so they agree.
     const shade=target===window.drawingContext&&options.mode!=='BOXING'&&options.mode!=='QUICKDRAW'&&
       !options.skeleton&&typeof celFigureCast3D==='function'?celFigureCast3D(actor,snapshot,target,options):null;
+    if (_pf) { const t = _profNow(); profSub('actor.shadow', t - _t); _t = t; }
     const lodScale = player3DCrowdResolutionScale(actor, options);
     const drawOpts = shade ? { ...options, view, shade } : { ...options, view };
     if (actor.isPlayer && drawOpts.resolutionScale === undefined) drawOpts.resolutionScale = 1.5;
     else if (lodScale !== undefined) drawOpts.resolutionScale = lodScale;
-    if(Player3D.draw(snapshot,target,drawOpts)!==true)return false;
+    const _drew = Player3D.draw(snapshot,target,drawOpts);
+    if (_pf) profSub('actor.draw', _profNow() - _t);
+    if(_drew!==true)return false;
     if(!actor.isPlayer&&!options.includeParts)_player3DFrameDraws++;
     if(!options.includeParts)_player3DLiveSnapshots.set(actor,snapshot);
     return true;
