@@ -79499,6 +79499,22 @@ void main() {
   const pipeline={profile:'single-sample',validation:'pending',stage:'initialization',
     checks:0,gpuPixels:0,canvasPixels:0,glError:null,validationMs:0};
   let transferCanvas=null, transferContext=null, validationPixels=null;
+  // ?p3dbitmap=1: the actor canvas is an OffscreenCanvas, and a finished
+  // render is handed to the 2D canvas as an ImageBitmap (transferToImageBitmap)
+  // instead of being copied out of a preserved WebGL drawing buffer -- the
+  // copy is where the CPU waited for the GPU, once per figure, behind
+  // everything else the GPU had queued (the light rig included). The bitmap
+  // carries the same pixels in the same place; every reader of a render
+  // (frameImage) shares the one bitmap, released when the draw is done.
+  const bitmapWanted=typeof location!=='undefined'&&/[?&]p3dbitmap=1\b/.test(location.search||'')&&
+    typeof OffscreenCanvas!=='undefined';
+  let bitmapMode=false,frameBmp=null;
+  function frameImage(){
+    if(!bitmapMode)return canvas;
+    if(!frameBmp)frameBmp=canvas.transferToImageBitmap();
+    return frameBmp;
+  }
+  function releaseFrame(){if(frameBmp){try{frameBmp.close();}catch(_){}frameBmp=null;}}
   let shadowCanvas=null, shadowContext=null;
   const lightDirection=new Float32Array(3),localKeys=new Array(4),localWeights=new Float64Array(4);
   const lighting={sunWeight:0,localWeight:0,contrast:1,direction:lightDirection,localSources:0};
@@ -79517,7 +79533,7 @@ void main() {
     get canvas(){return canvas;}, get gl(){return gl;},
     get failure(){return failure;}, get ready(){return !!program&&!lost&&!failed;},
     getDiagnostics(){return {enabled:api.enabled,ready:api.ready,failure,generation,
-      batch:{ready:!!batchProgram,failure:batchFailure},
+      batch:{ready:!!batchProgram,failure:batchFailure},bitmap:bitmapMode,
       width:canvas?canvas.width:0,height:canvas?canvas.height:0,...stats,
       pipeline:{...pipeline},
       context:typeof gameGraphicsContextInfo==='function'?gameGraphicsContextInfo(gl,lost?'lost':failed&&!gl?'unavailable':null):null,
@@ -79717,7 +79733,7 @@ void main() {
       }
       if(!transferContext)throw Error('Character canvas-transfer: Canvas2D unavailable; using native characters');
       transferCanvas.width=pixelW;transferCanvas.height=pixelH;
-      transferContext.drawImage(canvas,0,0,pixelW,pixelH,0,0,pixelW,pixelH);
+      transferContext.drawImage(frameImage(),0,0,pixelW,pixelH,0,0,pixelW,pixelH);
       pipeline.canvasPixels=countPixels(transferContext.getImageData(0,0,pixelW,pixelH).data,length);
       checkErrors('canvas-transfer');
       if(!pipeline.canvasPixels)
@@ -79758,7 +79774,11 @@ void main() {
       if(!checked.ok) throw Error(checked.errors.join('; '));
       if(!canvas) {
         if(typeof document==='undefined'||!document.createElement) return false;
-        canvas=document.createElement('canvas');canvas.width=canvas.height=32;
+        if(bitmapWanted){
+          try{canvas=new OffscreenCanvas(32,32);bitmapMode=typeof canvas.transferToImageBitmap==='function';}
+          catch(_){canvas=null;bitmapMode=false;}
+        }
+        if(!canvas){canvas=document.createElement('canvas');canvas.width=canvas.height=32;bitmapMode=false;}
         canvas.addEventListener('webglcontextlost',contextLost,false);
         canvas.addEventListener('webglcontextrestored',contextRestored,false);
       }
@@ -80524,7 +80544,7 @@ void main() {
     }
     if(e.cv.width!==cw)e.cv.width=cw;if(e.cv.height!==ch)e.cv.height=ch;
     e.cx.globalCompositeOperation='copy';e.cx.imageSmoothingEnabled=false;
-    e.cx.drawImage(canvas,0,0,cw,ch,0,0,cw,ch);
+    e.cx.drawImage(frameImage(),0,0,cw,ch,0,0,cw,ch);
     renderCache.delete(key);renderCache.set(key,e);
     stats.renderCacheStores++;
   }
@@ -80649,9 +80669,9 @@ void main() {
           // the whole backing buffer (sized for the biggest figure ever drawn,
           // the player at 1.5x) for every soldier's shadow.
           const cw=Math.min(canvas.width,pixelW+4),ch=Math.min(canvas.height,pixelH+4);
-          shadowContext.drawImage(canvas,0,0,cw,ch,0,0,cw,ch);
+          shadowContext.drawImage(frameImage(),0,0,cw,ch,0,0,cw,ch);
           shadowSource=shadowCanvas;
-        }
+        } else shadowSource=frameImage();
         context.globalAlpha=tap;
         context.drawImage(shadowSource,0,0,pixelW,pixelH,x-ox,y-oy,w,h);
         context.drawImage(shadowSource,0,0,pixelW,pixelH,x+ox,y-oy,w,h);
@@ -80659,6 +80679,7 @@ void main() {
         context.drawImage(shadowSource,0,0,pixelW,pixelH,x+ox,y+oy,w,h);
         context.globalAlpha=full;
         context.imageSmoothingEnabled=smoothing;if(quality)context.imageSmoothingQuality=quality;
+        releaseFrame();
         stats.castDraws=(stats.castDraws||0)+1;
         if(typeof profSub==='function')profSub('p3d.cast',now()-started);
         return true;
@@ -80680,7 +80701,7 @@ void main() {
       // Immediate copy is required: another actor/part can reuse this canvas in
       // the same frame, including an offscreen p5.Graphics corpse stamp.
       const copyStarted=now();
-      context.drawImage(canvas,0,0,pixelW,pixelH,x,y,w,h);
+      context.drawImage(frameImage(),0,0,pixelW,pixelH,x,y,w,h);
       stats.lastCopyMs=now()-copyStarted;
       // Seen on the frame before as well: worth keeping a copy of.
       if(cacheKey){
@@ -80689,11 +80710,13 @@ void main() {
         if(renderSeen.size>=RENDER_SEEN_MAX)renderSeen.clear();
         renderSeen.set(cacheKey,f);
       }
+      releaseFrame();
       // Retain this draw's camera for Canvas attachments. Canonical sockets,
       // pose joints and simulation coordinates remain in their original frame.
       finish(shade?'p3d.shaded':'p3d.body',stats.lastCopyMs);
       return true;
     } catch(error) {
+      releaseFrame();
       failure=String(error&&error.message||error);stats.failures++;
       // Silent WebGL/transfer failures are persistent for this generation.
       // Stop submitting invisible actors and let the existing native pose run.
