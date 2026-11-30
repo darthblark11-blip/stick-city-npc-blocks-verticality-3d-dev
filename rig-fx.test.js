@@ -625,3 +625,22 @@ test('frame profiler: laps, per-type AI and counts land in a report every window
   vm.runInContext(game.slice(a, b).replace(/^const /gm, 'var '), off);
   assert.equal(vm.runInContext('FrameProf.on', off), false);
 });
+
+test('particle paints hand p5 the same colour string, made once', () => {
+  const game = fs.readFileSync(path.join(__dirname, 'game.js'), 'utf8');
+  const a = game.indexOf('const PARTICLE_PAINT_MAX');
+  const b = game.indexOf('\n}\n', game.indexOf('function particlePaint(', a)) + 3;
+  let built = 0;
+  class Color { constructor(r, g, b, al) { this.levels = [r, g, b, al]; }
+    toString(f) { built++; return f === '#rrggbb' ? '#hex' : `rgba(${this.levels[0]},${this.levels[1]},${this.levels[2]},${this.levels[3] / 255})`; } }
+  const sb = { Math, Map, Object, p5: {}, color: (r, g, bb, al) => new Color(r, g, bb, al) };
+  vm.createContext(sb);
+  vm.runInContext(game.slice(a, b).replace(/^const /gm, 'var '), sb);
+  const p = sb.particlePaint([150, 20, 20], 128);
+  const want = new Color(150, 20, 20, 128).toString();
+  built = 0;
+  for (let i = 0; i < 100; i++) assert.equal(p.toString(), want);
+  assert.equal(built, 0, 'no string rebuilt per fill');
+  assert.equal(p.toString('#rrggbb'), '#hex', 'other formats still answer as before');
+  assert.equal(sb.particlePaint([150, 20, 20], 128), p, 'still the cached paint');
+});

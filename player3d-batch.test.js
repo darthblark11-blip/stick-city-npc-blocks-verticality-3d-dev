@@ -521,3 +521,65 @@ test('the main corpse draw converts wounds and paints only the rest flat', () =>
   const flat = slice('function _player3DCorpseDecalsImpl(', '\nfunction ');
   assert.match(flat, /if\(skip&&skip\.has\(d\)\)continue;/);
 });
+
+// ---------------------------------------------------------------------------
+// Exact render cache for bodies
+// ---------------------------------------------------------------------------
+function spyCtx() {
+  const calls = [];
+  const ctx = { calls, drawImage: (...a) => calls.push(a), getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+                getTransform: () => ({ a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 }) };
+  return ctx;
+}
+function corpseDraws(search, script) {
+  const { P, gl } = loadPlayer3D(search);
+  const ctx = spyCtx();
+  P.noBatch = 1;
+  const out = [];
+  for (const step of script) {
+    const before = gl.st.draws.length;
+    const opts = step.opts || {};
+    assert.equal(P.draw(step.snap, ctx, opts), true);
+    out.push({ glDraws: gl.st.draws.length - before, image: ctx.calls[ctx.calls.length - 1] });
+  }
+  return { P, out };
+}
+
+test('a still body renders twice, then comes from the cache with no GL work', () => {
+  const snap = wounded(16);
+  // Draw 0 is the renderer's one-time pipeline check (startup, in the game).
+  const { P, out } = corpseDraws('', [{ snap }, { snap }, { snap }, { snap }, { snap }]);
+  assert.ok(out[1].glDraws > 0 && out[2].glDraws > 0, 'first two frames render');
+  assert.equal(out[3].glDraws, 0, 'third frame: cached');
+  assert.equal(out[4].glDraws, 0);
+  assert.equal(P.stats.renderCacheHits, 2);
+  // Drawn with exactly the rendered copy's source rectangle and destination.
+  const live = out[2].image, cached = out[3].image;
+  assert.notEqual(cached[0], live[0], 'from the cached copy, not the GL canvas');
+  assert.deepEqual(cached.slice(1), live.slice(1), 'same source rect, same destination');
+});
+
+test('anything that changes the pixels renders again', () => {
+  const a = wounded(17);
+  const moved = wounded(17); moved.parts[3].matrix[12] += 0.01;                 // a twitch
+  const lit = { lighting: { direction: [0.3, 0.1, 0.9], contrast: 0.7 } };    // a light passes
+  const hurt = wounded(17); hurt.stains = hurt.stains.concat([{ ...hurt.stains[0], size: 3 }]);
+  const { out } = corpseDraws('', [{ snap: a }, { snap: a }, { snap: a }, { snap: a }, { snap: moved }, { snap: a, opts: lit }, { snap: hurt }]);
+  assert.equal(out[3].glDraws, 0, 'cached while still');
+  assert.ok(out[4].glDraws > 0, 'a moved part renders');
+  assert.ok(out[5].glDraws > 0, 'different light renders');
+  assert.ok(out[6].glDraws > 0, 'a new wound renders');
+});
+
+test('living figures, shadows and ?p3dcache=0 are never cached', () => {
+  const snap = wounded(18);
+  const living = loadPlayer3D(''); living.P.noBatch = 0;
+  const ctx = spyCtx();
+  for (let i = 0; i < 4; i++) living.P.draw(snap, ctx, {});
+  assert.equal(living.P.stats.renderCacheHits, 0, 'living: never');
+  const cast = { matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0.55, 0.7, 0.05, 0, 0, 0, 0, 1], color: [0.1, 0.1, 0.12] };
+  const { P: Pc } = corpseDraws('', [{ snap, opts: { cast } }, { snap, opts: { cast } }, { snap, opts: { cast } }]);
+  assert.equal(Pc.stats.renderCacheHits, 0, 'shadows: never');
+  const { P: Poff } = corpseDraws('?p3dcache=0', [{ snap }, { snap }, { snap }]);
+  assert.equal(Poff.stats.renderCacheHits, 0, 'switched off');
+});

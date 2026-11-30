@@ -34846,6 +34846,11 @@ function particlePaint(c, opacity) {
     let paint = _particlePaintCache.get(key);
     if (!paint) {
         paint = color(c[0], c[1], c[2], a);
+        // p5 1.9's fill()/stroke() rebuild this colour's 'rgba(...)' string on
+        // every call. These paints never change, so the string is made once:
+        // fill() hands the canvas the very same text.
+        const css = paint.toString(), base = Object.getPrototypeOf(paint).toString;
+        paint.toString = function (format) { return format === undefined ? css : base.call(this, format); };
         if (_particlePaintCache.size >= PARTICLE_PAINT_MAX)
             _particlePaintCache.delete(_particlePaintCache.keys().next().value);
         _particlePaintCache.set(key, paint);
@@ -79532,7 +79537,7 @@ void main() {
   const lightDirection=new Float32Array(3),localKeys=new Array(4),localWeights=new Float64Array(4);
   const lighting={sunWeight:0,localWeight:0,contrast:1,direction:lightDirection,localSources:0};
   const now = () => typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
-  const api = { enabled:true, batch:true, batchStains:true, noBatch:0,
+  const api = { enabled:true, batch:true, batchStains:true, noBatch:0, renderCache:true,
     // ?wound3d=0: corpse wounds stay flat 2D circles, for comparison.
     wound3D:!(typeof location!=='undefined'&&/[?&]wound3d=0\b/.test(location.search||'')), maxSize:1024, stats, ensure, draw, validateAsset, dispose,
     sampleLighting,
@@ -79700,7 +79705,7 @@ void main() {
       }
       if(program) gl.deleteProgram(program);
     }
-    releaseBatch();
+    releaseBatch();clearRenderCache();
     meshes=Object.create(null);program=null;uniforms=null;
   }
 
@@ -79762,7 +79767,7 @@ void main() {
     invalidatePipeline();
     // Lost WebGL handles cannot be reused after restoration.
     meshes=Object.create(null);program=null;uniforms=null;
-    batchGeometry.clear();batchProgram=null;batchUniforms=null;
+    batchGeometry.clear();batchProgram=null;batchUniforms=null;clearRenderCache();
   }
 
   function contextRestored() {
@@ -80474,6 +80479,91 @@ void main() {
     gl.stencilMask(255);gl.disable(gl.STENCIL_TEST);
   }
 
+
+  // ---- exact render cache for bodies ---------------------------------------
+  //
+  // A corpse lying still while its blood finishes is redrawn every frame by
+  // the per-part path (kept for its look): ~44 GL draws and a copy, for the
+  // same pixels as the frame before. Here everything that decides those
+  // pixels is fingerprinted -- every selected part's mesh, matrix, colour,
+  // materials and alpha, the wounds, the light and its contrast, the shade,
+  // the camera's lean, the size on screen -- and a fingerprint seen on the
+  // previous frame keeps a copy of what it rendered. The next frame with the
+  // same fingerprint draws that copy: the same pixels, laid out exactly as
+  // they were on the GL canvas (same corner, transparent margin), so even
+  // the filtering at the edges reads the same texels. Anything that differs
+  // -- a flashlight passing, a twitch, a new wound -- is a new fingerprint
+  // and renders as before. Bodies only (api.noBatch), never shadows, and
+  // only once the pipeline has verified itself. ?p3dcache=0 turns it off.
+  const RENDER_CACHE_MAX=48,RENDER_SEEN_MAX=256;
+  const renderCache=new Map(),renderSeen=new Map();
+  const cacheWanted=!(typeof location!=='undefined'&&/[?&]p3dcache=0\b/.test(location.search||''));
+  stats.renderCacheHits=0;stats.renderCacheStores=0;
+  const hashBuf=new Float64Array(1),hashBits=new Uint32Array(hashBuf.buffer);
+  let hA=0,hB=0;
+  function hashNum(v){
+    hashBuf[0]=+v;const lo=hashBits[0],hi=hashBits[1];
+    hA=Math.imul(hA^lo,16777619);hA=Math.imul(hA^hi,16777619);
+    hB=Math.imul(hB^lo,0x5bd1e995);hB^=hB>>>15;hB=Math.imul(hB^hi,0x27d4eb2d);hB^=hB>>>13;
+  }
+  function hashStr(t){
+    t=String(t);hashNum(t.length);
+    for(let i=0;i<t.length;i++){const c=t.charCodeAt(i);hA=Math.imul(hA^c,16777619);hB=Math.imul(hB^c,0x5bd1e995);hB^=hB>>>15;}
+  }
+  function hashList(a){
+    if(!a){hashNum(-1e300);return;}
+    const v=a.levels||a;
+    if(typeof v.length!=='number'){hashStr(v);return;}
+    hashNum(v.length);for(let i=0;i<v.length;i++)hashNum(v[i]);
+  }
+  const emptyArray=[];
+  function renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline){
+    hA=0x811c9dc5|0;hB=0x9e3779b9|0;
+    hashNum(pixelW);hashNum(pixelH);hashNum(x);hashNum(y);hashNum(w);hashNum(h);
+    hashNum(minZ);hashNum(maxZ);hashNum(outline);
+    hashNum(view.enabled?1:0);hashNum(view.offsetX);hashNum(view.offsetY);hashNum(view.invH);hashNum(view.pivotZ);
+    hashList(light.direction);hashNum(light.contrast);
+    if(shade){
+      hashNum(1);hashList(shade.tint);hashList(shade.boxes);hashList(shade.tops);hashList(shade.dir);hashNum(shade.soft);
+      if(shade.spans){hashList(shade.spans);hashList(shade.discs);hashNum(shade.leaf);}else hashNum(0);
+    }else hashNum(0);
+    hashNum(generation);
+    const parts=snapshot.parts;hashNum(parts.length);
+    for(let i=0;i<parts.length;i++){
+      const part=parts[i],sel=selected(part,options)?1:0;hashNum(sel);if(!sel)continue;
+      hashStr(part.mesh);hashStr(part.part||part.name||'');hashList(part.matrix);
+      hashNum(Number.isFinite(part.alpha)?part.alpha:-2);hashNum(part.noInk?1:0);hashNum(part.overrideMaterials?1:0);
+      hashList(part.color);
+      const mats=part.materials;
+      if(mats){const keys=Object.keys(mats);hashNum(keys.length);for(const k of keys){hashStr(k);hashList(mats[k]);}}
+      else hashNum(-3);
+    }
+    const stains=snapshot.stains||emptyArray;hashNum(stains.length);
+    for(const st of stains){
+      hashNum(st.x);hashNum(st.y);hashNum(st.size);hashStr(st.part||'');hashList(st.color);hashNum(st.align?1:0);
+    }
+    return (hA>>>0).toString(36)+':'+(hB>>>0).toString(36);
+  }
+  function renderFrame(){return typeof frameCount==='number'?frameCount:0;}
+  function storeRender(key,pixelW,pixelH){
+    // The rendered region and a transparent margin beyond it, as on the GL
+    // canvas (cleared whole, drawn at its top-left corner).
+    const cw=Math.min(canvas.width,pixelW+2),ch=Math.min(canvas.height,pixelH+2);
+    let e=renderCache.get(key);
+    if(!e){
+      if(renderCache.size>=RENDER_CACHE_MAX){const old=renderCache.keys().next().value;renderCache.delete(old);}
+      const cv=document.createElement('canvas'),cx=cv.getContext('2d');
+      if(!cx)return;
+      e={cv,cx};
+    }
+    if(e.cv.width!==cw)e.cv.width=cw;if(e.cv.height!==ch)e.cv.height=ch;
+    e.cx.globalCompositeOperation='copy';e.cx.imageSmoothingEnabled=false;
+    e.cx.drawImage(canvas,0,0,cw,ch,0,0,cw,ch);
+    renderCache.delete(key);renderCache.set(key,e);
+    stats.renderCacheStores++;
+  }
+  function clearRenderCache(){renderCache.clear();renderSeen.clear();}
+
   function draw(snapshot,targetContext,options) {
     options=options||emptyOptions;
     const context=targetContext&&(targetContext.drawingContext||targetContext);
@@ -80499,7 +80589,32 @@ void main() {
       let backingW=canvas.width,backingH=canvas.height;
       while(backingW<pixelW)backingW*=2;while(backingH<pixelH)backingH*=2;
       if(backingW!==canvas.width||backingH!==canvas.height) {
-        canvas.width=backingW;canvas.height=backingH;stats.resizes++;invalidatePipeline();
+        canvas.width=backingW;canvas.height=backingH;stats.resizes++;invalidatePipeline();clearRenderCache();
+      }
+      const cast=options.cast||null,shade=options.shade||null;
+      const light=sampleLighting(snapshot,transform,options.lighting);
+      // The bookkeeping that follows a draw, whether it rendered or came from
+      // the render cache.
+      const finish=(tag,copyMs)=>{
+        snapshot.renderView=view.enabled?view:null;
+        const sockets=snapshot.sockets||emptyOptions,projected=snapshot.projectedSockets||(snapshot.projectedSockets={});
+        for(const name of Object.keys(sockets))projected[name]=Player3DView.project(sockets[name],view,projected[name]);
+        lastView=snapshot.renderView;if(view.enabled)stats.perspectiveDraws++;
+        stats.draws++;stats.lastDrawMs=now()-started;stats.totalDrawMs+=stats.lastDrawMs;
+        if(typeof profSub==='function'){profSub(tag,stats.lastDrawMs);profSub('p3d.copyOnly',copyMs);}
+      };
+      let cacheKey=null;
+      if(api.noBatch>0&&api.renderCache&&cacheWanted&&!cast&&pipeline.validation==='verified'){
+        cacheKey=renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline);
+        const hit=renderCache.get(cacheKey);
+        if(hit){
+          renderCache.delete(cacheKey);renderCache.set(cacheKey,hit);
+          const copyStarted=now();
+          context.drawImage(hit.cv,0,0,pixelW,pixelH,x,y,w,h);
+          stats.lastCopyMs=now()-copyStarted;stats.renderCacheHits++;stats.lastGpuDrawCalls=0;
+          finish('p3d.cached',stats.lastCopyMs);
+          return true;
+        }
       }
       const callsBefore=stats.gpuDrawCalls,submitStarted=now();
       const batched=batchable(snapshot,options),U=batched?batchUniforms:uniforms,drawPass=batched?batchPass:pass;
@@ -80514,8 +80629,6 @@ void main() {
       gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_ADD);
       gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
       gl.disable(gl.STENCIL_TEST);gl.disable(gl.POLYGON_OFFSET_FILL);
-      const cast=options.cast||null,shade=options.shade||null;
-      const light=sampleLighting(snapshot,transform,options.lighting);
       const toon=source.toon||emptyOptions,bands=toon.bands||defaultBands,thresholds=toon.thresholds||defaultThresholds;
       // Everything both programs read, so a wounded figure's blood caps (drawn
       // by the per-part program after a batched body) see the same frame.
@@ -80597,14 +80710,16 @@ void main() {
       const copyStarted=now();
       context.drawImage(canvas,0,0,pixelW,pixelH,x,y,w,h);
       stats.lastCopyMs=now()-copyStarted;
+      // Seen on the frame before as well: worth keeping a copy of.
+      if(cacheKey){
+        const f=renderFrame(),seen=renderSeen.get(cacheKey);
+        if(seen!==undefined&&f-seen<=1)storeRender(cacheKey,pixelW,pixelH);
+        if(renderSeen.size>=RENDER_SEEN_MAX)renderSeen.clear();
+        renderSeen.set(cacheKey,f);
+      }
       // Retain this draw's camera for Canvas attachments. Canonical sockets,
       // pose joints and simulation coordinates remain in their original frame.
-      snapshot.renderView=view.enabled?view:null;
-      const sockets=snapshot.sockets||emptyOptions,projected=snapshot.projectedSockets||(snapshot.projectedSockets={});
-      for(const name of Object.keys(sockets))projected[name]=Player3DView.project(sockets[name],view,projected[name]);
-      lastView=snapshot.renderView;if(view.enabled)stats.perspectiveDraws++;
-      stats.draws++;stats.lastDrawMs=now()-started;stats.totalDrawMs+=stats.lastDrawMs;
-      if(typeof profSub==='function'){profSub(shade?'p3d.shaded':'p3d.body',stats.lastDrawMs);profSub('p3d.copyOnly',stats.lastCopyMs);}
+      finish(shade?'p3d.shaded':'p3d.body',stats.lastCopyMs);
       return true;
     } catch(error) {
       failure=String(error&&error.message||error);stats.failures++;
