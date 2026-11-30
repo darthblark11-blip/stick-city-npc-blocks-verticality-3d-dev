@@ -64978,11 +64978,10 @@ const GLRIG_SHED_MSG = 'stood down: frame budget';
 // and in a big battle most of that frame is the simulation -- a hundred units'
 // AI, bullets, separation -- which the rig does not cost and switching it off
 // does not buy back. It used to stand down anyway, at its cheapest tier, and
-// the scene lost its lighting for nothing. Now it switches off for this many
-// frames and looks: if the frame did not get at least (1 - GAIN) faster, the
-// rig was not the problem and it comes back on, at its cheapest tier, and is
-// left alone for a while (holdFor, doubling) before it is asked again.
-const GLRIG_TRIAL_FRAMES = 120;
+// the scene lost its lighting for nothing. Now it runs a trial (see
+// GLRIG_TRIAL_PHASE): if the rig was not the problem it comes back on, at its
+// cheapest tier, and is left alone for a while (holdFor, doubling) before it
+// is asked again.
 const _glRigSync = typeof location !== 'undefined' && /[?&]rigsync=1\b/.test(location.search || '');
 // ?rigkeep=1: keep the rig on whatever the frame costs, without rigsync's
 // stalls, so its GPU timers (below) have something to measure.
@@ -65045,7 +65044,13 @@ function rigGpuMarkUnsafe(gl, label, last) {
   _rigGpu.cur = _rigGpu.free.pop() || gl.createQuery();
   gl.beginQuery(ext.TIME_ELAPSED_EXT, _rigGpu.cur);
 }
-const GLRIG_TRIAL_GAIN = 0.85;
+// The trial alternates off/on/off/on for this many frames each and compares
+// each pair, so a fight that eases or flares while it runs cannot pass for the
+// rig's cost (one before/after comparison could, and turned the lights off on
+// a scene that ran just as fast with them). Stays off only if ON is at least
+// GLRIG_TRIAL_COST times OFF in both pairs.
+const GLRIG_TRIAL_PHASE = 45;
+const GLRIG_TRIAL_COST = 1.2;
 
 // Ray march budget for the directional pass. Steps grow geometrically, so 28
 // steps reach ~270x the first step's length: about 950 world units, which is a
@@ -66583,13 +66588,28 @@ function glRigClock() {
   if (GLRig.holdOn > 0) GLRig.holdOn--;
   const tr = GLRig.trial;
   if (tr) {
-    if (GLRig.on || GLRig.failure !== GLRIG_SHED_MSG) { GLRig.trial = null; return; }
-    if (++tr.frames < GLRIG_TRIAL_FRAMES) return;
+    // Anything but our own stand-down (a lost context, a compile failure)
+    // ends the trial where it is.
+    if (GLRig.failure && GLRig.failure !== GLRIG_SHED_MSG) { GLRig.trial = null; return; }
+    tr.sums[tr.phase] += dt;
+    if (++tr.frames < GLRIG_TRIAL_PHASE) return;
+    tr.frames = 0; tr.phase++;
+    if (tr.phase < 4) {
+      const on = tr.phase % 2 === 1;            // off, ON, off, ON
+      GLRig.on = on; GLRig.failure = on ? '' : GLRIG_SHED_MSG;
+      return;
+    }
     GLRig.trial = null;
-    const cleared = GLRig.ms > tr.msOn * GLRIG_TRIAL_GAIN;
-    GLRig.lastTrial = { msOn: +tr.msOn.toFixed(1), msOff: +GLRig.ms.toFixed(1),
-                        verdict: cleared ? 'rig not the cost: back on' : 'rig was the cost: stays off' };
-    if (cleared) {
+    const N = GLRIG_TRIAL_PHASE, r = (v) => +v.toFixed(1);
+    const off1 = tr.sums[0] / N, on1 = tr.sums[1] / N, off2 = tr.sums[2] / N, on2 = tr.sums[3] / N;
+    // The rig is the cost only if it is clearly slower in BOTH pairs: a fight
+    // easing off (or flaring up) during the trial moves one pair, not both.
+    const costly = on1 >= off1 * GLRIG_TRIAL_COST && on2 >= off2 * GLRIG_TRIAL_COST;
+    GLRig.lastTrial = { msOn: r((on1 + on2) / 2), msOff: r((off1 + off2) / 2),
+                        pairs: [[r(off1), r(on1)], [r(off2), r(on2)]],
+                        verdict: costly ? 'rig was the cost: stays off' : 'rig not the cost: back on' };
+    if (costly) { GLRig.on = false; GLRig.failure = GLRIG_SHED_MSG; }
+    else {
       GLRig.on = true; GLRig.failure = '';
       GLRig.slow = 0; GLRig.fast = 0;
       GLRig.holdOn = GLRig.holdFor;
@@ -66615,7 +66635,7 @@ function glRigClock() {
 function glRigWatchdog() {
   // ?rigsync=1 is a measuring mode that slows every frame on purpose: the rig
   // must stay on, at whatever tier it is, or there is nothing to measure.
-  if (_glRigSync || _glRigKeep) return;
+  if (_glRigSync || _glRigKeep || GLRig.trial) return;   // a trial runs itself
   const dt = (typeof deltaTime === 'number' && deltaTime > 0) ? deltaTime : 16;
   // WEIGHTED BY HOW LONG THE FRAME TOOK, NOT COUNTED. Frames were the wrong
   // unit: at twelve frames a second, ninety "slow frames" is seven and a half
@@ -66642,7 +66662,7 @@ function glRigWatchdog() {
     else if (GLRig.holdOn > 0) { /* stay on at the cheapest tier */ }
     else {
       GLRig.on = false; GLRig.failure = GLRIG_SHED_MSG;
-      GLRig.trial = { msOn: GLRig.ms, frames: 0 };
+      GLRig.trial = { phase: 0, frames: 0, sums: [0, 0, 0, 0] };
     }
   } else if (GLRig.fast > 600) {
     GLRig.fast = 0;
@@ -80623,7 +80643,13 @@ void main() {
           if(shadowCanvas.height!==canvas.height)shadowCanvas.height=canvas.height;
           shadowContext.globalCompositeOperation='copy';
           shadowContext.imageSmoothingEnabled=false;
-          shadowContext.drawImage(canvas,0,0);
+          // Only the drawn region and a margin past it: 'copy' clears the rest
+          // of the shadow canvas, and the rest of the GL canvas is cleared
+          // anyway, so the taps read exactly what they did -- without moving
+          // the whole backing buffer (sized for the biggest figure ever drawn,
+          // the player at 1.5x) for every soldier's shadow.
+          const cw=Math.min(canvas.width,pixelW+4),ch=Math.min(canvas.height,pixelH+4);
+          shadowContext.drawImage(canvas,0,0,cw,ch,0,0,cw,ch);
           shadowSource=shadowCanvas;
         }
         context.globalAlpha=tap;
