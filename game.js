@@ -77760,29 +77760,41 @@ const FRONTIER3D_HEADWEAR = Object.freeze({
 const Player3DMath = (() => {
   const clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b,Number(x)||0));
   const point=(x=0,y=0,z=0)=>({x:Number(x)||0,y:Number(y)||0,z:Number(z)||0});
-  const add=(a,b)=>point(a.x+b.x,a.y+b.y,a.z+b.z);
-  const sub=(a,b)=>point(a.x-b.x,a.y-b.y,a.z-b.z);
-  const mul=(a,k)=>point(a.x*k,a.y*k,a.z*k);
+  // The arithmetic below only ever hands point() numbers, for which
+  // Number(v)||0 is exactly v||0 (NaN and -0 still become 0). A third of all
+  // pose time was point() re-validating its own results; vec() is point()
+  // for numbers, without the conversions or the default arguments.
+  const vec=(x,y,z)=>({x:x||0,y:y||0,z:z||0});
+  const add=(a,b)=>vec(a.x+b.x,a.y+b.y,a.z+b.z);
+  const sub=(a,b)=>vec(a.x-b.x,a.y-b.y,a.z-b.z);
+  const mul=(a,k)=>vec(a.x*k,a.y*k,a.z*k);
   const dot=(a,b)=>a.x*b.x+a.y*b.y+a.z*b.z;
-  const cross=(a,b)=>point(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x);
+  const cross=(a,b)=>vec(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x);
   const norm=a=>mul(a,1/(Math.hypot(a.x,a.y,a.z)||1));
   const mix=(a,b,t)=>add(mul(a,1-t),mul(b,t));
-  const rotate=(p,a)=>point(Math.cos(a)*p.x-Math.sin(a)*p.y,Math.sin(a)*p.x+Math.cos(a)*p.y,p.z);
-  const matrix=(p,x,y,z,sx=1,sy=1,sz=1)=>new Float32Array([
-    x.x*sx,x.y*sx,x.z*sx,0,y.x*sy,y.y*sy,y.z*sy,0,z.x*sz,z.y*sz,z.z*sz,0,p.x,p.y,p.z,1]);
+  const rotate=(p,a)=>{const c=Math.cos(a),s=Math.sin(a);return vec(c*p.x-s*p.y,s*p.x+c*p.y,p.z);};
+  // Filled in place: the same sixteen values, without the temporary array.
+  const matrix=(p,x,y,z,sx=1,sy=1,sz=1)=>{
+    const m=new Float32Array(16);
+    m[0]=x.x*sx;m[1]=x.y*sx;m[2]=x.z*sx;
+    m[4]=y.x*sy;m[5]=y.y*sy;m[6]=y.z*sy;
+    m[8]=z.x*sz;m[9]=z.y*sz;m[10]=z.z*sz;
+    m[12]=p.x;m[13]=p.y;m[14]=p.z;m[15]=1;
+    return m;
+  };
   const frame=(up,forward)=>{
     const z=norm(up),raw=sub(forward,mul(z,dot(forward,z)));
-    const x=norm(Math.hypot(raw.x,raw.y,raw.z)>.001?raw:cross(point(0,1,0),z));
+    const x=norm(Math.hypot(raw.x,raw.y,raw.z)>.001?raw:cross(vec(0,1,0),z));
     return {x,y:norm(cross(z,x)),z};
   };
   const postureFrame=(heading,pitch=0)=>{
-    const forward=rotate(point(1,0,0),heading),side=rotate(point(0,1,0),heading);
-    return {x:add(mul(forward,Math.cos(pitch)),point(0,0,-Math.sin(pitch))),
-      y:side,z:add(mul(forward,Math.sin(pitch)),point(0,0,Math.cos(pitch)))};
+    const forward=rotate(vec(1,0,0),heading),side=rotate(vec(0,1,0),heading);
+    return {x:add(mul(forward,Math.cos(pitch)),vec(0,0,-Math.sin(pitch))),
+      y:side,z:add(mul(forward,Math.sin(pitch)),vec(0,0,Math.cos(pitch)))};
   };
   const segment=(a,b,w,d=w)=>{
     const v=sub(b,a),length=Math.max(.001,Math.hypot(v.x,v.y,v.z)),x=mul(v,1/length);
-    let y=norm(cross(point(0,0,1),x));if(Math.hypot(y.x,y.y,y.z)<.1)y=point(0,1,0);
+    let y=norm(cross(vec(0,0,1),x));if(Math.hypot(y.x,y.y,y.z)<.1)y=vec(0,1,0);
     const z=norm(cross(x,y));return matrix(mix(a,b,.5),x,y,z,length,w,d);
   };
   // Analytical two-bone IK. Targets carry both XY and real height. The pole
@@ -77792,8 +77804,8 @@ const Player3DMath = (() => {
     const d=Math.max(Math.abs(upper-fore)+.001,Math.min(upper+fore-.001,distance));
     const along=(upper*upper-fore*fore+d*d)/(2*d),height=Math.sqrt(Math.max(0,upper*upper-along*along));
     let bend=sub(sub(pole,shoulder),mul(axis,dot(sub(pole,shoulder),axis)));
-    if(Math.hypot(bend.x,bend.y,bend.z)<.01)bend=cross(axis,point(0,0,1));
-    if(Math.hypot(bend.x,bend.y,bend.z)<.01)bend=point(0,1,0);
+    if(Math.hypot(bend.x,bend.y,bend.z)<.01)bend=cross(axis,vec(0,0,1));
+    if(Math.hypot(bend.x,bend.y,bend.z)<.01)bend=vec(0,1,0);
     return add(add(shoulder,mul(axis,along)),mul(norm(bend),height));
   };
   const color=(value,fallback)=>{
@@ -77808,6 +77820,8 @@ const Player3DMath = (() => {
 // on every actor. Keep all distinct points, including non-AABB extrema, so
 // every rotated fit is identical to scanning the complete authored geometry.
 const _player3DFitVertices = new WeakMap();
+// fittedOval()'s fallback when a mesh has no vertices: the unit cube's corners.
+const PLAYER3D_UNIT_CUBE = new Float64Array([-1,-1,-1, -1,-1,1, -1,1,-1, -1,1,1, 1,-1,-1, 1,-1,1, 1,1,-1, 1,1,1]);
 function player3DFitVertices(mesh) {
   if(!mesh)return null;
   let vertices=_player3DFitVertices.get(mesh);
@@ -78612,12 +78626,20 @@ function player3DPose(actor, options = {}) {
     const vertices=player3DFitVertices(assetMeshes&&assetMeshes[mesh]);
     const co=Math.cos(heading),si=Math.sin(heading);
     let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
-    const scan=(vx,vy,vz)=>{
-      const x=raw[0]*vx+raw[4]*vy+raw[8]*vz,y=raw[1]*vx+raw[5]*vy+raw[9]*vz;
-      const q=x*co+y*si,r=-x*si+y*co;x0=Math.min(x0,q);x1=Math.max(x1,q);y0=Math.min(y0,r);y1=Math.max(y1,r);
-    };
-    if(vertices)for(let i=0;i<vertices.length;i+=3)scan(vertices[i],vertices[i+1],vertices[i+2]);
-    else for(const x of [-1,1])for(const y of [-1,1])for(const z of [-1,1])scan(x,y,z);
+    // Half of all pose time was this scan: a closure call and four
+    // Math.min/max per vertex, for every fitted part of every figure every
+    // frame. The same arithmetic in the same order, inline, with plain
+    // comparisons -- the extents are bit-for-bit what they were. The vertex
+    // list is the mesh's outer shell only (player3DFitVertices): a point
+    // inside the convex hull can never be an extreme in any direction.
+    const r0=raw[0],r4=raw[4],r8=raw[8],r1=raw[1],r5=raw[5],r9=raw[9];
+    const V=vertices||PLAYER3D_UNIT_CUBE;
+    for(let i=0;i<V.length;i+=3){
+      const vx=V[i],vy=V[i+1],vz=V[i+2];
+      const x=r0*vx+r4*vy+r8*vz,y=r1*vx+r5*vy+r9*vz;
+      const q=x*co+y*si,r=-x*si+y*co;
+      if(q<x0)x0=q;if(q>x1)x1=q;if(r<y0)y0=r;if(r>y1)y1=r;
+    }
     const sx=length/Math.max(.001,x1-x0),sy=width/Math.max(.001,y1-y0);
     for(const column of [0,4,8]) {
       const x=raw[column],y=raw[column+1],q=(x*co+y*si)*sx,r=(-x*si+y*co)*sy;
