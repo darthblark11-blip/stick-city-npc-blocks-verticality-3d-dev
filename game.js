@@ -10511,13 +10511,22 @@ const FrameProf = {
 // got slower -- a phone clocking down as it heats up, not the game doing
 // more. `throttle` is this window's time over the fastest seen this session.
 let _profBenchSink = 0;
+// Measured as work done in a fixed 0.8 ms, not time for a fixed job: the
+// browser rounds its clock to 0.1 ms, and a short job's time is mostly that
+// rounding (a 0.1 vs 0.4 ms reading is not a 4x slowdown). Returns the time
+// one block of 2000 steps takes, averaged over everything done in the window.
 function profCpuBench() {
+  let acc = 0, blocks = 0;
   const t0 = _profNow();
-  let acc = 0;
-  // Long enough (~0.4 ms) to read on a timer browsers round to 0.1 ms.
-  for (let i = 1; i <= 250000; i++) acc += Math.sqrt(i) * ((i & 7) - 3.5);
+  let t = t0;
+  do {
+    for (let i = 1; i <= 2000; i++) acc += Math.sqrt(i + blocks) * ((i & 7) - 3.5);
+    blocks++;
+    if ((blocks & 15) === 0) t = _profNow();
+  } while (t - t0 < 0.8 && blocks < 2000);
+  t = _profNow();
   _profBenchSink = acc;
-  return _profNow() - t0;
+  return blocks > 0 && t > t0 ? (t - t0) / blocks * 100 : 0;   // ms per 100 blocks
 }
 const _profNow = (typeof performance !== 'undefined' && performance.now) ? () => performance.now() : () => Date.now();
 function profStart() {
@@ -10562,7 +10571,9 @@ function profEndFrame() {
   // What drawing a figure costs outside its pose, its shadow and its 3D draw:
   // the 2D work around the model (guns, flashes, bars, overlays).
   if (P.sub['dds.actorAll'] !== undefined) {
-    const other = (P.sub['dds.actorAll'] - (P.sub['actor.pose'] || 0) - (P.sub['actor.shadow'] || 0) - (P.sub['actor.draw'] || 0)) / n;
+    let named = 0;
+    for (const k of ['actor.pose', 'actor.shadow', 'actor.draw', 'actor.prelude', 'actor.hair', 'actor.weaponFx', 'actor.wading']) named += P.sub[k] || 0;
+    const other = (P.sub['dds.actorAll'] - named) / n;
     subsections['actor.other'] = { ms: r(Math.max(0, other)), perFrame: r((P.subN['dds.actorAll'] || 0) / n) };
   }
   let hostile = 0, friendly = 0, civ = 0;
@@ -27599,17 +27610,24 @@ function drawNPC3DLiving(c) {
   return true;
 }
 
+let _armorSuitShirt=null,_armorSuitPants=null;
 function drawEnemy3DLiving(c, stance = false) {
   if(!enemy3DLivingEligible(c))return false;
   // NM0 roles keep their own uniform when the player equips an armor suit.
   // Other military actors retain their native display assignment.
   if(c.isMilitary&&explosiveArmorUnlocked&&c.eType!=='NM0_GREY_FATIGUE'&&c.eType!=='ARMORED_STANDARD'){
-    c.shirtCol=color(60,100,40);c.pantsCol=color(139,115,85);
+    // The same two colours every frame: made once, not per soldier per frame.
+    if(!_armorSuitShirt){_armorSuitShirt=color(60,100,40);_armorSuitPants=color(139,115,85);}
+    c.shirtCol=_armorSuitShirt;c.pantsCol=_armorSuitPants;
   }
   let snapshot;
+  const _pf=FrameProf.live;let _t=_pf?_profNow():0;
   try { snapshot=player3DPose(c); } catch(_) { return false; }
+  if(_pf){const t=_profNow();profSub('actor.pose',t-_t);_t=t;}
   if(!player3DDrawActor(c,window,{mode:'NORMAL',enemy:true,snapshot}))return false;
+  if(_pf)_t=_profNow();
   drawPlayer3DHairOverlay(c, window, snapshot);
+  if(_pf){const t=_profNow();profSub('actor.hair',t-_t);_t=t;}
   // Aerial jetpack thruster exhaust glow
   if (c.eType === 'AERIAL' || c.eType === 'AERIAL_BOMBER' || c.eType === 'AERIAL_TANK') {
     const chest = snapshot.parts.find(p => p.part === 'jetpack' || p.part === 'chest');
@@ -27658,9 +27676,15 @@ function drawEnemy3DLiving(c, stance = false) {
     const point=player3DOverlayPoint(snapshot,wick);
     push();translate(point.x,point.y);rotate(player3DOverlayHeading(snapshot,wick,snapshot.pose.chestHeading||c.aimAngle||0));
     noStroke();fill(255,150,0);rect(-2,-2,4,4);fill(255,228,109);ellipse(0,-.5,1.8,2.5);pop();
-  } else drawPlayer3DWeaponEffects(c,stance);
+  } else {
+    if(_pf)_t=_profNow();
+    drawPlayer3DWeaponEffects(c,stance);
+    if(_pf)profSub('actor.weaponFx',_profNow()-_t);
+  }
   if(!stance && !c.mounted && !ENEMY3D_NONHUMAN_TYPES.has(c.eType) && c.eType !== 'AERIAL' && c.eType !== 'AERIAL_BOMBER' && c.eType !== 'AERIAL_TANK') {
+    if(_pf)_t=_profNow();
     drawPlayer3DWading(c);
+    if(_pf)profSub('actor.wading',_profNow()-_t);
   }
   return true;
 }
@@ -30063,6 +30087,7 @@ if (this.eType === "COW") {
 
 
   show() {
+    const _pfShow=FrameProf.live?_profNow():0;
     try {
     const paint=figurePainter();
     const fill=paint?paint.fill:window.fill,ellipse=paint?paint.ellipse:window.ellipse;
@@ -30433,6 +30458,7 @@ if(this.stunTimer>0&&this.skeletonTimer<=0){drawStunnedFigure(this);pop();return
     // shift the visible head or fists away from the combat hurt/contact boxes.
     if(paintBoxingFigure(this)){pop();return;}
 
+    if(_pfShow)profSub('actor.prelude',_profNow()-_pfShow);
     if(this.isPlayer&&drawPlayer3DLiving(this)){pop();return;}
     if(!this.isPlayer&&drawNPC3DLiving(this)){pop();return;}
     if(!this.isPlayer&&drawEnemy3DLiving(this)){pop();return;}
