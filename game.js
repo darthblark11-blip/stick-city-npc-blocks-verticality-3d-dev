@@ -10503,7 +10503,20 @@ const FrameProf = {
   sub: Object.create(null), subN: Object.create(null),
   frames: 0, dtAcc: 0, worst: 0,
   report: null,
+  benchBest: Infinity, started: 0,
 };
+// THERMAL THROTTLING, MEASURED. A fixed piece of arithmetic, timed once a
+// window: the same work every time, so when it takes longer the CPU itself
+// got slower -- a phone clocking down as it heats up, not the game doing
+// more. `throttle` is this window's time over the fastest seen this session.
+let _profBenchSink = 0;
+function profCpuBench() {
+  const t0 = _profNow();
+  let acc = 0;
+  for (let i = 1; i <= 40000; i++) acc += Math.sqrt(i) * ((i & 7) - 3.5);
+  _profBenchSink = acc;
+  return _profNow() - t0;
+}
 const _profNow = (typeof performance !== 'undefined' && performance.now) ? () => performance.now() : () => Date.now();
 function profStart() {
   if (!FrameProf.on) return;
@@ -10550,8 +10563,13 @@ function profEndFrame() {
     if (e.isCityCivilian) civ++; else if (e.isFriendly) friendly++; else hostile++;
   }
   const avg = P.dtAcc / n;
+  const bench = profCpuBench();
+  if (bench > 0 && bench < P.benchBest) P.benchBest = bench;
+  if (!P.started) P.started = _profNow();
   P.report = {
     fps: r(1000 / avg), frameMs: r(avg), worstMs: r(P.worst),
+    cpuBenchMs: r(bench), throttle: P.benchBest > 0 && P.benchBest < Infinity ? r(bench / P.benchBest) : 1,
+    minutesPlayed: r((_profNow() - P.started) / 60000),
     measuredMs: r(sum), unmeasuredMs: r(avg - sum),
     sections, subsections, aiByType: aiByType.slice(0, 10),
     counts: { hostile, friendly, cityCivilians: civ,
