@@ -10504,7 +10504,7 @@ const FrameProf = {
   sub: Object.create(null), subN: Object.create(null),
   frames: 0, dtAcc: 0, worst: 0,
   report: null,
-  benchBest: Infinity, started: 0,
+  benchBest: Infinity, benchBase: [], started: 0,
 };
 // THERMAL THROTTLING, MEASURED. A fixed piece of arithmetic, timed once a
 // window: the same work every time, so when it takes longer the CPU itself
@@ -10583,7 +10583,14 @@ function profEndFrame() {
   }
   const avg = P.dtAcc / n;
   const bench = profCpuBench();
-  if (bench > 0 && bench < P.benchBest) P.benchBest = bench;
+  // Baseline: the median of the session's first five readings, when the
+  // phone is as cool as it will be. The single fastest reading was one lucky
+  // outlier away from calling a normal phone "4x throttled".
+  if (bench > 0 && P.benchBase.length < 5) {
+    P.benchBase.push(bench);
+    const sorted = P.benchBase.slice().sort((a, b) => a - b);
+    P.benchBest = sorted[(sorted.length - 1) >> 1];
+  }
   if (!P.started) P.started = _profNow();
   P.report = {
     fps: r(1000 / avg), frameMs: r(avg), worstMs: r(P.worst),
@@ -64977,6 +64984,67 @@ const GLRIG_SHED_MSG = 'stood down: frame budget';
 // left alone for a while (holdFor, doubling) before it is asked again.
 const GLRIG_TRIAL_FRAMES = 120;
 const _glRigSync = typeof location !== 'undefined' && /[?&]rigsync=1\b/.test(location.search || '');
+// ?rigkeep=1: keep the rig on whatever the frame costs, without rigsync's
+// stalls, so its GPU timers (below) have something to measure.
+const _glRigKeep = typeof location !== 'undefined' && /[?&]rigkeep=1\b/.test(location.search || '');
+
+// GPU TIME PER RIG STAGE. EXT_disjoint_timer_query_webgl2 measures how long
+// the GPU itself spends on each stage -- what neither the CPU timers nor
+// gl.finish() (which did not wait on the device) could show. Results arrive
+// a frame or more later and are reported as gpu.* subsections; a disjoint
+// (clock-changed) batch is thrown away. Absent extension: nothing is timed.
+const _rigGpu = { ext: undefined, cur: null, frame: [], pending: [], free: [] };
+// Measuring must never cost the rig itself: any error here switches the
+// timers off for the session and the frame carries on untimed.
+function rigGpuStart(gl) {
+  try { return rigGpuStartUnsafe(gl); }
+  catch (_) { _rigGpu.ext = null; _rigGpu.cur = null; return false; }
+}
+function rigGpuMark(gl, label, last) {
+  try { rigGpuMarkUnsafe(gl, label, last); }
+  catch (_) { _rigGpu.ext = null; _rigGpu.cur = null; }
+}
+function rigGpuStartUnsafe(gl) {
+  if (_rigGpu.ext === undefined) {
+    try { _rigGpu.ext = gl.getExtension('EXT_disjoint_timer_query_webgl2') || null; } catch (_) { _rigGpu.ext = null; }
+  }
+  const ext = _rigGpu.ext;
+  if (!ext || !FrameProf.live) return false;
+  // A frame that threw part-way left its query open: close it, or the next
+  // beginQuery is an INVALID_OPERATION.
+  if (_rigGpu.cur) {
+    try { gl.endQuery(ext.TIME_ELAPSED_EXT); } catch (_) {}
+    _rigGpu.free.push(_rigGpu.cur); _rigGpu.cur = null; _rigGpu.frame = [];
+  }
+  // Collect finished batches from earlier frames, oldest first.
+  while (_rigGpu.pending.length) {
+    const batch = _rigGpu.pending[0], last = batch[batch.length - 1];
+    if (!gl.getQueryParameter(last.q, gl.QUERY_RESULT_AVAILABLE)) break;
+    _rigGpu.pending.shift();
+    const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT);
+    for (const it of batch) {
+      if (!disjoint) profSub('gpu.' + it.label, gl.getQueryParameter(it.q, gl.QUERY_RESULT) / 1e6);
+      _rigGpu.free.push(it.q);
+    }
+  }
+  if (_rigGpu.pending.length > 6) {
+    for (const it of _rigGpu.pending.shift()) _rigGpu.free.push(it.q);
+  }
+  _rigGpu.frame = [];
+  _rigGpu.cur = _rigGpu.free.pop() || gl.createQuery();
+  gl.beginQuery(ext.TIME_ELAPSED_EXT, _rigGpu.cur);
+  return true;
+}
+function rigGpuMarkUnsafe(gl, label, last) {
+  const ext = _rigGpu.ext;
+  if (!ext || !_rigGpu.cur) return;
+  gl.endQuery(ext.TIME_ELAPSED_EXT);
+  _rigGpu.frame.push({ q: _rigGpu.cur, label });
+  _rigGpu.cur = null;
+  if (last) { _rigGpu.pending.push(_rigGpu.frame); _rigGpu.frame = []; return; }
+  _rigGpu.cur = _rigGpu.free.pop() || gl.createQuery();
+  gl.beginQuery(ext.TIME_ELAPSED_EXT, _rigGpu.cur);
+}
 const GLRIG_TRIAL_GAIN = 0.85;
 
 // Ray march budget for the directional pass. Steps grow geometrically, so 28
@@ -65096,6 +65164,8 @@ function getGameGraphicsDiagnostics() {
       androidWebViewHint:typeof userAgent==='string'&&/Android/i.test(userAgent)?/\bwv\b|\bVersion\/4\.0.*\b(?:Chrome|Chromium)\//i.test(userAgent):null,verticality:typeof ElevatedTerrain!=='undefined'&&ElevatedTerrain&&typeof ElevatedTerrain.getDiagnostics==='function'?safe(()=>ElevatedTerrain.getDiagnostics(currentBiome,BIOME_ACTIVE&&currentLevel>=1&&currentLevel<=7)):null},
     frame:FrameProf.report,
     lighting:{enabled:!!GLRig.on,ready:!!GLRig.ok,failure:GLRig.failure||'',
+      sizes:{rig:[GLRig.w|0,GLRig.h|0],light:[GLRig.lw|0,GLRig.lh|0],height:[GLRig.hcw|0,GLRig.hch|0],
+        gpuTimer:_rigGpu.ext===undefined?'not tried':_rigGpu.ext?'available':'unavailable'},
       watchdog:{ms:+(GLRig.ms||0).toFixed(1),tier:GLRig.tier,lightTier:GLRig.lightTier,
         lights:GLRig.lights?GLRig.lights.length:0,onTrial:!!GLRig.trial,
         holdFrames:GLRig.holdOn|0,lastTrial:GLRig.lastTrial||null},
@@ -66545,7 +66615,7 @@ function glRigClock() {
 function glRigWatchdog() {
   // ?rigsync=1 is a measuring mode that slows every frame on purpose: the rig
   // must stay on, at whatever tier it is, or there is nothing to measure.
-  if (_glRigSync) return;
+  if (_glRigSync || _glRigKeep) return;
   const dt = (typeof deltaTime === 'number' && deltaTime > 0) ? deltaTime : 16;
   // WEIGHTED BY HOW LONG THE FRAME TOOK, NOT COUNTED. Frames were the wrong
   // unit: at twelve frames a second, ninety "slow frames" is seven and a half
@@ -66872,8 +66942,10 @@ function glRigFrame() {
   // the rig wait for the GPU after every stage (gl.finish), so each stage is
   // charged its own cost -- the frame gets slower, the breakdown honest.
   let _rt = FrameProf.live ? _profNow() : 0;
+  const _gpuT = _rt && !_glRigSync ? rigGpuStart(gl) : false;
   const rigMark = (name) => {
     if (!_rt) return;
+    if (_gpuT) rigGpuMark(gl, name, name === 'composite');
     if (_glRigSync) gl.finish();
     const t = _profNow(); profSub('rig.' + name, t - _rt); _rt = t;
   };

@@ -644,3 +644,30 @@ test('particle paints hand p5 the same colour string, made once', () => {
   assert.equal(p.toString('#rrggbb'), '#hex', 'other formats still answer as before');
   assert.equal(sb.particlePaint([150, 20, 20], 128), p, 'still the cached paint');
 });
+
+test('rig GPU timers: per-stage results arrive later, and a failing timer never breaks the rig', () => {
+  const game = fs.readFileSync(path.join(__dirname, 'game.js'), 'utf8');
+  const a = game.indexOf('const _rigGpu = {');
+  const b = game.indexOf('\nconst GLRIG_TRIAL_GAIN');
+  const subs = [];
+  const sb = { FrameProf: { live: true }, profSub: (k, v) => subs.push([k, v]) };
+  vm.createContext(sb);
+  vm.runInContext(game.slice(a, b).replace(/^const /gm, 'var '), sb);
+  let id = 0, ready = false;
+  const ext = { TIME_ELAPSED_EXT: 1, GPU_DISJOINT_EXT: 2 };
+  const gl = { QUERY_RESULT_AVAILABLE: 3, QUERY_RESULT: 4, getExtension: () => ext, createQuery: () => ({ id: ++id }),
+               beginQuery() {}, endQuery() {}, getParameter: () => false,
+               getQueryParameter: (q, p) => p === 3 ? ready : 2e6 };
+  const frame = () => { assert.equal(sb.rigGpuStart(gl), true);
+    for (const st of ['paintHeight', 'uploadFrame', 'normal', 'sun', 'lamps']) sb.rigGpuMark(gl, st, false);
+    sb.rigGpuMark(gl, 'composite', true); };
+  frame();
+  assert.equal(subs.length, 0, 'nothing read in the frame it was issued');
+  ready = true; frame();
+  assert.ok(subs.some(([k, v]) => k === 'gpu.sun' && v === 2), 'gpu.sun = 2 ms, a frame later');
+  // A throwing driver switches the timers off instead of throwing into the rig.
+  gl.beginQuery = () => { throw new Error('INVALID_OPERATION'); };
+  assert.equal(sb.rigGpuStart(gl), false);
+  assert.doesNotThrow(() => sb.rigGpuMark(gl, 'sun', false));
+  assert.equal(sb.rigGpuStart(gl), false, 'off for the session');
+});
