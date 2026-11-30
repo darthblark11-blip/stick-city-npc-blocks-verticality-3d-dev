@@ -10594,7 +10594,10 @@ function profEndFrame() {
   if (!P.started) P.started = _profNow();
   P.report = {
     fps: r(1000 / avg), frameMs: r(avg), worstMs: r(P.worst),
-    cpuBenchMs: r(bench), throttle: bench > 0 && P.benchBest > 0 && P.benchBest < Infinity ? r(bench / P.benchBest) : null,
+    // Raw: the same work every window, so a hot, clocked-down CPU reads higher.
+    // (A ratio against the session's own early readings measured those
+    // readings -- taken while the game was still loading -- not the heat.)
+    cpuBenchMs: r(bench),
     minutesPlayed: r((_profNow() - P.started) / 60000),
     measuredMs: r(sum), unmeasuredMs: r(avg - sum),
     sections, subsections, aiByType: aiByType.slice(0, 10),
@@ -81094,9 +81097,10 @@ function player3DFallRenderOptions(r, c, snapshot) {
   if(typeof celFigureCast3D==='function'&&!(c.fall&&c.fall.done)&&!c.isSwordHalf) {
     const s=c.fall3D,actor=s.castActor||(s.castActor={x:0,y:0});
     actor.x=c.x;actor.y=c.y;
-    Player3D.noBatch++;
+    const hold=!PLAYER3D_CORPSE_BATCH;
+    if(hold)Player3D.noBatch++;
     try{shade=celFigureCast3D(actor,snapshot,ctx,{});}catch(_){shade=null;}
-    finally{Player3D.noBatch--;}
+    finally{if(hold)Player3D.noBatch--;}
   }
   return shade?{view:true,shade}:{view:true};
 }
@@ -81559,14 +81563,19 @@ function player3DCorpsePartIs(p, region) {
   return tag===region;
 }
 
+// ?corpsebatch=1: draw bodies through the batched path too, so their look
+// can be compared on the device. Off by default -- bodies keep the per-part
+// path their look was approved on.
+const PLAYER3D_CORPSE_BATCH = typeof location !== 'undefined' && /[?&]corpsebatch=1\b/.test(location.search || '');
 function player3DCorpseRender(r, snapshot, options) {
   if(_player3DCorpseOrigin)snapshot={...snapshot,worldOrigin:_player3DCorpseOrigin};
   if(!snapshot.parts.length)return true;
   // Corpses are drawn per part, never batched: the original look of a body
   // on the ground is kept exactly (see Player3D batchable()).
-  Player3D.noBatch++;
+  const hold=!PLAYER3D_CORPSE_BATCH;
+  if(hold)Player3D.noBatch++;
   try { return Player3D.draw(snapshot,r.drawingContext,options||_player3DCorpseView||{}); }
-  finally { Player3D.noBatch--; }
+  finally { if(hold)Player3D.noBatch--; }
 }
 
 function player3DCorpseDecals(r,c,snapshot,skip) {
