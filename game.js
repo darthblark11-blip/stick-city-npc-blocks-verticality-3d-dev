@@ -10602,7 +10602,7 @@ function profEndFrame() {
     minutesPlayed: r((_profNow() - P.started) / 60000),
     measuredMs: r(sum), unmeasuredMs: r(avg - sum),
     sections, subsections, aiByType: aiByType.slice(0, 10),
-    counts: { hostile, friendly, cityCivilians: civ,
+    counts: { hostile, friendly, cityCivilians: civ, allyReserve: typeof allyReserveCount === 'number' ? allyReserveCount : 0,
               townCitizens: typeof townCitizens !== 'undefined' ? townCitizens.length : 0,
               bullets: bullets.length, particles: particles.length, corpses: corpses.length,
               pushActors: typeof _pushActors !== 'undefined' ? _pushActors.length : 0 },
@@ -14369,7 +14369,10 @@ function deployActiveMilitary(males, females) {
 function liveMilitaryRoster() {
     return enemiesList.filter(e => e && e.isFriendly && e.isMilitary && !e.dead && e.hp > 0).map(e => ({
         home: e.escortHome !== undefined ? e.escortHome : (window.escortHome || POP_POOL),
-        sex: militarySex(e), hp: e.hp, maxHp: e.maxHp, x: e.x, y: e.y, fortressMilitary: !!e.isFortressMilitary
+        // A reserve is parked off the map; on the roster it is with the player.
+        sex: militarySex(e), hp: e.hp, maxHp: e.maxHp,
+        x: e._reserve && player ? player.x : e.x, y: e._reserve && player ? player.y : e.y,
+        fortressMilitary: !!e.isFortressMilitary
     }));
 }
 function spawnPendingMilitary() {
@@ -32614,12 +32617,89 @@ function allyPlanEngagement(a, foe, canSee) {
   a.allyEngageOf = foe;
 }
 
+// ###########################################################################
+//  BATTLE-SIZE BUDGET -- ALLY RESERVE
+//  Every figure on the field costs frame time, and a seventy-strong escort was
+//  most of the field. At most ALLY_ACTIVE_CAP military allies fight at once;
+//  the rest wait in reserve and come in, one every ALLY_RESERVE_EVERY frames,
+//  as the active squad falls below the cap -- walking in from just outside the
+//  view, behind the player.
+//  A reserve is still on the roster (enemiesList), so every count, save and
+//  journey that reads it is unchanged; it is flagged _reserve, parked far off
+//  the map with the player, and skipped by the update/draw loop, separation and
+//  formation slots. Off-screen allies go to reserve first, then the farthest;
+//  allies holding a perimeter never do. ?allycap=N sets the cap, 0 turns it off.
+// ###########################################################################
+const ALLY_ACTIVE_CAP = (() => {
+  const m = typeof location !== 'undefined' && /[?&]allycap=(\d+)\b/.exec(location.search || '');
+  return m ? +m[1] : 24;
+})();
+const ALLY_RESERVE_EVERY = 20, ALLY_RESERVE_PARK = 60000;
+let allyReserveCount = 0, _allyReserveArrivals = 0;
+function allyReserveEligible(e) {
+  return !!e && e.isFriendly && e.isMilitary && !e.isCityCivilian && !e.dead && e.hp > 0 &&
+    e.baseState !== 'HOLD_PERIMETER' && !e.isPlayer;
+}
+function allyParkReserve(e) {
+  e._reserve = true;
+  e.x = player.x + ALLY_RESERVE_PARK; e.y = player.y + ALLY_RESERVE_PARK;
+  e.allyFoe = null; e.allyEngage = null; e.allyEngageOf = null;
+  e.isMoving = false;
+}
+// Just outside the view, behind the player, on open ground.
+function allyReserveEntry(i) {
+  const halfW = (width / zoom) / 2, halfH = (height / zoom) / 2;
+  const reach = Math.hypot(halfW, halfH) + 80;
+  // Fanned by arrival, so a run of reinforcements does not arrive stacked.
+  const back = (Number.isFinite(player.aimAngle) ? player.aimAngle : 0) + Math.PI + ((i % 7) - 3) * 0.16;
+  for (let k = 0; k < 8; k++) {
+    const a = back + ((i + k) % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.35;
+    const x = player.x + Math.cos(a) * reach, y = player.y + Math.sin(a) * reach;
+    if (typeof player.checkCol !== 'function' || !player.checkCol(x, y)) return { x, y };
+  }
+  return { x: player.x + Math.cos(back) * reach, y: player.y + Math.sin(back) * reach };
+}
+function allyReserveTick() {
+  if (!ALLY_ACTIVE_CAP || !player || frameCount % ALLY_RESERVE_EVERY !== 0) {
+    if (player && allyReserveCount) for (const e of enemiesList) if (e && e._reserve) {
+      e.x = player.x + ALLY_RESERVE_PARK; e.y = player.y + ALLY_RESERVE_PARK;
+    }
+    return;
+  }
+  const active = [], reserve = [];
+  for (const e of enemiesList) {
+    if (!allyReserveEligible(e)) {
+      // A reserve that no longer belongs there -- ordered to hold a perimeter,
+      // say -- comes back onto the field rather than staying parked forever.
+      if (e && e._reserve) {
+        e._reserve = false;
+        if (e.hp > 0) { const p = allyReserveEntry(0); e.x = p.x; e.y = p.y; }
+      }
+      continue;
+    }
+    (e._reserve ? reserve : active).push(e);
+  }
+  if (active.length > ALLY_ACTIVE_CAP) {
+    // Off-screen first, then the farthest.
+    const key = (e) => (inView(e.x, e.y, 60) ? 1e12 : 0) - ((e.x - player.x) ** 2 + (e.y - player.y) ** 2);
+    active.sort((a, b) => key(a) - key(b));
+    for (let i = 0; i < active.length - ALLY_ACTIVE_CAP; i++) { allyParkReserve(active[i]); reserve.push(active[i]); }
+  } else if (active.length < ALLY_ACTIVE_CAP && reserve.length) {
+    const e = reserve.pop(), p = allyReserveEntry(_allyReserveArrivals++);
+    e._reserve = false; e.x = p.x; e.y = p.y;
+    e.baseState = e.baseState === 'SEARCH_DIRECTION' ? e.baseState : 'FOLLOW';
+  }
+  allyReserveCount = 0;
+  for (const e of enemiesList) if (e && e._reserve) { allyReserveCount++; e.x = player.x + ALLY_RESERVE_PARK; e.y = player.y + ALLY_RESERVE_PARK; }
+}
+
 function updateEntities() {
   if (gateAmbushIsolated()) suspendGateOverworld();
   else resumeGateOverworld();
   if (comboTimer > 0) { comboTimer--; if (comboTimer <= 0) consecutiveKills = 0; }
 
   if (doTick) {
+      allyReserveTick();
       if (ALLY_SQUAD_ON) allyTallyPressure();
       // Sound ages and running displacement advances even with no listeners.
       // Individual guards reuse this frame-stamped queue rather than owning it.
@@ -32662,6 +32742,7 @@ function updateEntities() {
               ((!cityCivilianBattleSafe(e.x,e.y)&&!streetThugCombatProtected(e)) || !cityCivilianAllowed(e.x,e.y))) {
               bankCityPerson(e);enemiesList.splice(n--,1);continue;
           }
+          if (e._reserve) continue;          // in reserve: off the field
           if (e.isFriendly && !e.isCityCivilian) e.allySlot = e.dead ? 0 : allyN++;
           if (e.hp <= 0 || e.dead) continue;
           if (e.eType === "AERIAL" || e.eType === "AERIAL_PISTOL" ||
@@ -32781,6 +32862,7 @@ function updateEntities() {
     const _profAI = FrameProf.live;
     for (let i = enemiesList.length - 1; i >= 0; i--) { 
       let e = enemiesList[i]; 
+      if (e && e._reserve) continue;     // in reserve: off the field
       
       if (!isDead && !isWin && doTick) {
           // Squared, not rooted. This is a threshold test and nothing reads the
