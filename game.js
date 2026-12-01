@@ -10578,9 +10578,15 @@ function profEndFrame() {
     subsections['actor.other'] = { ms: r(Math.max(0, other)), perFrame: r((P.subN['dds.actorAll'] || 0) / n) };
   }
   let hostile = 0, friendly = 0, civ = 0;
+  const kinds = {};
   for (const e of enemiesList) {
     if (!e || e.dead || e.hp <= 0) continue;
-    if (e.isCityCivilian) civ++; else if (e.isFriendly) friendly++; else hostile++;
+    if (e.isCityCivilian) civ++; else if (e.isFriendly) {
+      friendly++;
+      const k = (e.isMilitary ? 'military' : e.isRecruit ? 'recruit' : e.isOutpostGarrison ? 'garrison' : e.isNeutral ? 'neutral' : 'other') +
+        (e.baseState ? ':' + e.baseState : '') + (e.isUnarmed || e.isArmed === false ? ':unarmed' : '');
+      kinds[k] = (kinds[k] || 0) + 1;
+    } else hostile++;
   }
   const avg = P.dtAcc / n;
   const bench = profCpuBench();
@@ -10602,7 +10608,7 @@ function profEndFrame() {
     minutesPlayed: r((_profNow() - P.started) / 60000),
     measuredMs: r(sum), unmeasuredMs: r(avg - sum),
     sections, subsections, aiByType: aiByType.slice(0, 10),
-    counts: { hostile, friendly, cityCivilians: civ, allyReserve: typeof allyReserveCount === 'number' ? allyReserveCount : 0,
+    counts: { hostile, friendly, friendlyKinds: kinds, cityCivilians: civ, allyReserve: typeof allyReserveCount === 'number' ? allyReserveCount : 0,
               townCitizens: typeof townCitizens !== 'undefined' ? townCitizens.length : 0,
               bullets: bullets.length, particles: particles.length, corpses: corpses.length,
               pushActors: typeof _pushActors !== 'undefined' ? _pushActors.length : 0 },
@@ -21943,23 +21949,28 @@ function corpseHasWallPieces(c) {
         if (list) for (const p of list) if (p.type === 'torso' && pinned(p)) return true;
     return false;
 }
-function corpseBodyStill(c) {
-    if(c.particleBeamDeath&&!c.particleBeamDeath.done)return false;
-    if(c.dec&&c.dec._particleBeamHot)return false;
-    if(c.blast&&!c.blast.done)return false;
-    if((c.wallSit&&!c.wallSit.done)||corpsePiecesMoving(c))return false;
-    if(c.sword&&!c.sword.done)return false;
-    if (c.dT === 12 && !c.exploded) return false;
-    if (c.fP < 1 || (c.fall&&!c.fall.done)) return false;
-    if (c.fall3D && !c.fall3D.finished) return false;
-    if (typeof player3DPieceActive === 'function' && player3DPieceActive(c)) return false;
-    if (c.rag && !c.rag.done) return false;
-    if (c._floorPhys && !c._floorPhys.settled) return false;
-    if(c.dT===7&&c.poolAge<bloodPoolFrames(c.blastBlood))return false;
-    if (!c.sword&&c.sep < corpseSepMax(c.dT)) return false;
-    if (CORPSE_MOVING_BITS.indexOf(c.dT) !== -1 && c.stopMotionTimer > 0) return false;
-    return true;
+// What keeps a body from being still, or null. The frame report counts these
+// for every body still being redrawn (corpseHold.* subsections).
+function corpseUnstillReason(c) {
+    if(c.particleBeamDeath&&!c.particleBeamDeath.done)return 'beamDeath';
+    if(c.dec&&c.dec._particleBeamHot)return 'beamHot';
+    if(c.blast&&!c.blast.done)return 'blast';
+    if(c.wallSit&&!c.wallSit.done)return 'wallSit';
+    if(corpsePiecesMoving(c))return 'pieces';
+    if(c.sword&&!c.sword.done)return 'sword';
+    if (c.dT === 12 && !c.exploded) return 'kamikaze';
+    if (c.fP < 1) return 'fallProgress';
+    if (c.fall&&!c.fall.done) return 'fall';
+    if (c.fall3D && !c.fall3D.finished) return 'fall3D';
+    if (typeof player3DPieceActive === 'function' && player3DPieceActive(c)) return 'pieces3D';
+    if (c.rag && !c.rag.done) return 'ragdoll';
+    if (c._floorPhys && !c._floorPhys.settled) return 'floorPhys';
+    if(c.dT===7&&c.poolAge<bloodPoolFrames(c.blastBlood))return 'pool';
+    if (!c.sword&&c.sep < corpseSepMax(c.dT)) return 'halves';
+    if (CORPSE_MOVING_BITS.indexOf(c.dT) !== -1 && c.stopMotionTimer > 0) return 'bits';
+    return null;
 }
+function corpseBodyStill(c) { return corpseUnstillReason(c) === null; }
 function corpseSettled(c) {
     if(c.particleBeamDeath&&!c.particleBeamDeath.done)return false;
     if(c.dec&&c.dec._particleBeamHot)return false;
@@ -22031,6 +22042,10 @@ function updateCorpses() {
           // that drops a dozen at once would pay for all of them on the same
           // frame, so they take turns; a body waiting is still the model.
           const modelStamp = c.model3D && !(c.id && c.id.isPlayer);
+          if (FrameProf.live && !c._bodyStamped) {
+              const why = corpseUnstillReason(c);
+              profSub('corpseHold.' + (why || (corpseEffectsPending(c) ? 'effectsOnly' : 'settledWaiting')), 0);
+          }
           // Pressed in already, waiting only on its blood: gone when that is.
           if (c._bodyStamped) {
               if (!corpseEffectsPending(c)) { corpses.splice(i, 1); }
@@ -32636,9 +32651,15 @@ const ALLY_ACTIVE_CAP = (() => {
 })();
 const ALLY_RESERVE_EVERY = 20, ALLY_RESERVE_PARK = 60000;
 let allyReserveCount = 0, _allyReserveArrivals = 0;
+// Any armed ally fighting alongside the player: escorts, recruits, freed
+// survivors. Not townsfolk, not the unarmed, not a fort's own garrison, and
+// never an ally told to hold a perimeter.
 function allyReserveEligible(e) {
-  return !!e && e.isFriendly && e.isMilitary && !e.isCityCivilian && !e.dead && e.hp > 0 &&
-    e.baseState !== 'HOLD_PERIMETER' && !e.isPlayer;
+  return !!e && e.isFriendly && !e.isNeutral && !e.isPlayer && !e.dead && e.hp > 0 &&
+    // (isArmed is whether the gun is out right now; carrying one is what counts.)
+    !e.isCityCivilian && !e.cityPersonKey && !e.isUnarmed && !!e.currentWeapon &&
+    !e.isOutpostGarrison && !(typeof frontierCivilianType === 'function' && frontierCivilianType(e.eType)) &&
+    e.baseState !== 'HOLD_PERIMETER';
 }
 function allyParkReserve(e) {
   e._reserve = true;
