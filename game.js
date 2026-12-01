@@ -27383,17 +27383,33 @@ function player3DAtlasRenderer() {
 }
 function player3DPreparing() { return !!(_player3DAtlas && _player3DAtlas.preparingNow); }
 // The figures whose draw in the pass is the plain living-figure path: what
-// Character.show() reaches drawEnemy3DLiving() with, and nothing else.
-function player3DAtlasPredictable(a) {
-  if (!a || a.isPlayer || a.dead || !(a.hp > 0) || a.skeletonTimer > 0 || a.stunTimer > 0 || a.legInjury) return false;
-  if (typeof canyon3dLive === 'function' && canyon3dLive()) return false;
-  if (typeof figurePainter === 'function' && figurePainter()) return false;
-  if (typeof shovelBelowGroundActor === 'function' && shovelBelowGroundActor(a)) return false;
-  if (typeof boxingActive === 'function' && boxingActive(a)) return false;
+// Character.show() reaches drawEnemy3DLiving() with, and nothing else. Why a
+// figure was left out is counted (lighting... characters.workload.atlas.skips).
+// (figurePainter() is NOT a reason: it is p5's fast 2D fill path, on in normal
+// play, and has no say in where or how the 3D figure is drawn.)
+const _player3DAtlasSkips = Object.create(null);
+let _player3DAtlasPredicted = 0;
+function player3DAtlasSkipReason(a) {
+  if (!a) return 'none';
+  if (a.isPlayer) return 'player';
+  if (a.dead || !(a.hp > 0)) return 'dead';
+  if (a.skeletonTimer > 0) return 'skeleton';
+  if (a.stunTimer > 0) return 'stun';
+  if (a.legInjury) return 'legInjury';
+  if (typeof canyon3dLive === 'function' && canyon3dLive()) return 'canyon';
+  if (typeof shovelBelowGroundActor === 'function' && shovelBelowGroundActor(a)) return 'underground';
+  if (typeof boxingActive === 'function' && boxingActive(a)) return 'boxing';
   const st = actorStancePose(a);
-  if (st.crouch > 0 || st.prone > 0 || stanceCoverPoseActive(a)) return false;
-  if (typeof npc3DLivingEligible === 'function' && npc3DLivingEligible(a)) return false;
-  return typeof enemy3DLivingEligible === 'function' && enemy3DLivingEligible(a);
+  if (st.crouch > 0 || st.prone > 0 || stanceCoverPoseActive(a)) return 'stance';
+  if (typeof npc3DLivingEligible === 'function' && npc3DLivingEligible(a)) return 'npc';
+  if (!(typeof enemy3DLivingEligible === 'function' && enemy3DLivingEligible(a))) return 'not3D';
+  return null;
+}
+function player3DAtlasPredictable(a) {
+  const why = player3DAtlasSkipReason(a);
+  if (why) { _player3DAtlasSkips[why] = (_player3DAtlasSkips[why] || 0) + 1; return false; }
+  _player3DAtlasPredicted++;
+  return true;
 }
 function player3DPrepareAtlas(actors) {
   const A = player3DAtlasRenderer();
@@ -65275,6 +65291,7 @@ function getGameGraphicsDiagnostics() {
         lastDrawMs:characterDetails.lastDrawMs,lastSubmitMs:characterDetails.lastSubmitMs,
         lastCopyMs:characterDetails.lastCopyMs,timing:'CPU elapsed time; not GPU execution time',
         batch:characterDetails.batch||null,batchedDraws:characterDetails.batchedDraws|0,
+        atlas:characterDetails.atlas?{...characterDetails.atlas,predicted:_player3DAtlasPredicted,skips:{..._player3DAtlasSkips}}:null,
         unbatchedDraws:characterDetails.unbatchedDraws|0,batchGeometries:characterDetails.batchGeometries|0
       }:null}
   };
