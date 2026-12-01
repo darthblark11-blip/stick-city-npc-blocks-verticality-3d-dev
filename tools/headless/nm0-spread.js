@@ -7,10 +7,13 @@
 //     beat:   gate (default) | tower
 //     frames: simulated frames (default 2400, 40 s)
 //     walk:   1 to walk the player round a loop of streets (redraws the fronts)
+//     NM0_PASSIVE=1 keeps the player's gun quiet; by default he shoots the
+//     nearest hostile he can see, as a player would.
 // Both games run in one process and take turns a frame at a time, so a phone
 // that slows down as it heats up slows both of them down alike.
 const { load } = require('./load.js');
 const BEAT = process.argv[2] || 'gate', FRAMES = +(process.argv[3] || 2400), WALK = process.argv[4] === '1';
+const SHOOT = !process.env.NM0_PASSIVE;
 const LOOP = [[1200, 1200], [1200, -1200], [-1200, -1200], [-1200, 2400], [2400, 2400], [2400, 1200], [1200, 1200]];
 
 function makeSim(search) {
@@ -27,7 +30,7 @@ function makeSim(search) {
      enemiesList.length = 0; corpses.length = 0; bullets.length = 0;
      for (let i = 0; i < 70; i++) spawnEscortSoldier({ x: player.x + (i % 10) * 40 - 180, y: player.y + 120 + Math.floor(i / 10) * 40 }, i % 4 ? 'M' : 'F', 'HOME');
      started = true; isDead = false; isWin = false; isPaused = false; killcamMode = false; doTick = true;
-     var __drawn = 0; actorShow = function () { __drawn++; };
+     var __drawn = 0, __shots = 0; actorShow = function () { __drawn++; };
      var __seeH = 0; const __ue = Character.prototype.updateEnemy;
      Character.prototype.updateEnemy = function () { const v = __ue.apply(this, arguments); if (!this.isFriendly && this.cachedCanSee) __seeH++; return v; };
      var __cam = () => { camX = player.x - (width / 2) / zoom; camY = player.y - (height / 2) / zoom;
@@ -57,6 +60,17 @@ function makeSim(search) {
       if (r(`(() => { const dx = ${tx} - player.x, dy = ${ty} - player.y, d = Math.hypot(dx, dy);
           if (d > 4) { player.x += dx / d * 3.2; player.y += dy / d * 3.2; return false; } return true; })()`)) leg++;
     }
+    if (SHOOT) r(`(() => {
+      let best = null, bd = 600 * 600;
+      for (const e of enemiesList) {
+        if (e.isFriendly || e.dead || !(e.hp > 0)) continue;
+        const d = (e.x - player.x) ** 2 + (e.y - player.y) ** 2;
+        if (d < bd && hasLOS(player.x, player.y, e.x, e.y)) { bd = d; best = e; }
+      }
+      if (player.fireTimer > 0) player.fireTimer--;
+      if (best) { const a = Math.atan2(best.y - player.y, best.x - player.x); player.aimAngle = a; player.ammo = 30;
+        if (!(player.fireTimer > 0)) { player.fire(a); __shots++; } }
+    })()`);
     const t0 = process.hrtime.bigint();
     try {
       r(`frameCount++; deltaTime = 1000 / 60; doTick = true; player.hp = player.maxHp || 100; player.dead = false; isDead = false;
@@ -76,7 +90,7 @@ function makeSim(search) {
     f++;
   }
   function result() {
-    const end = JSON.parse(r(`JSON.stringify({ left: nm0AmbushKills, spawnsLeft: window.ambushSpawnsRemaining, active: nm0AmbushActive,
+    const end = JSON.parse(r(`JSON.stringify({ left: nm0AmbushKills, spawnsLeft: window.ambushSpawnsRemaining, active: nm0AmbushActive, playerShots: __shots,
        hostiles: enemiesList.filter(e => !e.isFriendly && e.hp > 0).length,
        allies: enemiesList.filter(e => e.isFriendly && !e._reserve && e.hp > 0).length,
        reserve: enemiesList.filter(e => e._reserve).length, corpses: corpses.length, nm0: nm0SpreadStats(),
@@ -96,7 +110,7 @@ function makeSim(search) {
   return { step, result };
 }
 
-console.log(`beat=${BEAT} frames=${FRAMES} walk=${WALK}`);
+console.log(`beat=${BEAT} frames=${FRAMES} walk=${WALK} playerShoots=${SHOOT}`);
 const oldSim = makeSim('?nm0spread=0'), newSim = makeSim('');
 for (let i = 0; i < FRAMES; i++) { oldSim.step(); newSim.step(); }
 const before = oldSim.result(), after = newSim.result();

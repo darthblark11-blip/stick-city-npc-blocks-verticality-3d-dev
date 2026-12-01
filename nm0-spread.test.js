@@ -17,6 +17,7 @@ function game(search) {
 // escorts in formation behind them, and no fight on.
 function fresh(g, allies = 0) {
   g.run(`enemiesList.length = 0; corpses.length = 0; bullets.length = 0;
+    isDead = false; isWin = false; isPaused = false; killcamMode = false; stealthPerceptionReset();
     nm0AmbushActive = false; nm0AmbushKills = 0; window.ambushSpawnsRemaining = 0; window.ambushKillsTotal = 0;
     window.ambushOrigin = null; window.ambushFort = null; window.ambushKind = null;
     window.gateAmbushLevel = null; window.gateAmbushFortIds = []; window.gateOverworldSuspended = false;
@@ -66,19 +67,100 @@ test('the tower ambush does the same, and its reinforcements arrive past a front
   for (const n of per.values()) assert.ok(n >= 32 / per.size - 2, 'shared round the fronts');
 });
 
-test('only NM0_PRESS_MAX hunt the player; the rest hold their fronts, and walking up to one starts the fight', () => {
+test('only NM0_PRESS_MAX are sent in; a holder notices the player only by seeing him', () => {
   fresh(G, 0);
   openAmbush(G);
   G.run('nm0FrontTick()');
-  let b = bodies(G);
-  assert.equal(b.filter((e) => e.press).length, G.run('NM0_PRESS_MAX'));
-  // A holder stays out on its front...
-  const holder = G.run('enemiesList.find(e => e.isAmbush && !e.nm0Press)');
-  assert.equal(G.run('nm0HoldUpdate')(holder, 1), true);
-  // ...until the player comes to it.
-  G.run(`player.x = ${holder.x}; player.y = ${holder.y + 300}; __cam();`);
-  assert.equal(G.run('nm0HoldUpdate')(holder, 1), false);
-  assert.equal(holder.nm0Press, true);
+  assert.equal(bodies(G).filter((e) => e.press).length, G.run('NM0_PRESS_MAX'));
+  const r = JSON.parse(G.run(`JSON.stringify((() => {
+    const h = enemiesList.find(e => e.isAmbush && !e.nm0Press), f = nm0Fronts[h.nm0Front];
+    frameCount = 40 + (h.aiOffset || 0);               // its sight slice
+    const out = { far: nm0HoldUpdate(h, 1) };
+    // Close, but round a corner: it does not know he is there.
+    let spot = null;
+    for (let rr = 250; rr <= 600 && !spot; rr += 50) for (let k = 0; k < 24 && !spot; k++) {
+      player.x = h.x + Math.cos(k * Math.PI / 12) * rr; player.y = h.y + Math.sin(k * Math.PI / 12) * rr;
+      if (!shovelActorLOS(h, player)) spot = { x: player.x, y: player.y };
+    }
+    out.hiddenSpot = !!spot;
+    if (spot) { player.x = spot.x; player.y = spot.y; out.hidden = nm0HoldUpdate(h, 1); out.hiddenPress = !!h.nm0Press; }
+    // In plain view down its street: it has seen him.
+    player.x = h.x - f.ux * 300; player.y = h.y - f.uy * 300;
+    out.inSight = shovelActorLOS(h, player);
+    out.seen = nm0HoldUpdate(h, 1); out.seenPress = !!h.nm0Press;
+    return out; })())`));
+  assert.equal(r.far, true, 'holds while the player is far off');
+  assert.ok(r.hiddenSpot, 'found a hidden spot to test');
+  assert.equal(r.hidden, true, 'still holding with the player close but out of sight');
+  assert.equal(r.hiddenPress, false);
+  assert.ok(r.inSight);
+  assert.equal(r.seen, false, 'hands over to the ordinary AI once it sees him');
+  assert.equal(r.seenPress, true);
+});
+
+test('NM-0 goes by what it hears: holders to nearby shooting, the men sent in after the player\'s shots', () => {
+  fresh(G, 0);
+  openAmbush(G);
+  G.run('nm0FrontTick()');
+  const r = JSON.parse(G.run(`JSON.stringify((() => {
+    const holders = enemiesList.filter(e => e.isAmbush && !e.nm0Press);
+    const near = holders[0], far = holders.find(e => Math.hypot(e.x - near.x, e.y - near.y) > 2500);
+    const hunters = enemiesList.filter(e => e.isAmbush && e.nm0Press);
+    const tick = () => { frameCount += 30 - (frameCount % 30); nm0FrontTick(); };
+    // An ally's burst of fire 500 from one holder.
+    const sx = near.x + 500, sy = near.y, before = hunters.map(e => [e.lastKnownX, e.lastKnownY]);
+    nm0BattleNoise(sx, sy, NM0_HEAR_SHOT, false); tick();
+    const out = { nearGoes: !!near.nm0Heard && !near.nm0Press, nearGoal: Math.round(Math.hypot(near.lastKnownX - sx, near.lastKnownY - sy)),
+      farHolds: far ? !far.nm0Press && !far.nm0Heard : null,
+      huntersIgnoreAlly: hunters.every((e, i) => e.lastKnownX === before[i][0] && e.lastKnownY === before[i][1]) };
+    // The player opens fire somewhere new; hunters within NM0_PRESS_HEAR go there,
+    // and the investigating holder, out of earshot of it, does not.
+    player.x = 2400; player.y = 0; const px = player.x, py = player.y;
+    const nearGoal = [near.lastKnownX, near.lastKnownY];
+    nm0BattleNoise(px, py, NM0_HEAR_SHOT, true); tick();
+    const inEar = hunters.filter(e => !e.cachedCanSee && Math.hypot(e.x - px, e.y - py) < NM0_PRESS_HEAR);
+    out.inEar = inEar.length;
+    out.huntersFollow = inEar.every(e => Math.hypot(e.lastKnownX - px, e.lastKnownY - py) < 200);
+    out.investigatorStays = Math.hypot(near.x - px, near.y - py) < NM0_HEAR_SHOT ||
+      near.lastKnownX === nearGoal[0] && near.lastKnownY === nearGoal[1];
+    // Quiet for longer than a cold trail: the investigator goes back to its line.
+    frameCount += NM0_COLD_FRAMES + 60; tick();
+    out.backToLine = !near.nm0Heard && !near.nm0Press;
+    return out; })())`));
+  assert.equal(r.nearGoes, true, 'the holder by the shooting leaves its line to investigate, not to hunt');
+  assert.ok(r.nearGoal < 200, `and goes to it (${r.nearGoal})`);
+  assert.notEqual(r.farHolds, false, 'a holder out of earshot stays put');
+  assert.equal(r.huntersIgnoreAlly, true, 'the men sent in keep after the player');
+  assert.ok(r.inEar > 0);
+  assert.equal(r.huntersFollow, true, 'and go to where he was last heard');
+  assert.equal(r.investigatorStays, true, 'an investigator does not hunt the player across the city');
+  assert.equal(r.backToLine, true, 'and returns to its line when the trail is cold');
+});
+
+test('a guard who spots the player is alerted alone; the rest hear the shooting; ?radio=1 still tells everyone', () => {
+  for (const [g, radio] of [[G, false], [game('?radio=1'), true]]) {
+    fresh(g, 0);
+    const r = JSON.parse(g.run(`JSON.stringify((() => {
+      const a = new Character(player.x + 400, player.y, false, 'NORMAL');
+      const b = new Character(player.x - 2400, player.y + 1200, false, 'NORMAL');
+      const c = new Character(player.x, player.y - 350, false, 'NORMAL');
+      enemiesList.push(a, b, c);
+      const ok = [a, b, c].every(e => stealthPerceptionActor(e));
+      stealthAlert(a, player.x, player.y);
+      stealthUpdateNoise(16.7); stealthUpdateEnemy(b, 1);
+      const out = { ok, a: stealthPerceptionState(a).phase, b: stealthPerceptionState(b).phase };
+      // The player opens fire: the guard within earshot turns to it.
+      if (!${radio}) { stealthShotNoise(player); stealthUpdateEnemy(c, 1);
+        const s = stealthPerceptionState(c); out.c = s.phase; out.cGoal = Math.round(Math.hypot(s.goalX - player.x, s.goalY - player.y)); }
+      return out; })())`));
+    assert.ok(r.ok, 'ordinary perceiving guards');
+    assert.equal(r.a, 'ALERT', 'the spotter is alerted');
+    assert.equal(r.b, radio ? 'ALERT' : 'PATROL', radio ? 'the radio reaches everyone' : 'nobody else is told');
+    if (!radio) {
+      assert.notEqual(r.c, 'PATROL', 'a guard who hears the shot reacts to it');
+      assert.ok(r.cGoal < 30, 'toward where it came from');
+    }
+  }
 });
 
 test('six allies stay with the player; the rest go out as even fire teams', () => {

@@ -11618,8 +11618,10 @@ viewBottom = camY + height / zoom + shakePad;
           objectiveTimer = 360; 
           streakMsgTimer = 120;
           
-          for (let e of enemiesList) { 
-              if (!e.isFriendly && !independentCityRookie(e)) { e.state = "CHASE"; e.loseSightTimer = 999; }
+          // In Stick City's spread fight nobody else is told: the city's own
+          // soldiers find the player by seeing or hearing him.
+          for (let e of enemiesList) {
+              if (!e.isFriendly && !independentCityRookie(e) && (e.isAmbush || !nm0Fronts)) { e.state = "CHASE"; e.loseSightTimer = 999; }
           }
       }
 
@@ -15430,7 +15432,55 @@ const NM0_STREET = 1200;        // Stick City's street grid: a street every 1200
 const NM0_HOLD_OUT = 850;
 const NM0_REPLAN_MOVE = 1500;   // the player moving this far redraws the fronts
 const NM0_TICK = 30;            // frames between pacing passes
+// NOBODY IS TOLD WHERE THE PLAYER IS. A soldier who sees him -- or an ally --
+// fights; nobody else learns of it. The rest go by what they HEAR. A shot
+// carries NM0_HEAR_SHOT and a blast NM0_HEAR_BLAST, as for any guard, and the
+// men holding a front and the city's own soldiers go to whatever fighting they
+// hear within that. The men sent in hunt the player by ear: wherever he was
+// last heard shooting, across NM0_PRESS_HEAR -- the start of it all to begin
+// with -- going back there when the trail is NM0_COLD_FRAMES cold. A quiet
+// player can slip away; a loud one is found.
+const NM0_HEAR_SHOT = 850, NM0_HEAR_BLAST = 1300, NM0_PRESS_HEAR = 3000;
+const NM0_NOISE_FRAMES = 150, NM0_COLD_FRAMES = 900;
 let nm0Fronts = null, _nm0PlanX = 0, _nm0PlanY = 0, _nm0NextFront = 0, _nm0NextPress = 0;
+let _nm0Noise = [], _nm0PlayerNoise = null;
+
+// Gunfire or a blast at (x, y), heard out to `r`; `byPlayer` when it is the
+// player's own. One burst of fire is one place: shots close together keep it
+// fresh.
+function nm0BattleNoise(x, y, r, byPlayer) {
+  if (!nm0Fronts || !Number.isFinite(x) || !Number.isFinite(y)) return;
+  if (byPlayer) _nm0PlayerNoise = { x, y, at: frameCount };
+  for (let i = 0; i < _nm0Noise.length; i++) {
+    const ev = _nm0Noise[i];
+    if (Math.abs(ev.x - x) < 160 && Math.abs(ev.y - y) < 160) {
+      ev.x = x; ev.y = y; ev.at = frameCount; if (r > ev.r) ev.r = r;
+      return;
+    }
+  }
+  _nm0Noise.push({ x, y, at: frameCount, r });
+  if (_nm0Noise.length > 24) _nm0Noise.shift();
+}
+// The nearest fresh fighting `e` can hear: within each noise's own reach, or
+// `reach`, whichever is further.
+function nm0Hear(e, reach) {
+  let best = null, bestD = Infinity;
+  for (let i = 0; i < _nm0Noise.length; i++) {
+    const ev = _nm0Noise[i], d = Math.hypot(ev.x - e.x, ev.y - e.y);
+    if (d < Math.max(ev.r, reach) && d < bestD) { bestD = d; best = ev; }
+  }
+  return best;
+}
+// Send `e` to look at (x, y): its own spot near it, so a squad fans out, and
+// only if that is somewhere new -- re-aiming every pass at the same gunfire
+// would restart its search each time.
+function nm0GoTo(e, x, y) {
+  const j = e.aiOffset || 0, gx = x + ((j % 5) - 2) * 45, gy = y + ((j * 3 % 5) - 2) * 45;
+  e.nm0GoalFrame = frameCount;
+  e.state = 'CHASE'; e.loseSightTimer = Math.max(e.loseSightTimer || 0, 1200);
+  if (Number.isFinite(e.lastKnownX) && Math.abs(e.lastKnownX - gx) < 120 && Math.abs(e.lastKnownY - gy) < 120) return;
+  e.lastKnownX = gx; e.lastKnownY = gy;
+}
 
 function nm0SpreadReady() {
   return NM0_SPREAD_ON && currentLevel === 1 && !!sealedSector && !!player &&
@@ -15630,6 +15680,9 @@ function nm0SpreadOpening(n) {
     const e = enemiesList[i];
     if (e && !e.isFriendly && e.isAmbush && nm0SpreadPlace(e)) moved++;
   }
+  // The commotion that started it -- a tower down, a gate blown -- is where
+  // the men sent in first go looking. Nobody waiting on a front hears it.
+  if (nm0Fronts) { _nm0Noise.length = 0; nm0BattleNoise(player.x, player.y, 0, true); }
   return moved;
 }
 
@@ -15657,9 +15710,12 @@ function nm0HoldUpdate(e, spd) {
   if (!f || !player) return false;
   const t = e.aggroTarget;
   if (t && t.hp > 0 && !t.dead) return false;
-  const scene = nm0ViewReach() + 150, pdx = player.x - e.x, pdy = player.y - e.y;
-  if (pdx * pdx + pdy * pdy < scene * scene) { e.nm0Press = true; return false; }
   if (frameCount % 10 === e.aiOffset) {
+    // The player is noticed by a soldier who sees him for himself -- the
+    // native sight test: in range and in the line of sight.
+    const pdx = player.x - e.x, pdy = player.y - e.y;
+    if (pdx * pdx + pdy * pdy < 700 * 700 && player.hp > 0 && !player.dead &&
+        shovelActorsVisible(e, player) && shovelActorLOS(e, player)) { e.nm0Press = true; return false; }
     const foe = nm0AllyNear(e, 560);
     // The same aggro a round from that ally would have given it.
     if (foe) { e.aggroTarget = foe; e.aggroTimer = 240; return false; }
@@ -15699,10 +15755,10 @@ function nm0PostFight(a, foe, fd2) {
 }
 
 function nm0ClearFronts() {
-  nm0Fronts = null;
+  nm0Fronts = null; _nm0Noise.length = 0; _nm0PlayerNoise = null;
   for (let i = 0; i < enemiesList.length; i++) {
     const e = enemiesList[i];
-    if (e) e.nm0Front = e.nm0Press = e.nm0Post = e.nm0Slot = e.nm0PostSlot = undefined;
+    if (e) e.nm0Front = e.nm0Press = e.nm0Heard = e.nm0Post = e.nm0Slot = e.nm0PostSlot = e.nm0GoalFrame = undefined;
   }
 }
 function nm0FrontOf(e) {
@@ -15721,19 +15777,19 @@ function nm0FrontTick() {
   if (!nm0SpreadActive()) { if (nm0Fronts) nm0ClearFronts(); return; }
   if (nm0FrontsStale()) nm0PlanFronts();
   if (!nm0Fronts) return;
-  const n = nm0Fronts.length, scene = nm0ViewReach() + 150, scene2 = scene * scene;
+  const n = nm0Fronts.length;
   const pd2 = (e) => (e.x - player.x) * (e.x - player.x) + (e.y - player.y) * (e.y - player.y);
 
-  // NM-0. Anything already at the player's side is in the fight.
+  // NM-0: who has been sent in, and who holds which front. (A holder joins the
+  // fight when it sees the player -- nm0HoldUpdate -- or hears it, below.)
   let pressing = 0;
   const holders = [], slots = new Array(n).fill(0);
   for (let i = 0; i < enemiesList.length; i++) {
     const e = enemiesList[i];
     if (!e || e.isFriendly || !e.isAmbush || e.dead || !(e.hp > 0)) continue;
     if (!(e.nm0Front >= 0 && e.nm0Front < n)) e.nm0Front = nm0FrontOf(e);
-    if (!e.nm0Press && pd2(e) < scene2) e.nm0Press = true;
     if (e.nm0Press) pressing++;
-    else { e.nm0Slot = slots[e.nm0Front]++; holders.push(e); }
+    else if (!e.nm0Heard) { e.nm0Slot = slots[e.nm0Front]++; holders.push(e); }
   }
   // The hunters have thinned out: send holders in, the fronts in turn.
   while (pressing < NM0_PRESS_MAX && holders.length) {
@@ -15752,6 +15808,40 @@ function nm0FrontTick() {
     const e = holders[pick];
     e.nm0Press = true; e.state = 'CHASE'; e.loseSightTimer = 1200;
     holders.splice(pick, 1); pressing++;
+  }
+
+  // Hearing. Nobody is told where anyone is; a soldier with his own eyes on
+  // the player or an ally is fighting. The men sent in go to where the player
+  // was last heard -- freshly, from NM0_PRESS_HEAR, or after a cold trail,
+  // from anywhere. The city's own soldiers and the men holding a front go to
+  // whatever fighting they hear within a shot's or a blast's reach, as any
+  // guard does: a holder that hears it leaves its line to investigate, and
+  // goes back to it once the trail is cold. Only the men sent in, and anyone
+  // who has seen the player, are out hunting him.
+  for (let i = _nm0Noise.length - 1; i >= 0; i--) if (frameCount - _nm0Noise[i].at > NM0_NOISE_FRAMES) _nm0Noise.splice(i, 1);
+  const heard = _nm0PlayerNoise, fresh = !!heard && frameCount - heard.at <= NM0_NOISE_FRAMES;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || e.isFriendly || e.isNeutral || e.dead || !(e.hp > 0) || e.isUnarmed) continue;
+    if (!e.isAmbush && (e.state !== 'PATROL' && e.state !== 'CHASE' || e.isNM0Scientist ||
+        !actorCanUseStances(e) || independentCityRookie(e))) continue;
+    const hunter = e.isAmbush && e.nm0Press, holding = e.isAmbush && !e.nm0Press && !e.nm0Heard;
+    // (A holder skips the ordinary AI, so its sight is nm0HoldUpdate's.)
+    if (!holding && e.cachedCanSee) continue;
+    const t = e.aggroTarget;
+    if (t && t.hp > 0 && !t.dead) continue;
+    if (hunter) {
+      if (heard && (fresh && Math.hypot(heard.x - e.x, heard.y - e.y) < NM0_PRESS_HEAR ||
+          frameCount - (e.nm0GoalFrame || -1e9) > NM0_COLD_FRAMES)) nm0GoTo(e, heard.x, heard.y);
+      continue;
+    }
+    const ev = nm0Hear(e, 0);
+    if (ev) {
+      if (e.isAmbush) e.nm0Heard = true;
+      nm0GoTo(e, ev.x, ev.y);
+    } else if (e.isAmbush && e.nm0Heard && frameCount - (e.nm0GoalFrame || -1e9) > NM0_COLD_FRAMES) {
+      e.nm0Heard = false;            // nothing more to hear: back to its line
+    }
   }
 
   // Allies following the player: NM0_ESCORT stay with them, the nearest; the
@@ -15824,12 +15914,12 @@ function nm0ReserveEntry(e) {
 
 // For the graphics report.
 function nm0SpreadStats() {
-  const s = { fronts: nm0Fronts ? nm0Fronts.length : 0, pressing: 0, holding: 0, escort: 0, posted: 0 };
+  const s = { fronts: nm0Fronts ? nm0Fronts.length : 0, pressing: 0, investigating: 0, holding: 0, escort: 0, posted: 0 };
   if (!nm0Fronts) return s;
   for (let i = 0; i < enemiesList.length; i++) {
     const e = enemiesList[i];
     if (!e || e.dead || !(e.hp > 0)) continue;
-    if (!e.isFriendly && e.isAmbush) { if (e.nm0Press) s.pressing++; else s.holding++; }
+    if (!e.isFriendly && e.isAmbush) { if (e.nm0Press) s.pressing++; else if (e.nm0Heard) s.investigating++; else s.holding++; }
     else if (e.isFriendly && !e._reserve && allyReserveEligible(e)) { if (e.nm0Post !== undefined) s.posted++; else s.escort++; }
   }
   return s;
@@ -15864,7 +15954,8 @@ function explosionCorpse(actor, angle, fallback = 5, dismemberOnly = false) {
 }
 
 function triggerExplosion(ex, ey, rad, isMolotov = false, sourceIsPlayer = true, killer = sourceIsPlayer ? player : null) {
-  sfx.explosion(ex, ey); 
+  sfx.explosion(ex, ey);
+  if (nm0Fronts && (sourceIsPlayer || (killer && killer.isFriendly))) nm0BattleNoise(ex, ey, NM0_HEAR_BLAST, !!sourceIsPlayer);
   if (typeof notifyForestWildlifeExplosion === 'function')
       notifyForestWildlifeExplosion(ex,ey,rad,350,killer,++_huntShotSequence);
   screenShake = rad > 160 ? 40 : 30; 
@@ -30184,8 +30275,9 @@ if (this.eType === "COW") {
     }
 
     // Stick City's spread ambush: a body holding one of the fronts stays out
-    // on it until it is sent in, has someone to fight, or the player comes.
-    if (this.nm0Front !== undefined && !this.nm0Press && this.isAmbush && nm0HoldUpdate(this, spd)) return;
+    // on it until it is sent in, sees the player, hears fighting nearby (then
+    // it is off investigating), or has someone to fight.
+    if (this.nm0Front !== undefined && !this.nm0Press && !this.nm0Heard && this.isAmbush && nm0HoldUpdate(this, spd)) return;
 
         let trg = player;
     
@@ -30206,7 +30298,9 @@ if (this.eType === "COW") {
         // cannot pull the pursuit away from the player's current position.
         if (trg!==player && (!gateBattleActor(trg) || (trg.x-this.x)**2+(trg.y-this.y)**2>700*700)) trg=player;
         this.state="CHASE"; this.loseSightTimer=1200;
-        this.lastKnownX=trg.x; this.lastKnownY=trg.y;
+        // Out on Stick City's fronts a soldier knows only what he has seen
+        // or heard; nobody feeds him the player's position. See nm0FrontTick.
+        if (!nm0Fronts) { this.lastKnownX=trg.x; this.lastKnownY=trg.y; }
     }
 
     // Reject distant/out-of-cone human candidates before tunnel or solid
@@ -30244,7 +30338,7 @@ if (this.eType === "COW") {
             this.lastKnownY = trg.y;
         }
 
-        if (nm0AmbushActive && !this.isFriendly && layerVisible) {
+        if (nm0AmbushActive && !nm0Fronts && !this.isFriendly && layerVisible) {
             this.lastKnownX = trg.x;
             this.lastKnownY = trg.y;
             this.loseSightTimer = 1200; // Permanently lock the timer
@@ -30459,8 +30553,11 @@ if (this.eType === "COW") {
         } else { this.aimAngle += 0.05; }
     }
     else if (this.state === "CHASE") {
-        let targetX = (canSee || (nm0AmbushActive&&layerVisible)) ? trg.x : (Number.isFinite(this.lastKnownX) ? this.lastKnownX : this.x);
-        let targetY = (canSee || (nm0AmbushActive&&layerVisible)) ? trg.y : (Number.isFinite(this.lastKnownY) ? this.lastKnownY : this.y);
+        // An ambush otherwise always knows where the player is; Stick City's
+        // spread fight walks to what it last saw or heard instead.
+        const tracked = canSee || (nm0AmbushActive && !nm0Fronts && layerVisible);
+        let targetX = tracked ? trg.x : (Number.isFinite(this.lastKnownX) ? this.lastKnownX : this.x);
+        let targetY = tracked ? trg.y : (Number.isFinite(this.lastKnownY) ? this.lastKnownY : this.y);
         let distToTarget = dist(this.x, this.y, targetX, targetY);
         
         iA = atan2(targetY - this.y, targetX - this.x); 
@@ -30790,6 +30887,10 @@ if (this.eType === "COW") {
     }
     this.ammo = Math.max(0, this.ammo - cost); if (this.eType !== "SAUCER_RED" && this.eType !== "ALIEN_GATOR") this.fireTimer = cd; this.muzzleFlash = this.currentWeapon === WEAPONS.BOW ? 0 : 3; this.weaponKick = this.currentWeapon === WEAPONS.BOW ? 0 : 6;
     if(this.isPlayer)stealthShotNoise(this);
+    // Stick City's spread fight: NM-0 finds the player and his allies by the
+    // sound of their guns. A bow makes none; a taser hardly any.
+    if (nm0Fronts && (this.isPlayer || this.isFriendly) && this.currentWeapon !== WEAPONS.BOW)
+        nm0BattleNoise(this.x, this.y, this.currentWeapon === WEAPONS.TASER ? 110 : NM0_HEAR_SHOT, this.isPlayer);
     if (this.ammo <= 0) { if (this.isPlayer || this.isFriendly) { this.triggerReload(); } else { this.reloadTimer = 90; } }
   }
 
@@ -40242,7 +40343,7 @@ function loadGame() {
                 nm0SpreadOpening(activeToSpawn);
 
                 for (let e of enemiesList) { 
-                    if (!e.isFriendly && !independentCityRookie(e)) { e.state = "CHASE"; e.loseSightTimer = 3500; }
+                    if (!e.isFriendly && !independentCityRookie(e) && (e.isAmbush || !nm0Fronts)) { e.state = "CHASE"; e.loseSightTimer = 3500; }
                 }
             }
 
@@ -69633,6 +69734,13 @@ const STEALTH_PERCEPTION=Object.freeze({range:680,instantRange:300,halfCone:Math
   coverProbeMs:650,coverProbeRadius:190,coverProbeNodes:3,coverRouteMs:2200,coverProbeClearance:26,
   investigateSpeed:3.6,searchSpeed:3.2,turnRate:18,turnResponseMs:35});
 const RED_MESA_STEALTH=STEALTH_PERCEPTION; // Existing encounter tuning compatibility.
+// NO RADIO. A guard who spots the player, or hears enough to be sure, is
+// alerted himself; nobody else is told. The rest find the player the way he
+// did -- by seeing him, or by hearing the shooting, the footsteps, the rounds
+// hitting the walls -- so a sighting brings one man, not the whole district
+// onto the screen. ?radio=1 restores the old report that put every guard on
+// the level onto the spotter's mark at once.
+const STEALTH_RADIO=typeof location!=='undefined'&&/[?&]radio=1\b/.test(location.search||'');
 let _redMesaNoise={frame:-1,clock:0,events:[],nextId:1,alarm:null,alarmId:0,alarmFrame:-1,alarmAt:-100,x:null,y:null,stride:0,framePlayer:null,lightFrame:-1,light:.5,level:currentLevel};
 // Common human perception: ordinary patrols keep their native routes and
 // confirmed alerts reuse native combat. Scripted battles and special AI own
@@ -69714,7 +69822,7 @@ function stealthUpdateNoise(dt=deltaTime){
   if(_redMesaNoise.frame===frameCount)return;
   const n=_redMesaNoise;n.frame=frameCount;n.clock+=Math.min(100,Math.max(0,dt||1000/60));
   for(let i=n.events.length-1;i>=0;i--)if(n.clock-n.events[i].at>STEALTH_PERCEPTION.noiseTtlMs)n.events.splice(i,1);
-  stealthDispatchAlarm(n.alarm);
+  if(STEALTH_RADIO)stealthDispatchAlarm(n.alarm);
   const dashing=!!(player.dashTimer>0),diving=proneDivePoseActive(player);
   if((dashing&&!n.dashing||diving&&!n.diving)&&n.rollFrame!==frameCount)stealthRollNoise(player);
   n.dashing=dashing;n.diving=diving;
@@ -69763,7 +69871,10 @@ function stealthHearNoise(e,s,dt){
     if(perceived<STEALTH_PERCEPTION.noiseMinAudible)continue;
     const distance=Math.hypot(event.x-e.x,event.y-e.y);
     if(s.phase==='ALERT'){
-      if(s.visible||n.alarm&&(event.at<n.alarm.at||event.at===n.alarm.at&&(!n.alarm.noiseId||event.id<n.alarm.noiseId)))continue;
+      // A newer sound moves this guard's own mark (or, on the radio, the
+      // shared one) -- an older one tells him nothing he does not know.
+      const mark=STEALTH_RADIO?n.alarm:s.alarm;
+      if(s.visible||mark&&(event.at<mark.at||event.at===mark.at&&(!mark.noiseId||event.id<mark.noiseId)))continue;
       stealthAlert(e,event.x,event.y,event.at,event.id);
     }else{
       const gain=event.kind==='SHOT'?STEALTH_PERCEPTION.noiseShotGain:event.kind==='ROLL'?STEALTH_PERCEPTION.noiseRollGain:
@@ -69900,7 +70011,7 @@ function stealthSearchLastContact(e,s){
 }
 function stealthAcceptAlarm(e,alarm){
   const s=stealthPerceptionState(e);stealthEnterPhase(e,'ALERT');s.suspicion=1;
-  s.alarmId=alarm.id;s.contactAt=alarm.at;s.lostMs=Math.max(0,_redMesaNoise.clock-alarm.at);
+  s.alarm=alarm;s.alarmId=alarm.id;s.contactAt=alarm.at;s.lostMs=Math.max(0,_redMesaNoise.clock-alarm.at);
   e.lastKnownX=s.goalX=alarm.x;e.lastKnownY=s.goalY=alarm.y;
   e.loseSightTimer=Math.max(1,(STEALTH_PERCEPTION.loseMs-s.lostMs)/16.67);
   // A report shares a confirmed position, never another guard's visibility.
@@ -69927,7 +70038,7 @@ function stealthAlert(e,x,y,at=_redMesaNoise.clock,noiseId=0){
   const alarm=previous&&previous.at===at&&previous.x===x&&previous.y===y&&previous.shovelDepth===depth&&previous.noiseId===noiseId?previous:
     (n.alarm={id:++n.alarmId,x,y,at,noiseId,shovelLevel:currentLevel,shovelDepth:depth});
   stealthAcceptAlarm(e,alarm);
-  stealthDispatchAlarm(alarm,broadcast);
+  if(STEALTH_RADIO)stealthDispatchAlarm(alarm,broadcast);
 }
 function stealthCloseSight(e,target,knownLayer=null){
   const dx=target.x-e.x,dy=target.y-e.y;
@@ -70062,7 +70173,7 @@ function stealthUpdateEnemy(e,spd=1){
   const target=e.aggroTarget&&e.aggroTarget.hp>0&&!e.aggroTarget.dead?e.aggroTarget:player;
   s.target=target;
   const alarm=n.alarm;
-  if(alarm&&s.alarmId!==alarm.id&&n.clock-alarm.at<STEALTH_PERCEPTION.loseMs&&shovelSameLayer(e,alarm))stealthAcceptAlarm(e,alarm);
+  if(STEALTH_RADIO&&alarm&&s.alarmId!==alarm.id&&n.clock-alarm.at<STEALTH_PERCEPTION.loseMs&&shovelSameLayer(e,alarm))stealthAcceptAlarm(e,alarm);
   if(!Number.isFinite(s.contactAt))s.contactAt=n.clock-Math.max(0,s.lostMs);
   // AI culling or stun must not pause combat memory while world time advances.
   if(s.phase==='ALERT'&&n.clock-s.contactAt>=STEALTH_PERCEPTION.loseMs)stealthSearchLastContact(e,s);
