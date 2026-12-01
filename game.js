@@ -10609,6 +10609,7 @@ function profEndFrame() {
     measuredMs: r(sum), unmeasuredMs: r(avg - sum),
     sections, subsections, aiByType: aiByType.slice(0, 10),
     counts: { hostile, friendly, friendlyKinds: kinds, cityCivilians: civ, allyReserve: typeof allyReserveCount === 'number' ? allyReserveCount : 0,
+              nm0: typeof nm0SpreadStats === 'function' ? nm0SpreadStats() : null,
               townCitizens: typeof townCitizens !== 'undefined' ? townCitizens.length : 0,
               bullets: bullets.length, particles: particles.length, corpses: corpses.length,
               pushActors: typeof _pushActors !== 'undefined' ? _pushActors.length : 0 },
@@ -11608,6 +11609,9 @@ viewBottom = camY + height / zoom + shakePad;
           // This is the sector's own beat, and it outranks any gate ambush that
           // got folded into it -- clearing the merged field ends the level.
           window.ambushKind = "TOWER";
+          // In Stick City the group comes at the player out of the streets
+          // round them, not in one body through the gate.
+          nm0SpreadOpening(NM0_TOWER_INITIAL);
 
           inTownCutscene = false; 
           markStoryBeat("L" + currentLevel + "_TOWN");
@@ -14663,6 +14667,9 @@ function triggerGateAmbush(fortressY, isNorthGate = false) {
     for(let i = enemiesList.length - NM0_GATE_COUNTED_INITIAL; i < enemiesList.length; i++) {
         if (enemiesList[i]) enemiesList[i].isAmbush = true;
     }
+    // Stick City's garrison floods into the streets round the player rather
+    // than standing in the breach.
+    nm0SpreadOpening(NM0_GATE_COUNTED_INITIAL);
 
 
     // If Savior Route, wake up the town allies
@@ -15372,8 +15379,460 @@ function spawnAmbushReinforcement() {
     e.state = "CHASE";
     e.loseSightTimer = 999;
     e.isAmbush = true; 
+    // Stick City's own beats arrive up a street past one of the fronts, not
+    // at the gate. With no street to put it on, it keeps the point above.
+    if (nm0SpreadActive()) nm0SpreadPlace(e);
     enemiesList.push(e);
 
+}
+
+// ###########################################################################
+//  STICK CITY'S NM-0 AMBUSH, SPREAD THROUGH THE CITY
+//  The level 1 ambush used to come in at one place: twenty bodies just inside
+//  the south Great Gate, and every reinforcement after them at the same spot.
+//  The whole fight then piled onto the player with the escort on top of it,
+//  and every one of those figures was on screen in the same frame.
+//  Now the city is the battlefield:
+//   - FRONTS: a few points in the streets just past the edge of the view, on
+//     bearings spread round the player and pinned to the street grid. They
+//     stay put until the player has moved well away, then are redrawn on the
+//     same bearings.
+//   - NM-0 ARRIVES FURTHER UP A FRONT'S STREET, never in view: the opening
+//     group and every reinforcement after it, the fronts in turn.
+//   - ONLY SOME OF THEM CLOSE IN. At most NM0_PRESS_MAX hunt the player at
+//     once. The rest hold their front's line and fight whatever allies come to
+//     it. When the hunters thin out, holders are sent in, the fronts in turn,
+//     each front's nearest first, so the pressure keeps coming from every
+//     side. Anything the player walks up to fights the player, as before.
+//   - THE ESCORT SPREADS OUT. NM0_ESCORT allies stay at the player's side; the
+//     rest of the active squad are fire teams at the fronts and fight there,
+//     off screen, where nothing has to be drawn. Their gunfire is still heard,
+//     distant and muffled, from its own direction.
+//  Only Stick City (level 1), only its own beats -- the tower ambush and the
+//  Great Gate breaches -- and only while the player is inside its walls. A
+//  fort's muster and every other sector spawn as before.
+//  ?nm0spread=0 restores the gate spawns; ?nm0press=N, ?nm0escort=N and
+//  ?nm0fronts=N tune it.
+// ###########################################################################
+function nm0UrlInt(key, dflt, lo, hi) {
+  const m = typeof location !== 'undefined' && new RegExp('[?&]' + key + '=(\\d+)\\b').exec(location.search || '');
+  return m ? Math.max(lo, Math.min(hi, +m[1])) : dflt;
+}
+const NM0_SPREAD_ON = !(typeof location !== 'undefined' && /[?&]nm0spread=0\b/.test(location.search || ''));
+const NM0_FRONTS = nm0UrlInt('nm0fronts', 3, 1, 6);
+const NM0_PRESS_MAX = nm0UrlInt('nm0press', 10, 1, 40);
+const NM0_ESCORT = nm0UrlInt('nm0escort', 6, 0, 60);
+const NM0_STREET = 1200;        // Stick City's street grid: a street every 1200, each way
+// NM-0's line, this far up the street from the allies' line: out of an ally's
+// 600 range, so a front is quiet until NM-0 sends men down the street at it.
+// A whole front trading fire non-stop is the full combat AI -- cover, stance,
+// aim -- running for every body on it every frame, nobody there to see it.
+const NM0_HOLD_OUT = 850;
+const NM0_REPLAN_MOVE = 1500;   // the player moving this far redraws the fronts
+const NM0_TICK = 30;            // frames between pacing passes
+let nm0Fronts = null, _nm0PlanX = 0, _nm0PlanY = 0, _nm0NextFront = 0, _nm0NextPress = 0;
+
+function nm0SpreadReady() {
+  return NM0_SPREAD_ON && currentLevel === 1 && !!sealedSector && !!player &&
+    !window.ambushOrigin && !window.ambushFort && insideSector(player.x, player.y, 0);
+}
+function nm0SpreadActive() { return nm0AmbushActive && nm0SpreadReady(); }
+
+// Half the view's diagonal in world units. Further than this from the player
+// (plus a margin for the camera's lead) is off screen whichever way it faces.
+function nm0ViewReach() {
+  let w = viewRight - viewLeft, h = viewBottom - viewTop;
+  if (!(w > 50 && h > 50)) { const z = zoom > 0 ? zoom : 1; w = width / z; h = height / z; }
+  return Math.hypot(w, h) / 2;
+}
+
+// The whole map's solids by cell, for nm0Clear(): every solid is filed under
+// each cell it comes within NM0_COL_PAD of. The game's own collision index
+// only holds what is near the player, and the fronts are not. Rebuilt when
+// the map changes.
+const NM0_COL_CELL = 240, NM0_COL_PAD = 64;
+let _nm0ColOf = null, _nm0ColLen = -1, _nm0Col = null;
+function nm0ColIndex() {
+  if (_nm0Col && _nm0ColOf === buildings && _nm0ColLen === buildings.length) return _nm0Col;
+  const grid = new Map();
+  for (let n = 0; n < buildings.length; n++) {
+    const b = buildings[n];
+    if (b.noClip || b.isPalm || b.isAlienPlant || b.isEnergyPole || (b.isGrassLot && !b.isPond)) continue;
+    const w = Math.abs(b.w || 0) / 2 + NM0_COL_PAD, h = Math.abs(b.h || 0) / 2 + NM0_COL_PAD;
+    const x0 = Math.floor((b.x - w) / NM0_COL_CELL), x1 = Math.floor((b.x + w) / NM0_COL_CELL);
+    const y0 = Math.floor((b.y - h) / NM0_COL_CELL), y1 = Math.floor((b.y + h) / NM0_COL_CELL);
+    for (let i = x0; i <= x1; i++) for (let j = y0; j <= y1; j++) {
+      const k = (i + 32768) * 65536 + (j + 32768);
+      const a = grid.get(k);
+      if (a) a.push(b); else grid.set(k, [b]);
+    }
+  }
+  _nm0ColOf = buildings; _nm0ColLen = buildings.length; _nm0Col = grid;
+  return grid;
+}
+
+// Open street a body can stand on: inside the walls, outside anything the
+// player holds, and `r` (at most NM0_COL_PAD) clear of every solid, car and
+// barrel. The same test the gate's reinforcements make, against the whole map.
+function nm0Clear(x, y, r) {
+  if (!insideSector(x, y, 120) || hostileSpawnExcluded(1, x, y, 60)) return false;
+  const near = nm0ColIndex().get((Math.floor(x / NM0_COL_CELL) + 32768) * 65536 + (Math.floor(y / NM0_COL_CELL) + 32768));
+  if (near) for (let i = 0; i < near.length; i++) {
+    const b = near[i];
+    if (Math.abs(x - b.x) < (b.w || 0) / 2 + r && Math.abs(y - b.y) < (b.h || 0) / 2 + r) return false;
+  }
+  for (let i = 0; i < parkingCars.length; i++) {
+    const c = parkingCars[i];
+    if (c.hp > 0 && Math.abs(x - c.x) < 25 + r && Math.abs(y - c.y) < 45 + r) return false;
+  }
+  for (let i = 0; i < barrels.length; i++) {
+    const b = barrels[i];
+    if ((x - b.x) * (x - b.x) + (y - b.y) * (y - b.y) < (r + 18) * (r + 18)) return false;
+  }
+  return true;
+}
+
+// The city's streets one way: every NM0_STREET, from the ring road just
+// inside one wall to the ring road inside the other.
+function nm0Streets(lo, hi) {
+  const out = [];
+  for (let v = Math.ceil((lo + 150) / NM0_STREET) * NM0_STREET; v < hi - 150; v += NM0_STREET) out.push(v);
+  return out;
+}
+function nm0NearestStreet(lines, v) {
+  let best = lines.length ? lines[0] : v;
+  for (let i = 1; i < lines.length; i++) if (Math.abs(lines[i] - v) < Math.abs(best - v)) best = lines[i];
+  return best;
+}
+let _nm0GridOf = null, _nm0GridX = [], _nm0GridY = [];
+// The next corner on the way from (ax, ay) to (tx, ty) along the street grid:
+// straight there on a shared street, otherwise to the crossing that joins the
+// two streets. Nothing pathfinds in this game, and a straight line between
+// two streets runs into the side of a block.
+function nm0StreetStep(ax, ay, tx, ty) {
+  const s = sealedSector;
+  if (!s) return { x: tx, y: ty };
+  if (_nm0GridOf !== s) { _nm0GridOf = s; _nm0GridX = nm0Streets(s.x0, s.x1); _nm0GridY = nm0Streets(s.y0, s.y1); }
+  const ax0 = nm0NearestStreet(_nm0GridX, ax), ay0 = nm0NearestStreet(_nm0GridY, ay);
+  const tx0 = nm0NearestStreet(_nm0GridX, tx), ty0 = nm0NearestStreet(_nm0GridY, ty);
+  // A street is 240 across with the pavement either side, so anything within
+  // 150 of its line is on it -- even when the crowd at a crossing has pushed
+  // it to the kerb.
+  const onV = Math.abs(ax - ax0) < 150, onH = Math.abs(ay - ay0) < 150;
+  const tV = Math.abs(tx - tx0) < 150, tH = Math.abs(ty - ty0) < 150;
+  if ((onV && tV && ax0 === tx0) || (onH && tH && ay0 === ty0)) return { x: tx, y: ty };
+  if (onV && tH) return { x: ax0, y: ty0 };
+  if (onH && tV) return { x: tx0, y: ay0 };
+  if (onV || onH) return { x: ax0, y: ay0 };          // parallel streets: to the nearest crossing
+  return Math.abs(ax - ax0) < Math.abs(ay - ay0) ? { x: ax0, y: ay } : { x: ax, y: ay0 };   // out of a block
+}
+
+// One front, on bearing `ang` from the player: a point just past the edge of
+// the view, on the street that runs out that way -- an east-west street for
+// a bearing that runs east-west, a north-south one otherwise -- so (ux, uy),
+// up the street, is away from the player. The allies' line is at (x, y);
+// NM-0's is NM0_HOLD_OUT further up, at (hx, hy).
+function nm0FrontAt(ang, reach) {
+  const s = sealedSector;
+  const ew = Math.abs(Math.cos(ang)) >= Math.abs(Math.sin(ang));
+  let x = player.x + Math.cos(ang) * (reach + 280), y = player.y + Math.sin(ang) * (reach + 280);
+  if (ew) y = nm0NearestStreet(nm0Streets(s.y0, s.y1), y);
+  else x = nm0NearestStreet(nm0Streets(s.x0, s.x1), x);
+  const ux = ew ? (Math.cos(ang) < 0 ? -1 : 1) : 0, uy = ew ? 0 : (Math.sin(ang) < 0 ? -1 : 1);
+  for (let step = 0; step < 7; step++) {
+    const fx = x + ux * step * 150, fy = y + uy * step * 150;
+    const d = Math.hypot(fx - player.x, fy - player.y);
+    if (d < reach + 160 || d > reach + 1200) continue;
+    const hx = fx + ux * NM0_HOLD_OUT, hy = fy + uy * NM0_HOLD_OUT;
+    if (!nm0Clear(fx, fy, 40) || !nm0Clear(hx, hy, 40)) continue;
+    return { x: fx, y: fy, hx, hy, ux, uy, ang: Math.atan2(fy - player.y, fx - player.x),
+             stations: nm0Stations(fx, fy, -ux, -uy, 6), holds: nm0Stations(hx, hy, ux, uy, 3) };
+  }
+  return null;
+}
+// Places to stand on a front's line, checked once when the front is drawn:
+// four across the street, `rows` deep stepping along (dx, dy). Only the open
+// ones; the line's own point if none are.
+function nm0Stations(x, y, dx, dy, rows) {
+  const out = [];
+  for (let row = 0; row < rows; row++) for (let col = 0; col < 4; col++) {
+    const across = (col - 1.5) * 58, deep = row * 65;
+    const sx = x + dx * deep - dy * across, sy = y + dy * deep + dx * across;
+    if (nm0Clear(sx, sy, 22)) out.push({ x: sx, y: sy });
+  }
+  if (!out.length) out.push({ x, y });
+  return out;
+}
+
+// Draw the fronts round the player. A redraw keeps the bearings the fight
+// already has, so each front moves along with the player instead of swinging
+// round to the other side of them.
+function nm0PlanFronts() {
+  const reach = nm0ViewReach(), n = NM0_FRONTS;
+  const base = nm0Fronts && nm0Fronts.length ? nm0Fronts[0].ang : random(TWO_PI);
+  const out = [];
+  for (let k = 0; k < n; k++) {
+    const a0 = base + k * TWO_PI / n;
+    let f = null;
+    for (let t = 0; t < 9 && !f; t++) f = nm0FrontAt(a0 + (t % 2 ? 1 : -1) * Math.ceil(t / 2) * 0.28, reach);
+    if (f) out.push(f);
+  }
+  nm0Fronts = out.length ? out : null;
+  _nm0PlanX = player.x; _nm0PlanY = player.y;
+  return nm0Fronts;
+}
+function nm0FrontsStale() {
+  return !nm0Fronts || Math.hypot(player.x - _nm0PlanX, player.y - _nm0PlanY) > NM0_REPLAN_MOVE;
+}
+
+// Where an NM-0 body arrives for front `f`: further up its street than its
+// line, and never in sight -- or on the line itself where the street runs out.
+function nm0FrontArrival(f, reach) {
+  const far2 = (reach + 250) * (reach + 250), view = viewRight - viewLeft > 50;
+  const ok = (x, y) => (x - player.x) * (x - player.x) + (y - player.y) * (y - player.y) >= far2 &&
+    !(view && inView(x, y, 150)) && nm0Clear(x, y, 36);
+  for (let t = 0; t < 8; t++) {
+    const up = random(160, 900), side = random(-70, 70);
+    const x = f.hx + f.ux * up - f.uy * side, y = f.hy + f.uy * up + f.ux * side;
+    if (ok(x, y)) return { x, y };
+  }
+  for (let t = 0; t < 4; t++) {
+    const side = random(-70, 70), x = f.hx - f.uy * side, y = f.hy + f.ux * side;
+    if (ok(x, y)) return { x, y };
+  }
+  return null;
+}
+function nm0SpawnPoint() {
+  if (nm0FrontsStale()) nm0PlanFronts();
+  if (!nm0Fronts) return null;
+  const reach = nm0ViewReach(), n = nm0Fronts.length;
+  for (let t = 0; t < n; t++) {
+    const k = (_nm0NextFront + t) % n, p = nm0FrontArrival(nm0Fronts[k], reach);
+    if (p) { _nm0NextFront = k + 1; p.front = k; return p; }
+  }
+  return null;
+}
+// Put a freshly made NM-0 body out on a front. False if there was nowhere to
+// put it; it then stays where it was made.
+function nm0SpreadPlace(e) {
+  const p = nm0SpawnPoint();
+  if (!p) return false;
+  e.x = p.x; e.y = p.y; e.nm0Front = p.front; e.nm0Press = false;
+  return true;
+}
+// The opening group was just made at the gate -- the last `n` bodies on the
+// list. Send it out to the fronts instead, the fronts in turn.
+function nm0SpreadOpening(n) {
+  if (!nm0SpreadReady()) return 0;
+  nm0PlanFronts();
+  let moved = 0;
+  for (let i = Math.max(0, enemiesList.length - n); i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (e && !e.isFriendly && e.isAmbush && nm0SpreadPlace(e)) moved++;
+  }
+  return moved;
+}
+
+// Where NM-0 body `e` stands on its front's line, by its slot on that front.
+function nm0HoldStand(e, f) {
+  return f.holds[(e.nm0Slot || 0) % f.holds.length];
+}
+// The nearest armed ally within `r` of `e` that it could be fighting.
+function nm0AllyNear(e, r) {
+  let best = null, bestD = r * r;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const o = enemiesList[i];
+    if (!o || !o.isFriendly || o.isNeutral || o._reserve || o.dead || !(o.hp > 0) ||
+        o.isCityCivilian || o.cityPersonKey || o.isUnarmed) continue;
+    const dx = o.x - e.x, dy = o.y - e.y, d = dx * dx + dy * dy;
+    if (d < bestD && shovelActorsVisible(e, o)) { bestD = d; best = o; }
+  }
+  return best;
+}
+// One frame of an NM-0 body holding its front. True when it was handled here;
+// false hands it to the ordinary AI, because it has someone to fight or the
+// player has come to it.
+function nm0HoldUpdate(e, spd) {
+  const f = nm0Fronts && nm0Fronts[e.nm0Front];
+  if (!f || !player) return false;
+  const t = e.aggroTarget;
+  if (t && t.hp > 0 && !t.dead) return false;
+  const scene = nm0ViewReach() + 150, pdx = player.x - e.x, pdy = player.y - e.y;
+  if (pdx * pdx + pdy * pdy < scene * scene) { e.nm0Press = true; return false; }
+  if (frameCount % 10 === e.aiOffset) {
+    const foe = nm0AllyNear(e, 560);
+    // The same aggro a round from that ally would have given it.
+    if (foe) { e.aggroTarget = foe; e.aggroTimer = 240; return false; }
+  }
+  const p = nm0HoldStand(e, f), d = Math.hypot(p.x - e.x, p.y - e.y);
+  let mx = 0, my = 0;
+  if (d > 24) {
+    const flies = e.eType === 'AERIAL' || e.eType === 'AERIAL_PISTOL';
+    let w = d > 150 && !flies ? nm0StreetStep(e.x, e.y, p.x, p.y) : p;
+    if (Math.hypot(w.x - e.x, w.y - e.y) < 8) w = p;
+    const a = Math.atan2(w.y - e.y, w.x - e.x), v = Math.min(2.45 * spd, d);
+    const m = e.attemptMove(Math.cos(a) * v, Math.sin(a) * v);
+    mx = m.x; my = m.y; e.aimAngle = a;
+  } else e.aimAngle = Math.atan2(-f.uy, -f.ux);   // watching down the street
+  if (mx || my) { e.isMoving = true; e.walkCycle += 0.2 * spd; e.moveAngle = Math.atan2(my, mx); }
+  else e.isMoving = false;
+  e.armDrag = lerp(e.armDrag, e.isMoving ? 1 : 0, 0.15);
+  return true;
+}
+
+// Where fire-team ally `e` stands at its front, by its slot on that team:
+// four across the street, rows stepping back toward the player.
+function nm0AllyStand(e) {
+  const f = nm0Fronts && nm0Fronts[e.nm0Post];
+  if (!f) return null;
+  const p = f.stations[(e.nm0PostSlot || 0) % f.stations.length];
+  return { x: p.x, y: p.y, f };
+}
+
+// A fire team fights what comes to its front, or what comes at the man
+// himself on his way out -- not the fight round the player, which is the
+// escort's.
+function nm0PostFight(a, foe, fd2) {
+  if (fd2 < 300 * 300) return true;
+  const p = nm0AllyStand(a);
+  return !p || (foe.x - p.x) * (foe.x - p.x) + (foe.y - p.y) * (foe.y - p.y) < 650 * 650;
+}
+
+function nm0ClearFronts() {
+  nm0Fronts = null;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (e) e.nm0Front = e.nm0Press = e.nm0Post = e.nm0Slot = e.nm0PostSlot = undefined;
+  }
+}
+function nm0FrontOf(e) {
+  let best = 0, bestD = Infinity;
+  for (let k = 0; k < nm0Fronts.length; k++) {
+    const f = nm0Fronts[k], d = (f.hx - e.x) * (f.hx - e.x) + (f.hy - e.y) * (f.hy - e.y);
+    if (d < bestD) { bestD = d; best = k; }
+  }
+  return best;
+}
+
+// The pacing pass, twice a second: who hunts the player, who holds which
+// front, who stays with the player and who goes out to which front.
+function nm0FrontTick() {
+  if (frameCount % NM0_TICK !== 0) return;
+  if (!nm0SpreadActive()) { if (nm0Fronts) nm0ClearFronts(); return; }
+  if (nm0FrontsStale()) nm0PlanFronts();
+  if (!nm0Fronts) return;
+  const n = nm0Fronts.length, scene = nm0ViewReach() + 150, scene2 = scene * scene;
+  const pd2 = (e) => (e.x - player.x) * (e.x - player.x) + (e.y - player.y) * (e.y - player.y);
+
+  // NM-0. Anything already at the player's side is in the fight.
+  let pressing = 0;
+  const holders = [], slots = new Array(n).fill(0);
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || e.isFriendly || !e.isAmbush || e.dead || !(e.hp > 0)) continue;
+    if (!(e.nm0Front >= 0 && e.nm0Front < n)) e.nm0Front = nm0FrontOf(e);
+    if (!e.nm0Press && pd2(e) < scene2) e.nm0Press = true;
+    if (e.nm0Press) pressing++;
+    else { e.nm0Slot = slots[e.nm0Front]++; holders.push(e); }
+  }
+  // The hunters have thinned out: send holders in, the fronts in turn.
+  while (pressing < NM0_PRESS_MAX && holders.length) {
+    let pick = -1;
+    for (let t = 0; t < n && pick < 0; t++) {
+      const k = (_nm0NextPress + t) % n;
+      let bestD = Infinity;
+      for (let i = 0; i < holders.length; i++) {
+        if (holders[i].nm0Front !== k) continue;
+        const d = pd2(holders[i]);
+        if (d < bestD) { bestD = d; pick = i; }
+      }
+      if (pick >= 0) _nm0NextPress = k + 1;
+    }
+    if (pick < 0) break;
+    const e = holders[pick];
+    e.nm0Press = true; e.state = 'CHASE'; e.loseSightTimer = 1200;
+    holders.splice(pick, 1); pressing++;
+  }
+
+  // Allies following the player: NM0_ESCORT stay with them, the nearest; the
+  // rest are fire teams, kept even across the fronts. Spare escorts all go
+  // out at once; bringing one back, or moving one between teams, is one man a
+  // pass, so nobody is sent back and forth.
+  const escort = [], posted = [], teams = new Array(n).fill(0);
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || !e.isFriendly) continue;
+    if (!allyReserveEligible(e) || e._reserve || (e.baseState && e.baseState !== 'FOLLOW')) { e.nm0Post = undefined; continue; }
+    if (e.nm0Post >= 0 && e.nm0Post < n) { posted.push(e); teams[e.nm0Post]++; }
+    else { e.nm0Post = undefined; escort.push(e); }
+  }
+  if (escort.length > NM0_ESCORT) {
+    escort.sort((a, b) => pd2(a) - pd2(b));
+    for (let i = NM0_ESCORT; i < escort.length; i++) {
+      let k = 0;
+      for (let j = 1; j < n; j++) if (teams[j] < teams[k]) k = j;
+      escort[i].nm0Post = k; teams[k]++;
+    }
+  } else if (escort.length < NM0_ESCORT && posted.length) {
+    let best = posted[0];
+    for (let i = 1; i < posted.length; i++) if (pd2(posted[i]) < pd2(best)) best = posted[i];
+    teams[best.nm0Post]--; best.nm0Post = undefined;
+  } else if (n > 1) {
+    let hi = 0, lo = 0;
+    for (let k = 1; k < n; k++) { if (teams[k] > teams[hi]) hi = k; if (teams[k] < teams[lo]) lo = k; }
+    if (teams[hi] - teams[lo] > 1) {
+      const f = nm0Fronts[lo];
+      let best = null, bestD = Infinity;
+      for (const e of posted) if (e.nm0Post === hi) {
+        const d = (e.x - f.x) * (e.x - f.x) + (e.y - f.y) * (e.y - f.y);
+        if (d < bestD) { bestD = d; best = e; }
+      }
+      if (best) { best.nm0Post = lo; teams[hi]--; teams[lo]++; }
+    }
+  }
+  // Stations on each team's line, in list order.
+  teams.fill(0);
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (e && e.nm0Post !== undefined) e.nm0PostSlot = teams[e.nm0Post]++;
+  }
+}
+
+// A reserve coming onto the field while the city fights. With the escort
+// full it joins the thinnest fire team, at that team's line, out of sight.
+// Null when it should come in behind the player as usual.
+function nm0ReserveEntry(e) {
+  if (!nm0Fronts || !nm0SpreadActive()) return null;
+  const n = nm0Fronts.length, teams = new Array(n).fill(0);
+  let escort = 0;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const o = enemiesList[i];
+    if (!o || o === e || !o.isFriendly || o._reserve || !allyReserveEligible(o)) continue;
+    if (o.nm0Post >= 0 && o.nm0Post < n) teams[o.nm0Post]++;
+    else if (!o.baseState || o.baseState === 'FOLLOW') escort++;
+  }
+  if (escort < NM0_ESCORT) return null;
+  let k = 0;
+  for (let j = 1; j < n; j++) if (teams[j] < teams[k]) k = j;
+  e.nm0Post = k; e.nm0PostSlot = teams[k];
+  const p = nm0AllyStand(e), far = nm0ViewReach() + 200;
+  if (p && (p.x - player.x) * (p.x - player.x) + (p.y - player.y) * (p.y - player.y) >= far * far &&
+      !(viewRight - viewLeft > 50 && inView(p.x, p.y, 150)) && nm0Clear(p.x, p.y, 30)) return { x: p.x, y: p.y };
+  e.nm0Post = undefined;
+  return null;
+}
+
+// For the graphics report.
+function nm0SpreadStats() {
+  const s = { fronts: nm0Fronts ? nm0Fronts.length : 0, pressing: 0, holding: 0, escort: 0, posted: 0 };
+  if (!nm0Fronts) return s;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || e.dead || !(e.hp > 0)) continue;
+    if (!e.isFriendly && e.isAmbush) { if (e.nm0Press) s.pressing++; else s.holding++; }
+    else if (e.isFriendly && !e._reserve && allyReserveEligible(e)) { if (e.nm0Post !== undefined) s.posted++; else s.escort++; }
+  }
+  return s;
 }
 
 
@@ -29579,7 +30038,7 @@ if (this.eType === "COW") {
             // range is the one thing the latency must not cause.
             const fx = closeE.x - this.x, fy = closeE.y - this.y;
             const fd2 = fx * fx + fy * fy;
-            if (fd2 < 600 * 600) { trg = closeE; isFighting = true; distToTarget = Math.sqrt(fd2); }
+            if (fd2 < 600 * 600 && (this.nm0Post === undefined || nm0PostFight(this, closeE, fd2))) { trg = closeE; isFighting = true; distToTarget = Math.sqrt(fd2); }
         }
         if (distToTarget === undefined) {
             const px = trg.x - this.x, py = trg.y - this.y;
@@ -29626,7 +30085,30 @@ if (this.eType === "COW") {
                 this.aimAngle = atan2(vy || 0.01, vx || 0.01);
             }
         }
-        else { 
+        else if (this.nm0Post !== undefined && nm0Fronts && nm0Fronts[this.nm0Post]) {
+            // A fire team on one of Stick City's fronts: fight from there, and
+            // hold the line across the street while nothing is in range.
+            if (isFighting) {
+                this.aimAngle = angToTarget;
+                if (ALLY_SQUAD_ON) { const ep = this.allyEngage; if (ep && dist(this.x, this.y, ep.x, ep.y) > ALLY_HOLD_SLACK) { moveTargetX = ep.x; moveTargetY = ep.y; shouldMove = true; } }
+                else if (distToTarget > 200) { moveTargetX = trg.x; moveTargetY = trg.y; shouldMove = true; }
+            } else {
+                const p = nm0AllyStand(this), dd = dist(this.x, this.y, p.x, p.y);
+                if (dd > 40) {
+                    // Out along the streets, corner to corner.
+                    let w = dd > 150 ? nm0StreetStep(this.x, this.y, p.x, p.y) : p;
+                    if (dist(this.x, this.y, w.x, w.y) < 8) w = p;
+                    moveTargetX = w.x; moveTargetY = w.y; shouldMove = true;
+                    this.aimAngle = atan2(moveTargetY - this.y, moveTargetX - this.x);
+                } else {
+                    let dAng = atan2(p.f.uy, p.f.ux) - this.aimAngle;   // up the street
+                    while (dAng < -PI) dAng += TWO_PI;
+                    while (dAng > PI) dAng -= TWO_PI;
+                    this.aimAngle += dAng * 0.1;
+                }
+            }
+        }
+        else {
             if (isFighting) {
                 this.aimAngle = angToTarget;
                 if (ALLY_SQUAD_ON) { const ep = this.allyEngage; if (ep && dist(this.x, this.y, ep.x, ep.y) > ALLY_HOLD_SLACK) { moveTargetX = ep.x; moveTargetY = ep.y; shouldMove = true; } }
@@ -29700,6 +30182,10 @@ if (this.eType === "COW") {
         this.armDrag = lerp(this.armDrag, this.isMoving ? 1 : 0, 0.15);
         return; 
     }
+
+    // Stick City's spread ambush: a body holding one of the fronts stays out
+    // on it until it is sent in, has someone to fight, or the player comes.
+    if (this.nm0Front !== undefined && !this.nm0Press && this.isAmbush && nm0HoldUpdate(this, spd)) return;
 
         let trg = player;
     
@@ -32733,7 +33219,9 @@ function allyReserveTick() {
     active.sort((a, b) => key(a) - key(b));
     for (let i = 0; i < active.length - ALLY_ACTIVE_CAP; i++) { allyParkReserve(active[i]); reserve.push(active[i]); }
   } else if (active.length < ALLY_ACTIVE_CAP && reserve.length) {
-    const e = reserve.pop(), p = allyReserveEntry(_allyReserveArrivals++);
+    // While Stick City fights on its fronts, a reserve joins a fire team out
+    // there once the escort is full.
+    const e = reserve.pop(), p = nm0ReserveEntry(e) || allyReserveEntry(_allyReserveArrivals++);
     e._reserve = false; e.x = p.x; e.y = p.y;
     e.baseState = e.baseState === 'SEARCH_DIRECTION' ? e.baseState : 'FOLLOW';
   }
@@ -32748,6 +33236,7 @@ function updateEntities() {
 
   if (doTick) {
       allyReserveTick();
+      nm0FrontTick();
       if (ALLY_SQUAD_ON) allyTallyPressure();
       // Sound ages and running displacement advances even with no listeners.
       // Individual guards reuse this frame-stamped queue rather than owning it.
@@ -32778,7 +33267,8 @@ function updateEntities() {
       // The filter and the order are exactly the ones the old
       // .filter(isFriendly && !dead).indexOf(this) produced, including the 0 it
       // fell back to for an ally already down.
-      let allyN = 0;
+      // Fire teams out on Stick City's fronts take no place in the column.
+      let allyN = 0, postN = 0;
       for (let n = 0; n < enemiesList.length; n++) {
           const e = enemiesList[n];
           if (!e) continue;
@@ -32791,7 +33281,7 @@ function updateEntities() {
               bankCityPerson(e);enemiesList.splice(n--,1);continue;
           }
           if (e._reserve) continue;          // in reserve: off the field
-          if (e.isFriendly && !e.isCityCivilian) e.allySlot = e.dead ? 0 : allyN++;
+          if (e.isFriendly && !e.isCityCivilian) e.allySlot = e.dead ? 0 : e.nm0Post !== undefined ? postN++ : allyN++;
           if (e.hp <= 0 || e.dead) continue;
           if (e.eType === "AERIAL" || e.eType === "AERIAL_PISTOL" ||
               e.eType === "SAUCER" || e.eType === "SAUCER_RED") { aerials.push(e); continue; }
@@ -32919,7 +33409,7 @@ function updateEntities() {
           // cost of a plain sqrt it did not need either.
           let cullDist = currentLevel===9?2400:((nm0AmbushActive || currentLevel === 4) && !e.isFriendly) ? 6000 : 1450;
           const cdx = player.x - e.x, cdy = player.y - e.y;
-          if ((e.isFriendly && e.isMilitary) || (gateAmbushIsolated() && e.isAmbush) || cdx * cdx + cdy * cdy < cullDist * cullDist) {
+          if ((e.isFriendly && e.isMilitary) || e.nm0Post !== undefined || (gateAmbushIsolated() && e.isAmbush) || cdx * cdx + cdy * cdy < cullDist * cullDist) {
               if (_profAI) {
                   const _t0 = _profNow();
                   e.updateEnemy();
@@ -39748,7 +40238,9 @@ function loadGame() {
                     c.isAmbush = true;
                     enemiesList.push(c);
                 }
-                
+                // Stick City's own ambush re-forms out in its streets.
+                nm0SpreadOpening(activeToSpawn);
+
                 for (let e of enemiesList) { 
                     if (!e.isFriendly && !independentCityRookie(e)) { e.state = "CHASE"; e.loseSightTimer = 3500; }
                 }
