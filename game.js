@@ -6709,6 +6709,7 @@ function drawDepthSorted() {
     actor._depthKey=depth;
   }
   actors.sort((p, q) => p._depthKey - q._depthKey);
+  if (PLAYER3D_ATLAS_ON) { player3DPrepareAtlas(actors); profLap('dds.atlasPrepare'); }
   const previousBoxingPass = boxingBeginFigurePass(actors);
   try {
     profLap('dds.actorDepth');
@@ -27338,6 +27339,18 @@ function player3DCanCastShadow(actor) {
   const f = _player3DResetFrameBudget();
   let rec = _player3DCastBudget.get(actor);
   if (rec && rec.frame === f) return rec.allow;
+  // The atlas pass asks the same question ahead of the depth pass: answer it
+  // the way the pass will, without spending the frame's budget or recording
+  // the answer, so the pass still decides who casts exactly as it always did.
+  if (typeof player3DPreparing === 'function' && player3DPreparing()) {
+    let allow = _player3DPrepCasts < PLAYER3D_MAX_CASTS_PER_FRAME;
+    if (allow && typeof player !== 'undefined' && player && Number.isFinite(actor.x) && Number.isFinite(actor.y)) {
+      const dx = actor.x - player.x, dy = actor.y - player.y;
+      if (dx * dx + dy * dy > 780 * 780 && (typeof zoom !== 'number' || zoom < 0.72)) allow = false;
+    }
+    if (allow) _player3DPrepCasts++;
+    return allow;
+  }
   let allow = _player3DFrameCasts < PLAYER3D_MAX_CASTS_PER_FRAME;
   if (allow && typeof player !== 'undefined' && player && Number.isFinite(actor.x) && Number.isFinite(actor.y)) {
     const dx = actor.x - player.x, dy = actor.y - player.y;
@@ -27348,6 +27361,75 @@ function player3DCanCastShadow(actor) {
   else { rec.frame = f; rec.allow = allow; }
   return allow;
 }
+// ###########################################################################
+//  PLAYER3D ATLAS -- the game side
+//  ?p3datlas=1. Right after the depth pass sorts its figures, each figure whose
+//  draw can be predicted is drawn ahead of time, through the very code the
+//  pass will run (same transforms, same pose, same player3DDrawActor), with
+//  the atlas renderer catching every 3D render into a slot of one canvas.
+//  That canvas is copied to the 2D side once. When the pass then meets the
+//  figure, the main renderer finds the identical draw in the atlas and copies
+//  the slot instead of rendering and waiting on the GPU. Nothing the pass
+//  decides is changed: the shadow budget is simulated, not spent; the draw
+//  counter is restored; wall shadows are not queued. A figure the pass draws
+//  any differently just renders as it always did.
+// ###########################################################################
+const PLAYER3D_ATLAS_ON = typeof location !== 'undefined' && /[?&]p3datlas=1\b/.test(location.search || '');
+let _player3DAtlas = null, _player3DPrepCasts = 0;
+function player3DAtlasRenderer() {
+  if (!PLAYER3D_ATLAS_ON || typeof createPlayer3D !== 'function' || typeof Player3D === 'undefined' || !Player3D) return null;
+  if (!_player3DAtlas) { _player3DAtlas = createPlayer3D('atlas'); Player3D.linkAtlas(_player3DAtlas); }
+  return _player3DAtlas;
+}
+function player3DPreparing() { return !!(_player3DAtlas && _player3DAtlas.preparingNow); }
+// The figures whose draw in the pass is the plain living-figure path: what
+// Character.show() reaches drawEnemy3DLiving() with, and nothing else.
+function player3DAtlasPredictable(a) {
+  if (!a || a.isPlayer || a.dead || !(a.hp > 0) || a.skeletonTimer > 0 || a.stunTimer > 0 || a.legInjury) return false;
+  if (typeof canyon3dLive === 'function' && canyon3dLive()) return false;
+  if (typeof figurePainter === 'function' && figurePainter()) return false;
+  if (typeof shovelBelowGroundActor === 'function' && shovelBelowGroundActor(a)) return false;
+  if (typeof boxingActive === 'function' && boxingActive(a)) return false;
+  const st = actorStancePose(a);
+  if (st.crouch > 0 || st.prone > 0 || stanceCoverPoseActive(a)) return false;
+  if (typeof npc3DLivingEligible === 'function' && npc3DLivingEligible(a)) return false;
+  return typeof enemy3DLivingEligible === 'function' && enemy3DLivingEligible(a);
+}
+function player3DPrepareAtlas(actors) {
+  const A = player3DAtlasRenderer();
+  if (!A || !Player3D.ready) return;
+  const t0 = FrameProf.live ? _profNow() : 0;
+  if (!A.atlasBegin()) return;
+  _player3DResetFrameBudget();
+  const savedDraws = _player3DFrameDraws;
+  _player3DPrepCasts = _player3DFrameCasts;
+  A.preparingNow = true;
+  try {
+    for (let i = 0; i < actors.length; i++) {
+      const a = actors[i];
+      if (!player3DAtlasPredictable(a)) continue;
+      push();
+      try {
+        // Character.show()'s frame, then drawEnemy3DLiving()'s first steps.
+        translate(a.x, a.y);
+        const ez = elevRenderScale(a.x, a.y, a._canyonZ) * shovelRenderScale(a);
+        if (ez !== 1) scale(ez);
+        if (a.isMilitary && explosiveArmorUnlocked && a.eType !== 'NM0_GREY_FATIGUE' && a.eType !== 'ARMORED_STANDARD') {
+          if (!_armorSuitShirt) { _armorSuitShirt = color(60, 100, 40); _armorSuitPants = color(139, 115, 85); }
+          a.shirtCol = _armorSuitShirt; a.pantsCol = _armorSuitPants;
+        }
+        player3DDrawActor(a, window, { mode: 'NORMAL', enemy: true, snapshot: player3DPose(a) });
+      } catch (_) {
+      } finally { pop(); }
+    }
+  } finally {
+    A.preparingNow = false;
+    _player3DFrameDraws = savedDraws;
+  }
+  A.atlasEnd(typeof frameCount === 'number' ? frameCount : 0);
+  if (t0) profSub('atlas.prepare', _profNow() - t0);
+}
+
 function player3DCrowdResolutionScale(actor, options) {
   if (options && Number.isFinite(options.resolutionScale)) return options.resolutionScale;
   if (!actor || actor.isPlayer) return undefined;
@@ -58310,7 +58392,7 @@ function celFigureCast3D(actor, snapshot, ctx, options) {
       ctx.globalAlpha = ga * A;
       castSnap = celFigureCastSnapshot(snapshot);
       try { Player3D.draw(castSnap, ctx, _celCastOpts); } finally { ctx.globalAlpha = ga; _celCastOpts.shade = null; }
-      if (_depthOn) {
+      if (_depthOn && !(typeof player3DPreparing === 'function' && player3DPreparing())) {
         celFigureWalls(actor, 0, A, k, { snapshot: castSnap, T, include: options.includeParts, exclude: options.excludeParts });
         celFigureWallFlushNow();
       }
@@ -79479,8 +79561,13 @@ function player3DProjectPoint(p, origin = null) {
 // The Blender exporter and this renderer are embedded into game.js at build time.
 // The offscreen canvas is deliberately not a DOM overlay: its pixels are painted
 // at the existing actor/body-part slot, under that slot's transform and clip.
-const Player3D = (() => {
+// A factory, so the figures can have a second renderer: 'main' draws figures
+// one at a time as the depth pass meets them; 'atlas' renders the whole frame's
+// predicted figures ahead of that pass into one large canvas, copied to the 2D
+// side ONCE (see PLAYER3D ATLAS below).
+function createPlayer3D(role) {
   'use strict';
+  const atlasRole = role === 'atlas';
   const vertexSource = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPosition;
@@ -79663,6 +79750,8 @@ void main() {
     get failure(){return failure;}, get ready(){return !!program&&!lost&&!failed;},
     getDiagnostics(){return {enabled:api.enabled,ready:api.ready,failure,generation,
       batch:{ready:!!batchProgram,failure:batchFailure},bitmap:bitmapMode,
+      atlas:atlasLink?{...atlasLink.atlasState(),prepared:atlasLink.stats.atlasPrepared,hits:stats.atlasHits,
+        misses:stats.atlasMisses,copies:atlasLink.stats.atlasCopies,failure:atlasLink.failure}:null,
       width:canvas?canvas.width:0,height:canvas?canvas.height:0,...stats,
       pipeline:{...pipeline},
       context:typeof gameGraphicsContextInfo==='function'?gameGraphicsContextInfo(gl,lost?'lost':failed&&!gl?'unavailable':null):null,
@@ -79903,11 +79992,11 @@ void main() {
       if(!checked.ok) throw Error(checked.errors.join('; '));
       if(!canvas) {
         if(typeof document==='undefined'||!document.createElement) return false;
-        if(bitmapWanted){
+        if(bitmapWanted&&!atlasRole){
           try{canvas=new OffscreenCanvas(32,32);bitmapMode=typeof canvas.transferToImageBitmap==='function';}
           catch(_){canvas=null;bitmapMode=false;}
         }
-        if(!canvas){canvas=document.createElement('canvas');canvas.width=canvas.height=32;bitmapMode=false;}
+        if(!canvas){canvas=document.createElement('canvas');canvas.width=canvas.height=atlasRole?ATLAS_SIZE:32;bitmapMode=false;}
         canvas.addEventListener('webglcontextlost',contextLost,false);
         canvas.addEventListener('webglcontextrestored',contextRestored,false);
       }
@@ -80632,8 +80721,10 @@ void main() {
     hashNum(v.length);for(let i=0;i<v.length;i++)hashNum(v[i]);
   }
   const emptyArray=[];
-  function renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline){
+  function renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batched,withGeneration){
     hA=0x811c9dc5|0;hB=0x9e3779b9|0;
+    hashNum(batched?1:0);
+    if(cast){hashNum(7);hashList(cast.matrix);hashList(cast.color);}else hashNum(0);
     hashNum(pixelW);hashNum(pixelH);hashNum(x);hashNum(y);hashNum(w);hashNum(h);
     hashNum(minZ);hashNum(maxZ);hashNum(outline);
     hashNum(view.enabled?1:0);hashNum(view.offsetX);hashNum(view.offsetY);hashNum(view.invH);hashNum(view.pivotZ);
@@ -80642,7 +80733,7 @@ void main() {
       hashNum(1);hashList(shade.tint);hashList(shade.boxes);hashList(shade.tops);hashList(shade.dir);hashNum(shade.soft);
       if(shade.spans){hashList(shade.spans);hashList(shade.discs);hashNum(shade.leaf);}else hashNum(0);
     }else hashNum(0);
-    hashNum(generation);
+    if(withGeneration!==false)hashNum(generation);
     const parts=snapshot.parts;hashNum(parts.length);
     for(let i=0;i<parts.length;i++){
       const part=parts[i],sel=selected(part,options)?1:0;hashNum(sel);if(!sel)continue;
@@ -80679,8 +80770,88 @@ void main() {
   }
   function clearRenderCache(){renderCache.clear();renderSeen.clear();}
 
+
+  // ---- frame atlas (role 'atlas') ------------------------------------------
+  //
+  // One copy out of WebGL per frame instead of one per figure. Every copy out
+  // of a WebGL canvas makes the CPU wait for the GPU to finish everything
+  // queued before it -- with the light rig and ~75 figures a frame, that wait
+  // was most of the frame. The atlas renderer draws each predicted figure (and
+  // its cast shadow) into its own slot of one big canvas, nothing copied, then
+  // atlasEnd() copies the whole canvas to a 2D canvas once. The main renderer,
+  // meeting the figure in the depth pass, fingerprints the draw it was asked
+  // for exactly as it would render it (renderKey: parts, wounds, light,
+  // shade, view, size, batching, cast) and, on a slot with the same
+  // fingerprint, draws from the 2D atlas. Same shaders, same GPU, same inputs,
+  // a whole-pixel offset: the same pixels. Anything not predicted, or
+  // predicted differently, renders as before.
+  const ATLAS_SIZE=1024,ATLAS_PAD=8;
+  const atlasSlots=new Map();
+  let atlasX=0,atlasY=0,atlasRowH=0,atlasReady=false,atlasFrame=-1,atlasValidated=false,atlasBroken=false;
+  let atlas2D=null,atlas2DCtx=null,prepareMode=false,atlasLink=null;
+  stats.atlasPrepared=0;stats.atlasHits=0;stats.atlasMisses=0;stats.atlasCopies=0;
+  function atlasAlloc(w,h){
+    if(atlasX+w+ATLAS_PAD*2>ATLAS_SIZE){atlasY+=atlasRowH;atlasX=0;atlasRowH=0;}
+    if(atlasY+h+ATLAS_PAD*2>ATLAS_SIZE||w+ATLAS_PAD*2>ATLAS_SIZE)return null;
+    const slot={x:atlasX+ATLAS_PAD,y:atlasY+ATLAS_PAD};
+    atlasX+=w+ATLAS_PAD*2;atlasRowH=Math.max(atlasRowH,h+ATLAS_PAD*2);
+    return slot;
+  }
+  function atlasBegin(){
+    atlasReady=false;atlasSlots.clear();atlasX=0;atlasY=0;atlasRowH=0;
+    if(!atlasRole||atlasBroken||!ensure()||gl.isContextLost())return false;
+    if(canvas.width!==ATLAS_SIZE||canvas.height!==ATLAS_SIZE){canvas.width=ATLAS_SIZE;canvas.height=ATLAS_SIZE;}
+    gl.disable(gl.SCISSOR_TEST);gl.viewport(0,0,ATLAS_SIZE,ATLAS_SIZE);
+    gl.colorMask(true,true,true,true);gl.depthMask(true);gl.stencilMask(255);
+    gl.clearColor(0,0,0,0);gl.clearDepth(1);gl.clearStencil(0);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT);
+    return true;
+  }
+  function atlasCount(data){let n=0;for(let i=3;i<data.length;i+=4)if(data[i])n++;return n;}
+  function atlasEnd(frame){
+    if(!atlasRole||atlasBroken||!atlasSlots.size){atlasReady=false;return false;}
+    try{
+      let probe=null,gpuCount=0;
+      if(!atlasValidated){
+        // Once: the GPU drew something into a slot, and the copy carried it.
+        for(const [k,v] of atlasSlots){probe=v;break;}
+        const px=new Uint8Array(probe.w*probe.h*4);
+        gl.readPixels(probe.x,ATLAS_SIZE-probe.y-probe.h,probe.w,probe.h,gl.RGBA,gl.UNSIGNED_BYTE,px);
+        gpuCount=atlasCount(px);
+      }
+      if(!atlas2D){atlas2D=document.createElement('canvas');atlas2DCtx=atlas2D.getContext('2d');}
+      if(!atlas2DCtx){atlasBroken=true;return false;}
+      if(atlas2D.width!==ATLAS_SIZE)atlas2D.width=ATLAS_SIZE;if(atlas2D.height!==ATLAS_SIZE)atlas2D.height=ATLAS_SIZE;
+      atlas2DCtx.globalCompositeOperation='copy';atlas2DCtx.imageSmoothingEnabled=false;
+      atlas2DCtx.drawImage(canvas,0,0);stats.atlasCopies++;
+      if(!atlasValidated&&probe){
+        const got=atlasCount(atlas2DCtx.getImageData(probe.x,probe.y,probe.w,probe.h).data);
+        if(!gpuCount||!got){atlasBroken=true;failure='atlas: GPU '+gpuCount+' / copied '+got+' pixels';return false;}
+        atlasValidated=true;
+      }
+      atlasReady=true;atlasFrame=frame;
+      return true;
+    }catch(error){atlasBroken=true;failure='atlas: '+String(error&&error.message||error);return false;}
+  }
+  function atlasPrepare(snapshot,targetContext,options){
+    prepareMode=true;
+    try{return draw(snapshot,targetContext,options);}finally{prepareMode=false;}
+  }
+  if(atlasRole){
+    api.atlasBegin=atlasBegin;api.atlasEnd=atlasEnd;api.prepare=atlasPrepare;
+    api.preparingNow=false;
+    api.atlasLookup=(key,frame)=>atlasReady&&frame===atlasFrame?atlasSlots.get(key)||null:null;
+    api.atlasImage=()=>atlas2D;
+    api.atlasState=()=>({ready:atlasReady,broken:atlasBroken,slots:atlasSlots.size,validated:atlasValidated,
+      used:Math.round(100*(atlasY+atlasRowH)/ATLAS_SIZE)});
+  } else {
+    api.linkAtlas=(a)=>{atlasLink=a;};
+  }
+
   function draw(snapshot,targetContext,options) {
     options=options||emptyOptions;
+    // During the atlas pass every figure draw is the atlas renderer's.
+    if(atlasLink&&atlasLink.preparingNow)return atlasLink.prepare(snapshot,targetContext,options);
     const context=targetContext&&(targetContext.drawingContext||targetContext);
     if(!api.enabled||!snapshot||!Array.isArray(snapshot.parts)||!context||typeof context.drawImage!=='function'||!ensure()) return false;
     if(gl.isContextLost()){lost=true;return false;}
@@ -80703,7 +80874,7 @@ void main() {
       // copied source rectangle and turn a previous actor into an edge line.
       let backingW=canvas.width,backingH=canvas.height;
       while(backingW<pixelW)backingW*=2;while(backingH<pixelH)backingH*=2;
-      if(backingW!==canvas.width||backingH!==canvas.height) {
+      if(!atlasRole&&(backingW!==canvas.width||backingH!==canvas.height)) {
         canvas.width=backingW;canvas.height=backingH;stats.resizes++;invalidatePipeline();clearRenderCache();
       }
       const cast=options.cast||null,shade=options.shade||null;
@@ -80718,9 +80889,53 @@ void main() {
         stats.draws++;stats.lastDrawMs=now()-started;stats.totalDrawMs+=stats.lastDrawMs;
         if(typeof profSub==='function'){profSub(tag,stats.lastDrawMs);profSub('p3d.copyOnly',copyMs);}
       };
+      const batchedNow=batchable(snapshot,options);
+      let slot=null,atlasKey=null;
+      if(atlasRole){
+        // Preparing: render into a fresh slot, remember it by fingerprint.
+        if(!prepareMode)return false;
+        atlasKey=renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batchedNow,false);
+        if(atlasSlots.has(atlasKey))return true;
+        slot=atlasAlloc(pixelW,pixelH);
+        if(!slot)return false;
+        slot.w=pixelW;slot.h=pixelH;
+      } else if(atlasLink&&pipeline.validation!=='failed'){
+        // The atlas checked its own GPU-to-canvas path (atlasEnd); this
+        // renderer's check is about its own canvas, which a hit never touches.
+        const frame=typeof frameCount==='number'?frameCount:0;
+        const img=atlasLink.atlasImage();
+        const hit=img&&atlasLink.atlasLookup(
+          renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batchedNow,false),frame);
+        if(hit&&hit.w===pixelW&&hit.h===pixelH){
+          stats.atlasHits++;
+          const copyStarted=now();
+          if(cast){
+            // The cast's four taps, exactly as below, from the atlas slot.
+            const smoothing=context.imageSmoothingEnabled,quality=context.imageSmoothingQuality;
+            context.imageSmoothingEnabled=true;context.imageSmoothingQuality='high';
+            const full=context.globalAlpha,tap=1-Math.pow(1-Math.min(.98,full),.25);
+            const ox=w/pixelW*.85,oy=h/pixelH*.85;
+            context.globalAlpha=tap;
+            context.drawImage(img,hit.x,hit.y,pixelW,pixelH,x-ox,y-oy,w,h);
+            context.drawImage(img,hit.x,hit.y,pixelW,pixelH,x+ox,y-oy,w,h);
+            context.drawImage(img,hit.x,hit.y,pixelW,pixelH,x-ox,y+oy,w,h);
+            context.drawImage(img,hit.x,hit.y,pixelW,pixelH,x+ox,y+oy,w,h);
+            context.globalAlpha=full;
+            context.imageSmoothingEnabled=smoothing;if(quality)context.imageSmoothingQuality=quality;
+            stats.castDraws=(stats.castDraws||0)+1;
+            if(typeof profSub==='function')profSub('p3d.atlasCast',now()-started);
+            return true;
+          }
+          context.drawImage(img,hit.x,hit.y,pixelW,pixelH,x,y,w,h);
+          stats.lastCopyMs=now()-copyStarted;stats.lastGpuDrawCalls=0;
+          finish('p3d.atlas',stats.lastCopyMs);
+          return true;
+        }
+        if(atlasLink.atlasState().ready)stats.atlasMisses++;
+      }
       let cacheKey=null;
-      if(api.noBatch>0&&api.renderCache&&cacheWanted&&!cast&&pipeline.validation==='verified'){
-        cacheKey=renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline);
+      if(!atlasRole&&api.noBatch>0&&api.renderCache&&cacheWanted&&!cast&&pipeline.validation==='verified'){
+        cacheKey=renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,null,batchedNow,true);
         const hit=renderCache.get(cacheKey);
         if(hit){
           renderCache.delete(cacheKey);renderCache.set(cacheKey,hit);
@@ -80732,14 +80947,17 @@ void main() {
         }
       }
       const callsBefore=stats.gpuDrawCalls,submitStarted=now();
-      const batched=batchable(snapshot,options),U=batched?batchUniforms:uniforms,drawPass=batched?batchPass:pass;
+      const batched=batchedNow,U=batched?batchUniforms:uniforms,drawPass=batched?batchPass:pass;
       if(batched)stats.batchedDraws++;else stats.unbatchedDraws++;
       gl.useProgram(batched?batchProgram:program);gl.disable(gl.SCISSOR_TEST);
-      gl.viewport(0,canvas.height-pixelH,pixelW,pixelH);
+      // The region drawn into: the top-left corner, or an atlas slot (whose
+      // canvas atlasBegin() cleared whole -- slots never overlap).
+      const vx=slot?slot.x:0,vy=canvas.height-(slot?slot.y:0)-pixelH;
+      gl.viewport(vx,vy,pixelW,pixelH);
       gl.colorMask(true,true,true,true);gl.depthMask(true);gl.stencilMask(255);
       gl.clearColor(0,0,0,0);gl.clearDepth(1);gl.clearStencil(0);
-      gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT);
-      gl.enable(gl.SCISSOR_TEST);gl.scissor(0,canvas.height-pixelH,pixelW,pixelH);
+      if(!slot)gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT);
+      gl.enable(gl.SCISSOR_TEST);gl.scissor(vx,vy,pixelW,pixelH);
       gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.enable(gl.CULL_FACE);
       gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_ADD);
       gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
@@ -80771,6 +80989,7 @@ void main() {
       setCommon(U);
       if(cast) {
         drawPass(snapshot,options,2,0);gl.bindVertexArray(null);gl.depthMask(true);
+        if(slot){atlasSlots.set(atlasKey,slot);stats.atlasPrepared++;return true;}
         if(pipeline.validation==='failed')return false;
         // The stretch IS the penumbra, so it must be filtered whatever the
         // sketch has set for sprites.
@@ -80821,6 +81040,7 @@ void main() {
         markStainParts(snapshot,options);drawStains(snapshot,options,setCommon);
       }
       gl.bindVertexArray(null);gl.depthMask(true);
+      if(slot){atlasSlots.set(atlasKey,slot);stats.atlasPrepared++;return true;}
       stats.lastGpuDrawCalls=stats.gpuDrawCalls-callsBefore;stats.lastSubmitMs=now()-submitStarted;
       // Transparent snapshots (including alpha below RGBA8 precision) can
       // legitimately be empty. Wait for a visible selection before checking.
@@ -80866,7 +81086,8 @@ void main() {
     transferCanvas=null;transferContext=null;validationPixels=null;shadowCanvas=null;shadowContext=null;invalidatePipeline();
   }
   return api;
-})();
+}
+const Player3D = createPlayer3D('main');
 // Source: tools/player3d/fall.js
 // A death fall on the model, between the living figure's last drawn pose and
 // the corpse's own resting pose. The timing is Blender's: the two actions on

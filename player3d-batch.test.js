@@ -59,11 +59,13 @@ function mockGL() {
     enable: (c) => { if (c === gl.STENCIL_TEST) st.stencil = true; if (c === gl.CULL_FACE) st.cullOn = true; },
     disable: (c) => { if (c === gl.STENCIL_TEST) st.stencil = false; if (c === gl.CULL_FACE) st.cullOn = false; },
     readPixels: (x, y, w, h, f, t, out) => out.fill(255),
+    viewport: (...a) => { st.viewport = a; }, scissor: (...a) => { st.scissor = a; },
     drawElements: (mode, count, type, offset) => {
       st.draws.push({ program: st.program, vao: st.vao, count, type, offset,
                       u: new Map([...st.program.u].map(([k, v]) => [k, Array.from(v)])),
                       frontFace: st.frontFace, cull: st.cull, cullOn: st.cullOn, depthMask: st.depthMask,
-                      colorOn: st.colorOn, stencilOn: st.stencil, stencilFn: st.stencilFn, stencilRef: st.stencilRef });
+                      colorOn: st.colorOn, stencilOn: st.stencil, stencilFn: st.stencilFn, stencilRef: st.stencilRef,
+                      viewport: st.viewport && st.viewport.slice() });
     },
   };
   const setU = (loc, v) => { if (loc) loc.p.u.set(loc.name, Float32Array.from(v)); };
@@ -76,8 +78,8 @@ function mockGL() {
   st.colorOn = true;
   gl.colorMask = (r) => { st.colorOn = r; };
   gl.stencilFunc = (fn, ref) => { st.stencilFn = fn; st.stencilRef = ref; };
-  for (const n of ['viewport', 'stencilMask', 'clearColor', 'clearDepth', 'clearStencil', 'clear',
-                   'scissor', 'depthFunc', 'blendEquation', 'blendFuncSeparate', 'stencilOp',
+  for (const n of ['stencilMask', 'clearColor', 'clearDepth', 'clearStencil', 'clear',
+                   'depthFunc', 'blendEquation', 'blendFuncSeparate', 'stencilOp',
                    'pixelStorei', 'polygonOffset'])
     gl[n] = () => {};
   return gl;
@@ -101,7 +103,7 @@ function loadPlayer3D(search, extra) {
   vm.createContext(sb);
   vm.runInContext(slice('const Player3DView = (() => {', 'const Player3DMath = (() => {').replace(/^const /, 'var '), sb);
   vm.runInContext(slice('const Player3DMath = (() => {', '\nconst ', ).replace(/^const /, 'var '), sb);
-  vm.runInContext(slice('const Player3D = (() => {', 'const Player3DQuat = (() => {').replace(/^const /, 'var '), sb);
+  vm.runInContext(slice('function createPlayer3D(role) {', 'const Player3DQuat = (() => {').replace(/^const Player3D = /m, 'var Player3D = '), sb);
   return { P: sb.Player3D, gl, ctx: ctx2d() };
 }
 
@@ -632,4 +634,125 @@ test('without ?p3dbitmap=1, or without OffscreenCanvas, renders copy from the ca
   const none = loadPlayer3D('?p3dbitmap=1');                 // no OffscreenCanvas in this sandbox
   assert.equal(none.P.draw(soldier(22), spyCtx(), {}), true);
   assert.equal(none.P.getDiagnostics().bitmap, false);
+});
+
+// ---------------------------------------------------------------------------
+// Frame atlas: figures rendered ahead, copied once, drawn from slots
+// ---------------------------------------------------------------------------
+function atlasWorld() {
+  const w = loadPlayer3D('');
+  const sb = w.P && vm.runInContext('this', vm.createContext({})) && null;   // (unused)
+  return w;
+}
+function atlasSetup() {
+  const { P, gl } = loadPlayer3D('');
+  const ctx = spyCtx();
+  // The atlas renderer lives in the same sandbox as P.
+  const A = P.__createAtlas ? P.__createAtlas() : null;
+  return { P, gl, ctx, A };
+}
+function loadWithAtlas() {
+  const gl = mockGL();
+  const ctx2d = () => ({ drawImage() {}, getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+                         getTransform: () => ({ a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 }) });
+  const sb = {
+    Math, Object, Array, Number, String, Error, Float32Array, Float64Array, Uint8Array, Uint16Array, Uint32Array,
+    Int32Array, Uint8ClampedArray, Map, Set, WeakMap, JSON, Infinity, NaN, console, location: { search: '' },
+    performance: { now: () => 0 }, PLAYER3D_ASSET: ASSET, frameCount: 5,
+    document: { createElement: () => ({ width: 32, height: 32, addEventListener() {}, getContext: (k) => (k === 'webgl2' ? gl : ctx2d()) }) },
+  };
+  sb.window = sb; sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(slice('const Player3DView = (() => {', 'const Player3DMath = (() => {').replace(/^const /, 'var '), sb);
+  vm.runInContext(slice('const Player3DMath = (() => {', '\nconst ').replace(/^const /, 'var '), sb);
+  vm.runInContext(slice('function createPlayer3D(role) {', 'const Player3DQuat = (() => {').replace(/^const Player3D = /m, 'var Player3D = '), sb);
+  vm.runInContext('var A = createPlayer3D("atlas"); Player3D.linkAtlas(A);', sb);
+  return { P: sb.Player3D, A: sb.A, gl, sb };
+}
+
+test('atlas: a prepared figure renders the same GL work into its slot', () => {
+  const { P, A, gl } = loadWithAtlas();
+  const ctx = spyCtx();
+  P.draw(soldier(30), ctx, {});                        // the main renderer verifies itself
+  const before = gl.st.draws.length;
+  const plain = loadPlayer3D(''); plain.P.draw(soldier(31), spyCtx(), {});
+  const live = plain.gl.st.draws.length;
+  assert.equal(A.atlasBegin(), true);
+  A.preparingNow = true;
+  assert.equal(P.draw(soldier(31), ctx, {}), true, 'routed to the atlas');
+  A.preparingNow = false;
+  const prepared = gl.st.draws.slice(before);
+  assert.equal(prepared.length, plain.gl.st.draws.slice(-prepared.length).length);
+  const immediate = plain.gl.st.draws.slice(live - prepared.length);
+  for (let i = 0; i < prepared.length; i++) {
+    for (const [k, v] of immediate[i].u) {
+      if (k === 'uM' || k === 'uS' || k === 'uBounds' || k === 'uDepth' || k === 'uView' || k === 'uLight' || k === 'uModel' || k === 'uColor')
+        assert.deepEqual(prepared[i].u.get(k), v, `draw ${i} ${k}`);
+    }
+    assert.equal(prepared[i].count, immediate[i].count);
+  }
+  const vp = prepared[0].viewport, st = A.atlasState();
+  assert.equal(st.slots, 1);
+  assert.ok(vp[0] >= 8, 'drawn into a padded slot, not the corner');
+});
+
+test('atlas: the figure is then drawn from its slot with no GL work, same destination', () => {
+  const { P, A, gl } = loadWithAtlas();
+  const ctx = spyCtx();
+  P.draw(soldier(32), ctx, {});                        // verify
+  const ref = ctx.calls[ctx.calls.length - 1];
+  A.atlasBegin(); A.preparingNow = true; P.draw(soldier(32), ctx, {}); A.preparingNow = false;
+  assert.equal(A.atlasEnd(5), true, 'copied once, validated');
+  const before = gl.st.draws.length, calls = ctx.calls.length;
+  assert.equal(P.draw(soldier(32), ctx, {}), true);
+  assert.equal(gl.st.draws.length, before, 'no GL work');
+  const hit = ctx.calls[calls];
+  assert.equal(hit[0], A.atlasImage(), 'from the 2D atlas');
+  assert.deepEqual(hit.slice(3), ref.slice(3), 'same size and destination');
+  assert.equal(P.stats.atlasHits, 1);
+  // Another frame: the slots are stale, the figure renders normally.
+  vm.runInContext('frameCount = 6', loadWithAtlas().sb);
+});
+
+test('atlas: a cast shadow comes from its slot as the same four taps', () => {
+  const { P, A, gl } = loadWithAtlas();
+  const ctx = spyCtx();
+  const cast = { matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0.55, 0.7, 0.05, 0, 0, 0, 0, 1], color: [0.1, 0.1, 0.12] };
+  P.draw(soldier(33), ctx, {});
+  const live = spyCtx(); P.draw(soldier(33), live, { cast });
+  A.atlasBegin(); A.preparingNow = true; P.draw(soldier(33), ctx, { cast }); A.preparingNow = false; A.atlasEnd(5);
+  const before = gl.st.draws.length; ctx.calls.length = 0;
+  P.draw(soldier(33), ctx, { cast });
+  assert.equal(gl.st.draws.length, before, 'no GL work');
+  assert.equal(ctx.calls.length, 4, 'four taps');
+  for (let i = 0; i < 4; i++) {
+    assert.equal(ctx.calls[i][0], A.atlasImage());
+    assert.deepEqual(ctx.calls[i].slice(3), live.calls[live.calls.length - 4 + i].slice(3), `tap ${i} lands where it did`);
+  }
+});
+
+test('atlas: a draw that differs from the prediction renders normally', () => {
+  const { P, A, gl } = loadWithAtlas();
+  const ctx = spyCtx();
+  P.draw(soldier(34), ctx, {});
+  A.atlasBegin(); A.preparingNow = true; P.draw(soldier(34), ctx, {}); A.preparingNow = false; A.atlasEnd(5);
+  const before = gl.st.draws.length;
+  P.draw(soldier(34), ctx, { lighting: { direction: [0.2, 0.3, 0.9], contrast: 0.6 } });
+  assert.ok(gl.st.draws.length > before, 'rendered');
+  assert.equal(P.stats.atlasHits, 0);
+  const moved = soldier(34); moved.parts[2].matrix[12] += 0.25;
+  const b2 = gl.st.draws.length;
+  P.draw(moved, ctx, {});
+  assert.ok(gl.st.draws.length > b2, 'a moved part renders');
+});
+
+test('atlas: an empty copy switches the atlas off for good', () => {
+  const { P, A, gl, sb } = loadWithAtlas();
+  const ctx = spyCtx();
+  P.draw(soldier(35), ctx, {});
+  gl.readPixels = (x, y, w, h, f, t, out) => out.fill(0);   // the GPU drew nothing
+  A.atlasBegin(); A.preparingNow = true; P.draw(soldier(35), ctx, {}); A.preparingNow = false;
+  assert.equal(A.atlasEnd(5), false);
+  assert.equal(A.atlasState().broken, true);
+  assert.equal(A.atlasBegin(), false, 'stays off');
 });
