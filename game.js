@@ -27388,7 +27388,8 @@ function player3DPreparing() { return !!(_player3DAtlas && _player3DAtlas.prepar
 // (figurePainter() is NOT a reason: it is p5's fast 2D fill path, on in normal
 // play, and has no say in where or how the 3D figure is drawn.)
 const _player3DAtlasSkips = Object.create(null);
-let _player3DAtlasPredicted = 0;
+let _player3DAtlasPredicted = 0, _player3DAtlasFrame = -1;
+const _player3DAtlasThisFrame = new Set();
 function player3DAtlasSkipReason(a) {
   if (!a) return 'none';
   if (a.isPlayer) return 'player';
@@ -27409,6 +27410,9 @@ function player3DAtlasPredictable(a) {
   const why = player3DAtlasSkipReason(a);
   if (why) { _player3DAtlasSkips[why] = (_player3DAtlasSkips[why] || 0) + 1; return false; }
   _player3DAtlasPredicted++;
+  const f = typeof frameCount === 'number' ? frameCount : 0;
+  if (f !== _player3DAtlasFrame) { _player3DAtlasFrame = f; _player3DAtlasThisFrame.clear(); }
+  _player3DAtlasThisFrame.add(a);
   return true;
 }
 function player3DPrepareAtlas(actors) {
@@ -27732,7 +27736,11 @@ function drawEnemy3DLiving(c, stance = false) {
   const _pf=FrameProf.live;let _t=_pf?_profNow():0;
   try { snapshot=player3DPose(c); } catch(_) { return false; }
   if(_pf){const t=_profNow();profSub('actor.pose',t-_t);_t=t;}
-  if(!player3DDrawActor(c,window,{mode:'NORMAL',enemy:true,snapshot}))return false;
+  const expect=PLAYER3D_ATLAS_ON&&_player3DAtlasFrame===frameCount&&_player3DAtlasThisFrame.has(c);
+  if(expect)Player3D.expectAtlas=true;
+  let drew;
+  try{drew=player3DDrawActor(c,window,{mode:'NORMAL',enemy:true,snapshot});}finally{Player3D.expectAtlas=false;}
+  if(!drew)return false;
   if(_pf)_t=_profNow();
   drawPlayer3DHairOverlay(c, window, snapshot);
   if(_pf){const t=_profNow();profSub('actor.hair',t-_t);_t=t;}
@@ -79642,7 +79650,7 @@ void main() {
     getDiagnostics(){return {enabled:api.enabled,ready:api.ready,failure,generation,
       batch:{ready:!!batchProgram,failure:batchFailure},bitmap:bitmapMode,
       atlas:atlasLink?{...atlasLink.atlasState(),prepared:atlasLink.stats.atlasPrepared,hits:stats.atlasHits,
-        misses:stats.atlasMisses,copies:atlasLink.stats.atlasCopies,failure:atlasLink.failure}:null,
+        misses:stats.atlasMisses,predictedMisses:stats.atlasExpectedMisses,copies:atlasLink.stats.atlasCopies,failure:atlasLink.failure}:null,
       width:canvas?canvas.width:0,height:canvas?canvas.height:0,...stats,
       pipeline:{...pipeline},
       context:typeof gameGraphicsContextInfo==='function'?gameGraphicsContextInfo(gl,lost?'lost':failed&&!gl?'unavailable':null):null,
@@ -80680,7 +80688,11 @@ void main() {
   const atlasSlots=new Map();
   let atlasX=0,atlasY=0,atlasRowH=0,atlasReady=false,atlasFrame=-1,atlasValidated=false,atlasBroken=false;
   let atlas2D=null,atlas2DCtx=null,prepareMode=false,atlasLink=null;
-  stats.atlasPrepared=0;stats.atlasHits=0;stats.atlasMisses=0;stats.atlasCopies=0;
+  stats.atlasPrepared=0;stats.atlasHits=0;stats.atlasMisses=0;stats.atlasCopies=0;stats.atlasExpectedMisses=0;
+  // Set by the game around the draw of a figure the atlas pass predicted, so a
+  // miss there (rendered twice: once ahead, once now) is told apart from the
+  // draws that were never predicted (corpses, the player, stances).
+  api.expectAtlas=false;
   function atlasAlloc(w,h){
     if(atlasX+w+ATLAS_PAD*2>ATLAS_SIZE){atlasY+=atlasRowH;atlasX=0;atlasRowH=0;}
     if(atlasY+h+ATLAS_PAD*2>ATLAS_SIZE||w+ATLAS_PAD*2>ATLAS_SIZE)return null;
@@ -80822,7 +80834,7 @@ void main() {
           finish('p3d.atlas',stats.lastCopyMs);
           return true;
         }
-        if(atlasLink.atlasState().ready)stats.atlasMisses++;
+        if(atlasLink.atlasState().ready){stats.atlasMisses++;if(api.expectAtlas)stats.atlasExpectedMisses=(stats.atlasExpectedMisses||0)+1;}
       }
       let cacheKey=null;
       if(!atlasRole&&api.noBatch>0&&api.renderCache&&cacheWanted&&!cast&&pipeline.validation==='verified'){
