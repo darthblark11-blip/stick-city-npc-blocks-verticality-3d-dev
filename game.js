@@ -27468,7 +27468,7 @@ function player3DPreparing() { return !!(_player3DAtlas && _player3DAtlas.prepar
 // (figurePainter() is NOT a reason: it is p5's fast 2D fill path, on in normal
 // play, and has no say in where or how the 3D figure is drawn.)
 const _player3DAtlasSkips = Object.create(null);
-let _player3DAtlasPredicted = 0, _player3DAtlasFrame = -1;
+let _player3DAtlasPredicted = 0, _player3DAtlasFrame = -1, _player3DAtlasLastSkip = null, _player3DAtlasShift = 0;
 const _player3DAtlasThisFrame = new Set();
 function player3DAtlasSkipReason(a) {
   if (!a) return 'none';
@@ -27480,14 +27480,28 @@ function player3DAtlasSkipReason(a) {
   if (typeof canyon3dLive === 'function' && canyon3dLive()) return 'canyon';
   if (typeof shovelBelowGroundActor === 'function' && shovelBelowGroundActor(a)) return 'underground';
   if (typeof boxingActive === 'function' && boxingActive(a)) return 'boxing';
-  const st = actorStancePose(a);
-  if (st.crouch > 0 || st.prone > 0 || stanceCoverPoseActive(a)) return 'stance';
+  // Crouched and prone figures are drawn by drawCombatStanceFigure() through
+  // the same drawEnemy3DLiving() call as a standing one, from the same pose,
+  // so they are predicted like one. Cover poses are not checked yet.
+  if (stanceCoverPoseActive(a)) return 'cover';
   if (typeof npc3DLivingEligible === 'function' && npc3DLivingEligible(a)) return 'npc';
   if (!(typeof enemy3DLivingEligible === 'function' && enemy3DLivingEligible(a))) return 'not3D';
   return null;
 }
+// The pass still draws some of the figures the atlas leaves out through
+// player3DDrawActor(), and each one moves the crowd count behind the
+// resolution step (player3DCrowdResolutionScale) for every figure after it.
+// The atlas pass counts them in the same place. Otherwise the figures just
+// past the 12th and 24th render at one size ahead and another in the pass.
+function player3DAtlasCountsAhead(a, why) {
+  if (why === 'npc') return true;
+  if (why === 'stun' || why === 'legInjury' || why === 'boxing' || why === 'skeleton' || why === 'cover')
+    return typeof humanoid3DActorEligible === 'function' && !!humanoid3DActorEligible(a, true);
+  return false;
+}
 function player3DAtlasPredictable(a) {
   const why = player3DAtlasSkipReason(a);
+  _player3DAtlasLastSkip = why;
   if (why) { _player3DAtlasSkips[why] = (_player3DAtlasSkips[why] || 0) + 1; return false; }
   _player3DAtlasPredicted++;
   const f = typeof frameCount === 'number' ? frameCount : 0;
@@ -27507,7 +27521,10 @@ function player3DPrepareAtlas(actors) {
   try {
     for (let i = 0; i < actors.length; i++) {
       const a = actors[i];
-      if (!player3DAtlasPredictable(a)) continue;
+      if (!player3DAtlasPredictable(a)) {
+        if (player3DAtlasCountsAhead(a, _player3DAtlasLastSkip)) _player3DFrameDraws++;
+        continue;
+      }
       push();
       try {
         // Character.show()'s frame, then drawEnemy3DLiving()'s first steps.
@@ -27518,6 +27535,8 @@ function player3DPrepareAtlas(actors) {
           if (!_armorSuitShirt) { _armorSuitShirt = color(60, 100, 40); _armorSuitPants = color(139, 115, 85); }
           a.shirtCol = _armorSuitShirt; a.pantsCol = _armorSuitPants;
         }
+        // The crowd count it is drawn at here; the pass compares (countShift).
+        a._atlasPrepDraws = _player3DFrameDraws;
         player3DDrawActor(a, window, { mode: 'NORMAL', enemy: true, snapshot: player3DPose(a) });
       } catch (_) {
       } finally { pop(); }
@@ -27817,7 +27836,7 @@ function drawEnemy3DLiving(c, stance = false) {
   try { snapshot=player3DPose(c); } catch(_) { return false; }
   if(_pf){const t=_profNow();profSub('actor.pose',t-_t);_t=t;}
   const expect=PLAYER3D_ATLAS_ON&&_player3DAtlasFrame===frameCount&&_player3DAtlasThisFrame.has(c);
-  if(expect)Player3D.expectAtlas=true;
+  if(expect){Player3D.expectAtlas=true;if(c._atlasPrepDraws!==_player3DFrameDraws)_player3DAtlasShift++;}
   let drew;
   try{drew=player3DDrawActor(c,window,{mode:'NORMAL',enemy:true,snapshot});}finally{Player3D.expectAtlas=false;}
   if(!drew)return false;
@@ -58774,8 +58793,12 @@ function celFigureWallFlush(depth) {
         { const c = celShadowRGB(job.ox, job.oy); CEL_CAST_COLOR[0] = c[0] / 255; CEL_CAST_COLOR[1] = c[1] / 255; CEL_CAST_COLOR[2] = c[2] / 255; }
         ctx.globalAlpha = job.A;
         if (job.noBatch) Player3D.noBatch++;
+        // Wall shadows are never rendered ahead (the atlas pass skips them),
+        // even when flushed inside a predicted figure's own draw.
+        const expected = Player3D.expectAtlas;
+        Player3D.expectAtlas = false;
         try { Player3D.draw(job.model.snapshot, ctx, _celCastOpts); }
-        finally { if (job.noBatch) Player3D.noBatch--; }
+        finally { if (job.noBatch) Player3D.noBatch--; Player3D.expectAtlas = expected; }
       }
       job.model = null;
     } else _cfsPaint(ctx, job.caps, job.n, job.ox, job.oy, job.A, job.fine, job.ox, job.oy);
@@ -65590,7 +65613,7 @@ function getGameGraphicsDiagnostics() {
         lastDrawMs:characterDetails.lastDrawMs,lastSubmitMs:characterDetails.lastSubmitMs,
         lastCopyMs:characterDetails.lastCopyMs,timing:'CPU elapsed time; not GPU execution time',
         batch:characterDetails.batch||null,batchedDraws:characterDetails.batchedDraws|0,
-        atlas:characterDetails.atlas?{...characterDetails.atlas,predicted:_player3DAtlasPredicted,skips:{..._player3DAtlasSkips}}:null,
+        atlas:characterDetails.atlas?{...characterDetails.atlas,predicted:_player3DAtlasPredicted,countShift:_player3DAtlasShift,skips:{..._player3DAtlasSkips}}:null,
         unbatchedDraws:characterDetails.unbatchedDraws|0,batchGeometries:characterDetails.batchGeometries|0
       }:null}
   };
@@ -79941,7 +79964,8 @@ void main() {
     getDiagnostics(){return {enabled:api.enabled,ready:api.ready,failure,generation,
       batch:{ready:!!batchProgram,failure:batchFailure},bitmap:bitmapMode,
       atlas:atlasLink?{...atlasLink.atlasState(),prepared:atlasLink.stats.atlasPrepared,hits:stats.atlasHits,
-        misses:stats.atlasMisses,predictedMisses:stats.atlasExpectedMisses,copies:atlasLink.stats.atlasCopies,failure:atlasLink.failure}:null,
+        misses:stats.atlasMisses,predictedMisses:stats.atlasExpectedMisses,castMisses:stats.atlasCastMisses,
+        full:atlasLink.stats.atlasFull,copies:atlasLink.stats.atlasCopies,failure:atlasLink.failure}:null,
       width:canvas?canvas.width:0,height:canvas?canvas.height:0,...stats,
       pipeline:{...pipeline},
       context:typeof gameGraphicsContextInfo==='function'?gameGraphicsContextInfo(gl,lost?'lost':failed&&!gl?'unavailable':null):null,
@@ -80980,9 +81004,10 @@ void main() {
   let atlasX=0,atlasY=0,atlasRowH=0,atlasReady=false,atlasFrame=-1,atlasValidated=false,atlasBroken=false;
   let atlas2D=null,atlas2DCtx=null,prepareMode=false,atlasLink=null;
   stats.atlasPrepared=0;stats.atlasHits=0;stats.atlasMisses=0;stats.atlasCopies=0;stats.atlasExpectedMisses=0;
-  // Set by the game around the draw of a figure the atlas pass predicted, so a
-  // miss there (rendered twice: once ahead, once now) is told apart from the
-  // draws that were never predicted (corpses, the player, stances).
+  stats.atlasCastMisses=0;stats.atlasFull=0;
+  // Set by the game around the draw of a figure the atlas pass predicted. Only
+  // those draws look the atlas up: nothing else was rendered ahead (corpses,
+  // the player, wall shadows), so they skip the fingerprint altogether.
   api.expectAtlas=false;
   function atlasAlloc(w,h){
     if(atlasX+w+ATLAS_PAD*2>ATLAS_SIZE){atlasY+=atlasRowH;atlasX=0;atlasRowH=0;}
@@ -81091,9 +81116,11 @@ void main() {
         atlasKey=renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batchedNow,false);
         if(atlasSlots.has(atlasKey))return true;
         slot=atlasAlloc(pixelW,pixelH);
-        if(!slot)return false;
+        // Full: the figure renders in the pass as before. It still counts as
+        // drawn, as it will be there, so the crowd count stays in step.
+        if(!slot){stats.atlasFull++;return true;}
         slot.w=pixelW;slot.h=pixelH;
-      } else if(atlasLink&&pipeline.validation!=='failed'){
+      } else if(atlasLink&&api.expectAtlas&&pipeline.validation!=='failed'){
         // The atlas checked its own GPU-to-canvas path (atlasEnd); this
         // renderer's check is about its own canvas, which a hit never touches.
         const frame=typeof frameCount==='number'?frameCount:0;
@@ -81125,7 +81152,7 @@ void main() {
           finish('p3d.atlas',stats.lastCopyMs);
           return true;
         }
-        if(atlasLink.atlasState().ready){stats.atlasMisses++;if(api.expectAtlas)stats.atlasExpectedMisses=(stats.atlasExpectedMisses||0)+1;}
+        if(atlasLink.atlasState().ready){stats.atlasMisses++;stats.atlasExpectedMisses++;if(cast)stats.atlasCastMisses++;}
       }
       let cacheKey=null;
       if(!atlasRole&&api.noBatch>0&&api.renderCache&&cacheWanted&&!cast&&pipeline.validation==='verified'){

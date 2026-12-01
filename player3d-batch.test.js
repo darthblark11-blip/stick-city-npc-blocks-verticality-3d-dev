@@ -704,6 +704,7 @@ test('atlas: the figure is then drawn from its slot with no GL work, same destin
   A.atlasBegin(); A.preparingNow = true; P.draw(soldier(32), ctx, {}); A.preparingNow = false;
   assert.equal(A.atlasEnd(5), true, 'copied once, validated');
   const before = gl.st.draws.length, calls = ctx.calls.length;
+  P.expectAtlas = true;                                // the game predicted this figure
   assert.equal(P.draw(soldier(32), ctx, {}), true);
   assert.equal(gl.st.draws.length, before, 'no GL work');
   const hit = ctx.calls[calls];
@@ -722,6 +723,7 @@ test('atlas: a cast shadow comes from its slot as the same four taps', () => {
   const live = spyCtx(); P.draw(soldier(33), live, { cast });
   A.atlasBegin(); A.preparingNow = true; P.draw(soldier(33), ctx, { cast }); A.preparingNow = false; A.atlasEnd(5);
   const before = gl.st.draws.length; ctx.calls.length = 0;
+  P.expectAtlas = true;
   P.draw(soldier(33), ctx, { cast });
   assert.equal(gl.st.draws.length, before, 'no GL work');
   assert.equal(ctx.calls.length, 4, 'four taps');
@@ -737,13 +739,40 @@ test('atlas: a draw that differs from the prediction renders normally', () => {
   P.draw(soldier(34), ctx, {});
   A.atlasBegin(); A.preparingNow = true; P.draw(soldier(34), ctx, {}); A.preparingNow = false; A.atlasEnd(5);
   const before = gl.st.draws.length;
+  P.expectAtlas = true;
   P.draw(soldier(34), ctx, { lighting: { direction: [0.2, 0.3, 0.9], contrast: 0.6 } });
   assert.ok(gl.st.draws.length > before, 'rendered');
   assert.equal(P.stats.atlasHits, 0);
+  assert.equal(P.stats.atlasExpectedMisses, 1);
   const moved = soldier(34); moved.parts[2].matrix[12] += 0.25;
   const b2 = gl.st.draws.length;
   P.draw(moved, ctx, {});
   assert.ok(gl.st.draws.length > b2, 'a moved part renders');
+  assert.equal(P.stats.atlasExpectedMisses, 2);
+});
+
+test('atlas: a draw the game did not predict never looks the atlas up', () => {
+  const { P, A, gl } = loadWithAtlas();
+  const ctx = spyCtx();
+  P.draw(soldier(36), ctx, {});
+  A.atlasBegin(); A.preparingNow = true; P.draw(soldier(36), ctx, {}); A.preparingNow = false; A.atlasEnd(5);
+  const before = gl.st.draws.length;
+  P.expectAtlas = false;                               // a corpse, the player, a wall shadow
+  assert.equal(P.draw(soldier(36), ctx, {}), true);
+  assert.ok(gl.st.draws.length > before, 'rendered as before');
+  assert.equal(P.stats.atlasHits, 0);
+  assert.equal(P.stats.atlasMisses, 0, 'not even counted as a miss');
+});
+
+test('atlas: a figure too big for the atlas still counts as drawn, and renders in the pass', () => {
+  const { P, A } = loadWithAtlas();
+  const ctx = spyCtx();
+  P.draw(soldier(37), ctx, {});
+  A.atlasBegin(); A.preparingNow = true;
+  assert.equal(P.draw(soldier(37), ctx, { resolutionScale: 64 }), true, 'counted, so the crowd count stays in step');
+  A.preparingNow = false;
+  assert.equal(A.stats.atlasFull, 1);
+  assert.equal(A.atlasState().slots, 0, 'nothing allocated');
 });
 
 test('atlas: an empty copy switches the atlas off for good', () => {

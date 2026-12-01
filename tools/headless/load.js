@@ -80,6 +80,9 @@ function load(opts = {}) {
     base[n] = n === 'textWidth' ? () => 10 : n === 'pixelDensity' || n === 'displayDensity' ? () => 1 :
               n === 'frameRate' ? () => 60 : n === 'shuffle' ? (a) => a : () => stub(n);
   base.drawingContext = stub('drawingContext');
+  // Stand-ins that must be in place before game.js runs (a WebGL mock behind
+  // document.createElement, a real-ish drawingContext, missing p5 helpers).
+  if (opts.globals) Object.assign(base, opts.globals);
   const files = opts.files || ['player3d-refinement.js', 'terrain-heightfield.js', 'terrain-physics.js',
                                'terrain-renderer.js', 'elevated-terrain.js', 'rig-fx.js', 'game.js'];
   // Deterministic randomness, so two builds can be compared step for step.
