@@ -27537,7 +27537,12 @@ function player3DPrepareAtlas(actors) {
         }
         // The crowd count it is drawn at here; the pass compares (countShift).
         a._atlasPrepDraws = _player3DFrameDraws;
-        player3DDrawActor(a, window, { mode: 'NORMAL', enemy: true, snapshot: player3DPose(a) });
+        // The depth pass draws the figure from this same pose (see
+        // drawEnemy3DLiving): built twice in one frame it is bit-identical,
+        // so it is built once.
+        const pose = player3DPose(a);
+        a._atlasPose = pose; a._atlasPoseFrame = typeof frameCount === 'number' ? frameCount : 0;
+        player3DDrawActor(a, window, { mode: 'NORMAL', enemy: true, snapshot: pose });
       } catch (_) {
       } finally { pop(); }
     }
@@ -27833,9 +27838,12 @@ function drawEnemy3DLiving(c, stance = false) {
   }
   let snapshot;
   const _pf=FrameProf.live;let _t=_pf?_profNow():0;
-  try { snapshot=player3DPose(c); } catch(_) { return false; }
-  if(_pf){const t=_profNow();profSub('actor.pose',t-_t);_t=t;}
   const expect=PLAYER3D_ATLAS_ON&&_player3DAtlasFrame===frameCount&&_player3DAtlasThisFrame.has(c);
+  // A figure the atlas pass predicted keeps the pose it was built from there.
+  if(expect&&c._atlasPose&&c._atlasPoseFrame===frameCount)snapshot=c._atlasPose;
+  else { try { snapshot=player3DPose(c); } catch(_) { c._atlasPose=null; return false; } }
+  c._atlasPose=null;
+  if(_pf){const t=_profNow();profSub('actor.pose',t-_t);_t=t;}
   if(expect){Player3D.expectAtlas=true;if(c._atlasPrepDraws!==_player3DFrameDraws)_player3DAtlasShift++;}
   let drew;
   try{drew=player3DDrawActor(c,window,{mode:'NORMAL',enemy:true,snapshot});}finally{Player3D.expectAtlas=false;}
