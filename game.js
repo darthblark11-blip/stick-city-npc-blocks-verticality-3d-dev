@@ -21845,6 +21845,11 @@ if (this.eT === "COW" || this.eT === "HORSE") {
 
 function stampCorpse(c) {
     if(c.wallSit)return; // retained in the bounded wall bank, above its support
+    // A body is pressed into the ground once. One stamped early (see
+    // CORPSE_EARLY_STAMP) stays in the live list for its blood and smoke, and
+    // every later path that retires corpses -- settling, the stack cull, a
+    // level change -- would otherwise press it in again, twice as dark.
+    if(c._bodyStamped)return;
 
     // The ordinary blood bank is a surface texture. Keep a below-ground
     // corpse in its clipped shaft pass instead of baking it above the hole.
@@ -21883,6 +21888,7 @@ function stampCorpse(c) {
                 // Lighting still samples the true world position while the
                 // body is painted into this chunk's rebased Graphics target.
                 c.show(e.pg);
+                c._bodyStamped = true;
             } finally {
                 c.x = oldX;
                 c.y = oldY;
@@ -21909,6 +21915,47 @@ function corpseSepMax(dT) {
     if (dT === 13) return 50;
     if (dT === 2 || dT === 3 || dT === 4 || dT === 6 || dT === 8) return 35;
     return 0;
+}
+// THE BODY STOPS BEFORE ITS BLOOD DOES. A body lying still was redrawn in 3D
+// every frame until its spurt, bleed, smoke and fatal spray ran out -- seconds,
+// and the costliest figures in a heavy fight -- though none of those change how
+// the body is drawn: Corpse.update() emits them as particles and splatter. So
+// once the BODY is still (everything below but those four clocks) it is pressed
+// into the ground, drawn no more, and stays in the list, unseen, only so
+// update() keeps emitting until they finish. The pool under a type-7 body is
+// painted with the body, so that one still waits. Lighting on the body is
+// fixed from the moment it is pressed in. ?corpseearly=0 turns this off.
+const CORPSE_EARLY_STAMP = !(typeof location !== 'undefined' && /[?&]corpseearly=0\b/.test(location.search || ''));
+function corpseEffectsPending(c) {
+    return c.bloodTimer > 0 || c.smokeTimer > 0 || !!(c.fatalSpray && c.fatalSpray.left > 0) ||
+        (CORPSE_SPURT_DEATHS.indexOf(c.dT) !== -1 && c.bT > 0);
+}
+// Pieces pinned to a wall are drawn with the wall while the body is listed
+// (drawWallCorpsePieces); such a body keeps the old timing.
+function corpseHasWallPieces(c) {
+    const pinned = (p) => p && corpsePiecePinned(p);
+    if (c.blast) for (const p of c.blast.parts) if (p.wallTorso && pinned(p)) return true;
+    if (pinned(c.separatedTorso)) return true;
+    for (const list of [c.overkillBits, c.aerialBits, c.splitPieces])
+        if (list) for (const p of list) if (p.type === 'torso' && pinned(p)) return true;
+    return false;
+}
+function corpseBodyStill(c) {
+    if(c.particleBeamDeath&&!c.particleBeamDeath.done)return false;
+    if(c.dec&&c.dec._particleBeamHot)return false;
+    if(c.blast&&!c.blast.done)return false;
+    if((c.wallSit&&!c.wallSit.done)||corpsePiecesMoving(c))return false;
+    if(c.sword&&!c.sword.done)return false;
+    if (c.dT === 12 && !c.exploded) return false;
+    if (c.fP < 1 || (c.fall&&!c.fall.done)) return false;
+    if (c.fall3D && !c.fall3D.finished) return false;
+    if (typeof player3DPieceActive === 'function' && player3DPieceActive(c)) return false;
+    if (c.rag && !c.rag.done) return false;
+    if (c._floorPhys && !c._floorPhys.settled) return false;
+    if(c.dT===7&&c.poolAge<bloodPoolFrames(c.blastBlood))return false;
+    if (!c.sword&&c.sep < corpseSepMax(c.dT)) return false;
+    if (CORPSE_MOVING_BITS.indexOf(c.dT) !== -1 && c.stopMotionTimer > 0) return false;
+    return true;
 }
 function corpseSettled(c) {
     if(c.particleBeamDeath&&!c.particleBeamDeath.done)return false;
@@ -21981,6 +22028,20 @@ function updateCorpses() {
           // that drops a dozen at once would pay for all of them on the same
           // frame, so they take turns; a body waiting is still the model.
           const modelStamp = c.model3D && !(c.id && c.id.isPlayer);
+          // Pressed in already, waiting only on its blood: gone when that is.
+          if (c._bodyStamped) {
+              if (!corpseEffectsPending(c)) { corpses.splice(i, 1); }
+              continue;
+          }
+          // Still, with blood still running: press the body in now.
+          if (CORPSE_EARLY_STAMP && !c.wallSit && !(c.id && c.id.isPlayer) && corpseEffectsPending(c) &&
+              corpseBodyStill(c) && !shovelBelowGroundActor(c) && !corpseHasWallPieces(c) &&
+              !(modelStamp && modelStampsThisFrame >= MODEL_STAMPS_PER_FRAME)) {
+              if (modelStamp) modelStampsThisFrame++;
+              if (FrameProf.live) { const t0 = _profNow(); stampCorpse(c); profSub('corpse.earlyStamp', _profNow() - t0); }
+              else stampCorpse(c);
+              continue;
+          }
           if (corpseSettled(c) && !(modelStamp && modelStampsThisFrame >= MODEL_STAMPS_PER_FRAME)) {
               if (modelStamp) modelStampsThisFrame++;
               c.isStatic = true;
@@ -22009,6 +22070,7 @@ function updateCorpses() {
   // dropped most recently is the one lying on the heap.
   for (let i = 0; i < corpses.length; i++) {
       const c = corpses[i];
+      if (c._bodyStamped) continue;     // pressed into the ground already
       if (!c.wallSit && inView(c.x, c.y, c.blast?blastCorpseReach(c,true):150)) {
         const t0 = FrameProf.live ? _profNow() : 0;
         if (shovelBelowGroundActor(c)) actorShow(c);
