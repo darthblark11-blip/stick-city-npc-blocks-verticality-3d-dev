@@ -27962,6 +27962,13 @@ function _player3DResetFrameBudget() {
   }
   return f;
 }
+// Whether this figure's model cast its shadows this frame. celFigureCast3D()
+// stamps the figure when it does; reading the stamp asks nothing of the shadow
+// budget, so who casts is decided exactly as before. False for anything the
+// model did not cast for this frame.
+function player3DCastThisFrame(actor) {
+  return !!actor && actor._p3dCastFrame === (typeof frameCount === 'number' ? frameCount : 0);
+}
 function player3DCanCastShadow(actor) {
   if (!actor) return false;
   if (typeof CHAR_AIRBORNE !== 'undefined' && CHAR_AIRBORNE[actor.eType]) return false;
@@ -59179,6 +59186,9 @@ function celFigureCast3D(actor, snapshot, ctx, options) {
   const sW = zoom * (typeof pixelDensity === 'function' ? pixelDensity() : 1);
   if (!(Math.abs(det) > 1e-9) || !(sW > 0)) return null;
   const canCast = typeof player3DCanCastShadow === 'function' ? player3DCanCastShadow(actor) : !(typeof CHAR_AIRBORNE !== 'undefined' && CHAR_AIRBORNE[actor.eType]);
+  // Read by the lighting rig, which then leaves this figure out of its height
+  // field: the model's own sun and lamp shadows replace the disc's.
+  if (canCast && !(typeof player3DPreparing === 'function' && player3DPreparing())) actor._p3dCastFrame = frameCount;
   const zs = CEL_FIGURE_H / PLAYER3D_STAND_Z;
   let shade = null;
   let castSnap = null;
@@ -66928,6 +66938,8 @@ function celCityBlock(b) {
 // do when the rig is absent. Still one pass casting the sun, and twenty height
 // samples per pixel the phone no longer pays for. The rig keeps relief
 // shading, specular and every lamp shadow.
+// ?rigfigures=1 puts every figure back into the rig's height field as a disc.
+const GLRIG_FIGURE_DISCS = typeof location !== 'undefined' && /[?&]rigfigures=1\b/.test(location.search || '');
 function glRigOwnsSunShadows() {
   return GLRIG_OWN_SHADOWS && glRigActive() && BIOME_ACTIVE && !celScene();
 }
@@ -67482,6 +67494,12 @@ function glRigPaintHeightInto(g, k, wet, mL, mT) {
     // their own offset oval instead.
     if (CHAR_AIRBORNE[c.eType]) return;
     if (!inView(c.x, c.y, 60)) return;
+    // Where the figure's own model casts its shadows -- the sun's in the comic
+    // scenes, every lamp's after dark (celFigureCast3D) -- a 17-high disc here
+    // only makes each lamp throw a second, blunt cylinder shadow of the same
+    // person on top of the real one. The disc stays where the rig still owns
+    // the sun shadows, and for any figure the model is not drawing.
+    if (!GLRIG_FIGURE_DISCS && (celScene() || currentLevel === 9) && player3DCastThisFrame(c)) return;
     const fallen=c.stunTimer>0?stunFall(c):0, stance=actorStancePose(c);
     glRigMat(g, CH*(1-fallen)*(1-stance.crouch*.35-stance.prone*.90)+2*fallen+groundElev(c.x,c.y,c._canyonZ),0.18+0.25*wet,
              stanceFacingAngle(c) / (Math.PI * 2));
