@@ -10610,6 +10610,7 @@ function profEndFrame() {
     sections, subsections, aiByType: aiByType.slice(0, 10),
     counts: { hostile, friendly, friendlyKinds: kinds, cityCivilians: civ, allyReserve: typeof allyReserveCount === 'number' ? allyReserveCount : 0,
               nm0: typeof nm0SpreadStats === 'function' ? nm0SpreadStats() : null,
+              stage: typeof stageStats === 'function' ? stageStats() : null,
               townCitizens: typeof townCitizens !== 'undefined' ? townCitizens.length : 0,
               bullets: bullets.length, particles: particles.length, corpses: corpses.length,
               pushActors: typeof _pushActors !== 'undefined' ? _pushActors.length : 0 },
@@ -15427,7 +15428,9 @@ function nm0UrlInt(key, dflt, lo, hi) {
 const NM0_SPREAD_ON = !(typeof location !== 'undefined' && /[?&]nm0spread=0\b/.test(location.search || ''));
 const NM0_FRONTS = nm0UrlInt('nm0fronts', 3, 1, 6);
 const NM0_PRESS_MAX = nm0UrlInt('nm0press', 10, 1, 40);
-const NM0_ESCORT = nm0UrlInt('nm0escort', 6, 0, 60);
+// The escort is the player's squad (see THE STAGE DIRECTOR); ?nm0escort=N overrides.
+const NM0_ESCORT_URL = nm0UrlInt('nm0escort', -1, 0, 60);
+function nm0Escort() { return NM0_ESCORT_URL >= 0 ? NM0_ESCORT_URL : STAGE_ON ? playerSquadCap : 6; }
 const NM0_STREET = 1200;        // Stick City's street grid: a street every 1200, each way
 // NM-0's line, this far up the street from the allies' line: out of an ally's
 // 600 range, so a front is quiet until NM-0 sends men down the street at it.
@@ -15860,14 +15863,14 @@ function nm0FrontTick() {
     if (e.nm0Post >= 0 && e.nm0Post < n) { posted.push(e); teams[e.nm0Post]++; }
     else { e.nm0Post = undefined; escort.push(e); }
   }
-  if (escort.length > NM0_ESCORT) {
+  if (escort.length > nm0Escort()) {
     escort.sort((a, b) => pd2(a) - pd2(b));
-    for (let i = NM0_ESCORT; i < escort.length; i++) {
+    for (let i = nm0Escort(); i < escort.length; i++) {
       let k = 0;
       for (let j = 1; j < n; j++) if (teams[j] < teams[k]) k = j;
       escort[i].nm0Post = k; teams[k]++;
     }
-  } else if (escort.length < NM0_ESCORT && posted.length) {
+  } else if (escort.length < nm0Escort() && posted.length) {
     let best = posted[0];
     for (let i = 1; i < posted.length; i++) if (pd2(posted[i]) < pd2(best)) best = posted[i];
     teams[best.nm0Post]--; best.nm0Post = undefined;
@@ -15905,7 +15908,7 @@ function nm0ReserveEntry(e) {
     if (o.nm0Post >= 0 && o.nm0Post < n) teams[o.nm0Post]++;
     else if (!o.baseState || o.baseState === 'FOLLOW') escort++;
   }
-  if (escort < NM0_ESCORT) return null;
+  if (escort < nm0Escort()) return null;
   let k = 0;
   for (let j = 1; j < n; j++) if (teams[j] < teams[k]) k = j;
   e.nm0Post = k; e.nm0PostSlot = teams[k];
@@ -30140,7 +30143,8 @@ if (this.eType === "COW") {
             // range is the one thing the latency must not cause.
             const fx = closeE.x - this.x, fy = closeE.y - this.y;
             const fd2 = fx * fx + fy * fy;
-            if (fd2 < 600 * 600 && (this.nm0Post === undefined || nm0PostFight(this, closeE, fd2))) { trg = closeE; isFighting = true; distToTarget = Math.sqrt(fd2); }
+            if (fd2 < 600 * 600 && (this.nm0Post === undefined || nm0PostFight(this, closeE, fd2)) &&
+                (!_stage.active || (this.outrider ? stageOutriderFight(this, closeE, fd2) : !this.squadMember || stageSquadFight(this, closeE, fd2)))) { trg = closeE; isFighting = true; distToTarget = Math.sqrt(fd2); }
         }
         if (distToTarget === undefined) {
             const px = trg.x - this.x, py = trg.y - this.y;
@@ -30204,6 +30208,27 @@ if (this.eType === "COW") {
                     this.aimAngle = atan2(moveTargetY - this.y, moveTargetX - this.x);
                 } else {
                     let dAng = atan2(p.f.uy, p.f.ux) - this.aimAngle;   // up the street
+                    while (dAng < -PI) dAng += TWO_PI;
+                    while (dAng > PI) dAng -= TWO_PI;
+                    this.aimAngle += dAng * 0.1;
+                }
+            }
+        }
+        else if (this.outrider && stageOutriderStand(this)) {
+            // Past the squad: an outrider in the cordon just off screen, where
+            // the hostiles are. See THE STAGE DIRECTOR.
+            if (isFighting) {
+                this.aimAngle = angToTarget;
+                if (ALLY_SQUAD_ON) { const ep = this.allyEngage; if (ep && dist(this.x, this.y, ep.x, ep.y) > ALLY_HOLD_SLACK) { moveTargetX = ep.x; moveTargetY = ep.y; shouldMove = true; } }
+                else if (distToTarget > 200) { moveTargetX = trg.x; moveTargetY = trg.y; shouldMove = true; }
+            } else {
+                const p = stageOutriderStand(this), dd = dist(this.x, this.y, p.x, p.y);
+                if (dd > 40) {
+                    const w = stageWaypoint(this, p.x, p.y);
+                    moveTargetX = w.x; moveTargetY = w.y; shouldMove = true;
+                    this.aimAngle = atan2(moveTargetY - this.y, moveTargetX - this.x);
+                } else {
+                    let dAng = p.face - this.aimAngle;   // facing out, toward the fight
                     while (dAng < -PI) dAng += TWO_PI;
                     while (dAng > PI) dAng -= TWO_PI;
                     this.aimAngle += dAng * 0.1;
@@ -30289,6 +30314,8 @@ if (this.eType === "COW") {
     // on it until it is sent in, sees the player, hears fighting nearby (then
     // it is off investigating), or has someone to fight.
     if (this.nm0Front !== undefined && !this.nm0Press && !this.nm0Heard && this.isAmbush && nm0HoldUpdate(this, spd)) return;
+    // Past the director's cast: wait just off screen. See THE STAGE DIRECTOR.
+    if (stageHoldHostile(this, spd)) return;
 
         let trg = player;
     
@@ -33341,6 +33368,477 @@ function allyReserveTick() {
   for (const e of enemiesList) if (e && e._reserve) { allyReserveCount++; e.x = player.x + ALLY_RESERVE_PARK; e.y = player.y + ALLY_RESERVE_PARK; }
 }
 
+// ###########################################################################
+// THE STAGE DIRECTOR
+//
+// The screen is a stage with a fixed cast. Every encounter in the game -- an
+// ambush, a fort's waves, a gate swarm, a posse, a town turning -- used to pour
+// every body it had straight at the player, so the fight drew as one crowd on
+// one screen. The director caps how many hostiles fight ON SCREEN at once and
+// keeps the rest of the battle going just past its edges:
+//
+//   - STAGE PASSES. At most STAGE_CAP hostiles chasing the player hold a pass.
+//     A pass holder is ordinary AI, untouched. A body already on screen gets a
+//     free pass first (nobody retreats while a pass is open); an off-screen one
+//     is let in one at a time, preferring a bearing nobody is coming from yet,
+//     so the fight keeps arriving from new directions. A pass not used within
+//     STAGE_ARRIVE_MS goes to somebody else. Big set pieces always get one.
+//
+//   - THE WINGS. Everyone else chasing the player waits on a ring just outside
+//     the screen, spread along it at STAGE_GAP, walking around the outside of
+//     the view rather than across it. A wing does not shoot the player; it
+//     fights whatever allies come at it, which is where the off-screen battle
+//     comes from. When a pass frees up, the longest-waiting wing comes in.
+//
+//   - SPAWN STAGING. A hostile that appears on screen while the stage is full
+//     is moved, before it is ever drawn, to the ring at the same bearing --
+//     along a clear line, so it stays on the same side of any wall.
+//
+//   - THE SQUAD. The player leads playerSquadCap allies (4 to start, raised
+//     with raisePlayerSquadCap, saved). The rest are OUTRIDERS: a cordon just
+//     inside the wings, massed where the hostiles are, fighting them off
+//     screen. Squad orders go to the squad only.
+//
+// ?stage=0 turns all of it off, ?stagecap=N sets the cast, ?squad=N the squad.
+// ###########################################################################
+const STAGE_SEARCH = typeof location !== 'undefined' ? (location.search || '') : '';
+function stageUrlInt(key, dflt, lo, hi) {
+  const m = new RegExp('[?&]' + key + '=(\\d+)\\b').exec(STAGE_SEARCH);
+  return m ? Math.max(lo, Math.min(hi, +m[1])) : dflt;
+}
+const STAGE_ON = !/[?&]stage=0\b/.test(STAGE_SEARCH);
+const STAGE_CAP = stageUrlInt('stagecap', 6, 1, 60);
+const STAGE_WING_OUT = 230;      // past the screen edge, where wings wait
+const STAGE_OUTRIDER_OUT = 90;   // past the screen edge, where outriders stand
+const STAGE_ROW = 110;           // depth between rows of waiting bodies
+const STAGE_GAP = 140;           // spacing between bodies along the ring
+const STAGE_TICK = 10;           // replan cadence, frames
+const STAGE_ARRIVE_MS = 12000;   // an unused pass goes to someone else
+const STAGE_ENTRANCE_MS = 650;   // at most one off-screen entrance this often
+const STAGE_NEAR = 2600;         // farther than this from the view: not directed
+const STAGE_SETTLE = 90;         // a level's first frames place its own cast
+const STAGE_STARS = new Set(['ROBOT', 'SNAIL_HYBRID', 'ALIEN_GATOR']);
+const STAGE_SQUAD_MAX = 200;
+const STAGE_SQUAD_URL = /[?&]squad=\d+/.test(STAGE_SEARCH);
+let playerSquadCap = stageUrlInt('squad', 4, 0, STAGE_SQUAD_MAX);
+const _stage = {
+  level: -1, player: null, startFrame: 0, clock: 0, lastEntrance: -1e9, active: false, planFrame: -1,
+  seen: new WeakSet(), passes: new Map(), wings: new Map(), lanes: new Map(),
+  rect: { l: 0, r: 0, t: 0, b: 0, cx: 0, cy: 0, hw: 1, hh: 1 },
+  stats: { combatants: 0, onStage: 0, passes: 0, wings: 0, relocated: 0, entrances: 0, squad: 0, outriders: 0 }
+};
+
+function stageReset() {
+  const s = _stage;
+  s.seen = new WeakSet(); s.passes.clear(); s.wings.clear(); s.lanes.clear();
+  s.clock = 0; s.lastEntrance = -1e9; s.planFrame = -1; s.startFrame = frameCount;
+  s.stats.relocated = s.stats.entrances = 0;
+}
+function stageContext() {
+  if (!STAGE_ON || !player || player.dead || !(player.hp > 0) || currentLevel === 0) return false;
+  if (typeof frontierSaloonIsInside === 'function' && frontierSaloonIsInside()) return false;
+  if (typeof inLvl4Cutscene !== 'undefined' && inLvl4Cutscene) return false;
+  if (typeof inFarmCutscene !== 'undefined' && inFarmCutscene) return false;
+  if (typeof boxingActive === 'function' && boxingActive(player)) return false;
+  return true;
+}
+function stageRect() {
+  const R = _stage.rect;
+  let l = viewLeft, r = viewRight, t = viewTop, b = viewBottom;
+  const ok = r - l > 50 && b - t > 50 && player.x > l - 400 && player.x < r + 400 && player.y > t - 400 && player.y < b + 400;
+  if (!ok) {
+    const z = zoom > 0 ? zoom : 1, hw = (width || 800) / z / 2, hh = (height || 600) / z / 2;
+    l = player.x - hw; r = player.x + hw; t = player.y - hh; b = player.y + hh;
+  }
+  R.l = l; R.r = r; R.t = t; R.b = b; R.cx = (l + r) / 2; R.cy = (t + b) / 2; R.hw = (r - l) / 2; R.hh = (b - t) / 2;
+  return R;
+}
+function stageOnScreen(x, y, pad = 0) {
+  const R = _stage.rect;
+  return x > R.l - pad && x < R.r + pad && y > R.t - pad && y < R.b + pad;
+}
+// Distance from the view's centre to its edge along bearing a.
+function stageEdge(a) {
+  const R = _stage.rect, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
+  return Math.min(c > 1e-4 ? R.hw / c : Infinity, s > 1e-4 ? R.hh / s : Infinity);
+}
+function stageRingPoint(a, out) {
+  const R = _stage.rect, r = stageEdge(a) + out;
+  return { x: R.cx + Math.cos(a) * r, y: R.cy + Math.sin(a) * r };
+}
+function stageBearing(x, y) { return Math.atan2(y - _stage.rect.cy, x - _stage.rect.cx); }
+function stageWrap(a) { while (a <= -Math.PI) a += Math.PI * 2; while (a > Math.PI) a -= Math.PI * 2; return a; }
+function stageGround(e, x, y) {
+  if (sealedSector && !insideSector(x, y, 100)) return false;
+  return typeof e.checkCol !== 'function' || !e.checkCol(x, y);
+}
+// A clear spot on the ring near bearing a; null if none close by.
+// `taken`: marks already handed out this plan, kept STAGE_GAP * .6 clear of.
+function stageClearNear(e, a, out, budget, taken) {
+  const steps = [0, 1, -1, 2, -2, 3, -3], room = (STAGE_GAP * .6) ** 2;
+  for (const extra of [0, STAGE_ROW * .7, STAGE_ROW * 1.4]) for (const k of steps) {
+    if (budget && budget.n-- <= 0) return null;
+    const p = stageRingPoint(a + k * .11, out + extra);
+    if (taken && taken.some(q => (q.x - p.x) ** 2 + (q.y - p.y) ** 2 < room)) continue;
+    if (stageGround(e, p.x, p.y)) { p.da = k * .11; p.dr = extra; if (taken) taken.push(p); return p; }
+  }
+  return null;
+}
+// The next point on the way to (gx, gy) that does not cross the screen: a
+// body inside the view goes straight out; one outside walks around the edge.
+function stageWaypoint(e, gx, gy) {
+  if (stageOnScreen(e.x, e.y, 30)) {
+    const a = stageBearing(e.x, e.y), p = stageRingPoint(a, STAGE_OUTRIDER_OUT * .5);
+    return stageOnScreen(gx, gy, 30) ? { x: gx, y: gy } : p;
+  }
+  let crosses = false;
+  for (let i = 1; i < 6 && !crosses; i++) {
+    const t = i / 6;
+    crosses = stageOnScreen(e.x + (gx - e.x) * t, e.y + (gy - e.y) * t, 30);
+  }
+  if (!crosses) return { x: gx, y: gy };
+  const R = _stage.rect, phi = stageBearing(e.x, e.y), psi = stageBearing(gx, gy);
+  const d = Math.max(-.4, Math.min(.4, stageWrap(psi - phi))), a = phi + d;
+  const out = Math.max(STAGE_OUTRIDER_OUT, Math.hypot(e.x - R.cx, e.y - R.cy) - stageEdge(phi));
+  return stageRingPoint(a, out);
+}
+function stageFlies(e) { return e.eType === 'AERIAL' || e.eType === 'AERIAL_PISTOL' || e.eType === 'SAUCER' || e.eType === 'SAUCER_RED'; }
+function stageStep(e, w, speed) {
+  const dx = w.x - e.x, dy = w.y - e.y, d = Math.hypot(dx, dy);
+  if (d < 1) return { x: 0, y: 0 };
+  const v = Math.min(speed, d), a = Math.atan2(dy, dx);
+  let vx = Math.cos(a) * v, vy = Math.sin(a) * v;
+  if (stageFlies(e)) { e.x += vx; e.y += vy; return { x: vx, y: vy }; }
+  if (typeof steerAvoid === 'function') {
+    const b = steerAvoid(e, a, v, (x, y) => e.checkCol(x, y));
+    vx = Math.cos(b) * v; vy = Math.sin(b) * v;
+  }
+  return e.attemptMove(vx, vy);
+}
+
+// --- who the director handles ---------------------------------------------
+function stageHostile(e) {
+  return !!e && !e.isPlayer && !e.isFriendly && !e.isNeutral && !e.dead && e.hp > 0 && !e._reserve &&
+    !e.isNM0Scientist && !e.knockedOut && !e.isCityCivilian && !e.isCoward && !e.legInjury && !e.mounted &&
+    e.eType !== 'DAD' && e.eType !== 'SIA' && e.eType !== 'HORSE' && e.eType !== 'COW' &&
+    !(typeof isOccultActor === 'function' && isOccultActor(e)) &&
+    !(typeof unarmedCivilian === 'function' && unarmedCivilian(e)) &&
+    !e._boxingWorldManaged && shovelPlayerDepth(e) < .5 && !(e.shovelDepthTarget > 0);
+}
+function stageCombatant(e) {
+  if (!stageHostile(e) || e.state !== 'CHASE') return false;
+  // After the player, or after somebody in the fight on screen with him.
+  const t = hostileFrontlineTarget(e);
+  if (t !== player && !(t && stageOnScreen(t.x, t.y, 0))) return false;
+  // Stick City's front holders are already out of sight on their own fronts.
+  if (e.isAmbush && e.nm0Front !== undefined && !e.nm0Press && !e.nm0Heard) return false;
+  const R = _stage.rect, dx = e.x - R.cx, dy = e.y - R.cy;
+  return dx * dx + dy * dy < STAGE_NEAR * STAGE_NEAR;
+}
+function stageSquadEligible(e) {
+  return allyReserveEligible(e) && !e._reserve && e.nm0Post === undefined;
+}
+
+// --- spawn staging ----------------------------------------------------------
+function stageCountOnScreen() {
+  let n = 0;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (stageHostile(e) && _stage.seen.has(e) && stageOnScreen(e.x, e.y, 40)) n++;
+  }
+  return n;
+}
+function stageRelocate(e) {
+  const a = stageBearing(e.x, e.y), budget = { n: 24 };
+  for (const da of [0, .25, -.25, .5, -.5]) {
+    const p = stageClearNear(e, a + da, STAGE_WING_OUT, budget);
+    if (!p) continue;
+    // Along a clear line, so it stays on the same side of every wall.
+    let clear = true;
+    const len = Math.hypot(p.x - e.x, p.y - e.y), n = Math.ceil(len / 50);
+    for (let i = 1; i < n && clear; i++) clear = stageGround(e, e.x + (p.x - e.x) * i / n, e.y + (p.y - e.y) * i / n);
+    if (!clear) continue;
+    e.x = p.x; e.y = p.y;
+    if (Number.isFinite(e.prevX)) { e.prevX = p.x; e.prevY = p.y; }
+    _stage.stats.relocated++;
+    return true;
+  }
+  return false;
+}
+// Newcomers since the last look. Cheap: a WeakSet test per body. Run at the
+// top and bottom of the entity update so nothing spawned mid-update is drawn
+// on screen first.
+function stageNewcomers() {
+  const s = _stage;
+  if (!s.active) return;
+  const settled = frameCount - s.startFrame > STAGE_SETTLE;
+  let on = -1;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || s.seen.has(e)) continue;
+    s.seen.add(e);
+    if (!settled || !stageHostile(e) || STAGE_STARS.has(e.eType) || !stageOnScreen(e.x, e.y, 60)) continue;
+    if (on < 0) on = stageCountOnScreen() - 1;   // the others on screen
+    if (on >= STAGE_CAP && stageRelocate(e)) continue;
+    on++;
+  }
+}
+
+// --- the plan ---------------------------------------------------------------
+const _stageBuf = { all: [], wait: [] };
+function stagePlan() {
+  const s = _stage, st = s.stats, all = _stageBuf.all, wait = _stageBuf.wait;
+  all.length = 0; wait.length = 0;
+  for (let i = 0; i < enemiesList.length; i++) { const e = enemiesList[i]; if (stageCombatant(e)) all.push(e); }
+  const live = new Set(all);
+  for (const e of s.passes.keys()) if (!live.has(e)) s.passes.delete(e);
+  for (const e of s.wings.keys()) if (!live.has(e)) s.wings.delete(e);
+  let onStage = 0;
+  for (const e of all) {
+    const on = stageOnScreen(e.x, e.y, 40), p = s.passes.get(e);
+    if (on) onStage++;
+    if (p) {
+      // Unused for too long, or in and back out for a while with a queue
+      // waiting: the pass is the next man's.
+      if (on) { p.entered = true; p.outAt = undefined; }
+      else if (!p.entered) { if (s.clock - p.at > STAGE_ARRIVE_MS) { s.passes.delete(e); e._stageWaitFrom = s.clock; } }
+      else if (p.outAt === undefined) p.outAt = s.clock;
+      else if (s.clock - p.outAt > 5000 && all.length > STAGE_CAP) { s.passes.delete(e); e._stageWaitFrom = s.clock; }
+    }
+    if (STAGE_STARS.has(e.eType) && !s.passes.has(e)) s.passes.set(e, { at: s.clock, entered: on });
+  }
+  for (const e of all) {
+    if (!s.passes.has(e)) { if (!Number.isFinite(e._stageWaitFrom)) e._stageWaitFrom = s.clock; wait.push(e); }
+  }
+  // Already on screen: in now, so nobody turns round in view while a pass is open.
+  for (const e of wait) if (s.passes.size < STAGE_CAP && stageOnScreen(e.x, e.y, 40)) {
+    s.passes.set(e, { at: s.clock, entered: true }); e._stageWaitFrom = undefined;
+  }
+  // From off screen: one entrance at a time, from a bearing not yet in use.
+  if (s.passes.size < STAGE_CAP && s.clock - s.lastEntrance >= STAGE_ENTRANCE_MS) {
+    let used = 0;
+    for (const e of s.passes.keys()) used |= 1 << (Math.floor((stageBearing(e.x, e.y) + Math.PI) * 4 / Math.PI) & 7);
+    let best = null, bestKey = Infinity;
+    for (const e of wait) {
+      if (s.passes.has(e)) continue;
+      const bit = 1 << (Math.floor((stageBearing(e.x, e.y) + Math.PI) * 4 / Math.PI) & 7);
+      const key = (used & bit ? 1e9 : 0) + e._stageWaitFrom * 10 + Math.hypot(e.x - player.x, e.y - player.y) * .001;
+      if (key < bestKey) { bestKey = key; best = e; }
+    }
+    if (best) { s.passes.set(best, { at: s.clock, entered: false }); best._stageWaitFrom = undefined; s.lastEntrance = s.clock; st.entrances++; }
+  }
+  // Everyone else waits on the ring, spread along it.
+  const wings = [];
+  for (const e of wait) if (!s.passes.has(e)) wings.push(e);
+  stageSpread(wings, STAGE_WING_OUT, s.wings, e => stageBearing(e.x, e.y) + (e._stageBias || 0));
+  for (const e of s.wings.keys()) if (s.passes.has(e)) s.wings.delete(e);
+  st.combatants = all.length; st.onStage = onStage; st.passes = s.passes.size; st.wings = s.wings.size;
+  stageSquadPlan(wings);
+}
+// Lay `bodies` out along the ring at STAGE_GAP, as near their wanted bearings
+// as the spacing allows, in rows when one ring is not enough. Writes
+// {a, out} marks into `marks`, keeping a mark that is still clear.
+function stageSpread(bodies, out, marks, wantFn) {
+  if (!bodies.length) return;
+  const R = _stage.rect, circ = 2 * Math.PI * (Math.hypot(R.hw, R.hh) + out) * .82;
+  const perRow = Math.max(4, Math.floor(circ / STAGE_GAP)), rows = Math.ceil(bodies.length / perRow);
+  const list = bodies.map(e => ({ e, a: stageWrap(wantFn(e)) })).sort((u, v) => u.a - v.a);
+  const budget = { n: 240 }, taken = [];
+  for (let row = 0; row < rows; row++) {
+    const ring = list.filter((_, i) => i % rows === row), n = ring.length;
+    const rowOut = out + row * STAGE_ROW;
+    stagePack(ring, Math.min(STAGE_GAP / (Math.hypot(R.hw, R.hh) * .9 + rowOut), Math.PI * 2 * .95 / n));
+    for (const it of ring) {
+      const old = marks.get(it.e), a = stageWrap(it.a);
+      if (old && Math.abs(stageWrap(old.want - a)) < .06 && old.row === row) {
+        const q = stageRingPoint(old.a, old.out);
+        if (!taken.some(t => (t.x - q.x) ** 2 + (t.y - q.y) ** 2 < (STAGE_GAP * .6) ** 2)) { taken.push(q); continue; }
+      }
+      const p = stageClearNear(it.e, a, rowOut, budget, taken);
+      marks.set(it.e, { a: a + (p ? p.da : 0), out: rowOut + (p ? p.dr : 0), want: a, row });
+    }
+  }
+}
+
+// The nearest ally off screen within r of a wing.
+function stageFoeNear(e, r) {
+  let best = null, bestD = r * r;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const o = enemiesList[i];
+    if (!o || !o.isFriendly || o.isNeutral || o._reserve || o.dead || !(o.hp > 0) ||
+        o.isCityCivilian || o.cityPersonKey || o.isUnarmed) continue;
+    const dx = o.x - e.x, dy = o.y - e.y, d = dx * dx + dy * dy;
+    if (d < bestD && !stageOnScreen(o.x, o.y, 0) && shovelActorsVisible(e, o)) { bestD = d; best = o; }
+  }
+  return best;
+}
+// Space `ring` (sorted by .a) at least `gap` apart round the circle, moving
+// each as little as it can (least squares): cut the circle at its widest
+// gap, then pool-adjacent-violators on a - i*gap.
+function stagePack(ring, gap) {
+  const n = ring.length;
+  if (n < 2) return;
+  let cut = 0, widest = -1;
+  for (let i = 0; i < n; i++) {
+    const d = i === n - 1 ? ring[0].a + Math.PI * 2 - ring[i].a : ring[i + 1].a - ring[i].a;
+    if (d > widest) { widest = d; cut = (i + 1) % n; }
+  }
+  const seq = [];
+  for (let k = 0; k < n; k++) {
+    const it = ring[(cut + k) % n];
+    let a = it.a;
+    if (k && a < seq[k - 1].a) a += Math.PI * 2;
+    seq.push({ it, a });
+  }
+  const val = [], wt = [];
+  for (let k = 0; k < n; k++) {
+    val.push(seq[k].a - k * gap); wt.push(1);
+    while (val.length > 1 && val[val.length - 2] > val[val.length - 1]) {
+      const w2 = wt.pop(), v2 = val.pop(), w1 = wt[wt.length - 1];
+      val[val.length - 1] = (val[val.length - 1] * w1 + v2 * w2) / (w1 + w2); wt[wt.length - 1] = w1 + w2;
+    }
+  }
+  let k = 0;
+  for (let b = 0; b < val.length; b++) for (let j = 0; j < wt[b]; j++, k++) seq[k].it.a = val[b] + k * gap;
+}
+// --- a wing, each frame -----------------------------------------------------
+// True when the director moved it; false hands it to the ordinary AI.
+function stageHoldHostile(e, spd) {
+  const s = _stage;
+  if (!s.active) return false;
+  const w = s.wings.get(e);
+  if (!w || frameCount - s.planFrame > STAGE_TICK * 3) return false;
+  const t = e.aggroTarget;
+  if (t && t.hp > 0 && !t.dead && !stageOnScreen(t.x, t.y, 0)) { s.wings.delete(e); return false; }
+  if (frameCount % 10 === e.aiOffset) {
+    // Somebody to fight out here: that is the off-screen battle.
+    const foe = stageFoeNear(e, 520);
+    if (foe && shovelActorLOS(e, foe)) { e.aggroTarget = foe; e.aggroTimer = 240; s.wings.delete(e); return false; }
+  }
+  // Waiting is not seeing: an ordinary chase still runs out of memory.
+  if (!e.isAmbush && !stealthPerceptionActor(e) && --e.loseSightTimer <= 0) {
+    clearLostSightTactical(e, false);
+    e.state = 'PATROL'; e.targetBuilding = getPatrolBuilding(); e.patrolTimer = 360; e.patrolCorner = floor(random(4));
+    e.lastKnownX = e.lastKnownY = undefined; s.wings.delete(e); return false;
+  }
+  if (e.fireTimer > 0) e.fireTimer--;
+  if (e.muzzleFlash > 0) e.muzzleFlash--;
+  const p = stageRingPoint(w.a, w.out), d = Math.hypot(p.x - e.x, p.y - e.y);
+  let m = { x: 0, y: 0 };
+  if (d > 26) {
+    const wp = stageWaypoint(e, p.x, p.y);
+    m = stageStep(e, wp, (d > 200 ? 2.45 : 1.5) * spd);
+    if (m.x || m.y) e.aimAngle = Math.atan2(m.y, m.x);
+    // Stuck behind something: try a little further round next plan.
+    e._stageStuck = (m.x || m.y) ? 0 : (e._stageStuck || 0) + 1;
+    if (e._stageStuck > 90) { e._stageStuck = 0; e._stageBias = ((e._stageBias || 0) + .35) % 1.4; }
+  } else {
+    const R = s.rect;
+    let dA = Math.atan2(R.cy - e.y, R.cx - e.x) - e.aimAngle;
+    while (dA < -Math.PI) dA += Math.PI * 2; while (dA > Math.PI) dA -= Math.PI * 2;
+    e.aimAngle += dA * .08;
+  }
+  if (m.x || m.y) { e.isMoving = true; e.walkCycle += .2 * spd; e.moveAngle = Math.atan2(m.y, m.x); }
+  else e.isMoving = false;
+  e.armDrag = lerp(e.armDrag, e.isMoving ? 1 : 0, .15);
+  return true;
+}
+
+// --- the squad and the outriders ---------------------------------------------
+function stageSquadPlan(wings) {
+  const s = _stage, st = s.stats, members = [], others = [];
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || !e.isFriendly) continue;
+    if (!stageSquadEligible(e)) { if (e.outrider) e.outrider = false; s.lanes.delete(e); continue; }
+    (e.squadMember ? members : others).push(e);
+  }
+  const d2 = e => (e.x - player.x) ** 2 + (e.y - player.y) ** 2;
+  if (members.length > playerSquadCap) {
+    members.sort((a, b) => d2(a) - d2(b));
+    for (const e of members.splice(playerSquadCap)) { e.squadMember = false; others.push(e); }
+  } else if (members.length < playerSquadCap && others.length) {
+    others.sort((a, b) => (stageOnScreen(b.x, b.y) - stageOnScreen(a.x, a.y)) || d2(a) - d2(b));
+    while (members.length < playerSquadCap && others.length) {
+      const e = others.shift(); e.squadMember = true; e.outrider = false; members.push(e);
+    }
+  }
+  for (const e of members) s.lanes.delete(e);
+  for (const e of others) {
+    if (!e.outrider) { e.outrider = true; if (e.baseState === 'SEARCH_DIRECTION') e.baseState = 'FOLLOW'; }
+  }
+  for (const e of s.lanes.keys()) if (!e.outrider || e.dead || !(e.hp > 0)) s.lanes.delete(e);
+  st.squad = members.length; st.outriders = others.length;
+  if (!others.length) return;
+  // Mass where the enemy is: each outrider takes a hostile's bearing in turn;
+  // with nobody about, an even cordon round the player.
+  const foes = [];
+  for (const e of wings) foes.push(stageBearing(e.x, e.y));
+  for (let i = 0; i < enemiesList.length && foes.length < 64; i++) {
+    const e = enemiesList[i];
+    if (stageHostile(e) && !s.wings.has(e) && !stageOnScreen(e.x, e.y, 80) &&
+        Math.hypot(e.x - s.rect.cx, e.y - s.rect.cy) < STAGE_NEAR) foes.push(stageBearing(e.x, e.y));
+  }
+  foes.sort((a, b) => a - b);
+  const byBearing = others.slice().sort((a, b) => stageBearing(a.x, a.y) - stageBearing(b.x, b.y));
+  const phase = stageBearing(byBearing[0].x, byBearing[0].y);
+  const want = new Map();
+  byBearing.forEach((e, i) => want.set(e, foes.length ? foes[Math.floor(i * foes.length / byBearing.length)] :
+    phase + i * Math.PI * 2 / byBearing.length));
+  stageSpread(byBearing, STAGE_OUTRIDER_OUT, s.lanes, e => want.get(e));
+}
+// An outrider fights what is off screen, or what comes at the man himself.
+function stageOutriderFight(a, foe, fd2) {
+  return fd2 < 260 * 260 || !stageOnScreen(foe.x, foe.y, 0);
+}
+// The squad fights the fight on screen, or what comes at the man himself; it
+// is not drawn off after the wings.
+function stageSquadFight(a, foe, fd2) {
+  return fd2 < 300 * 300 || stageOnScreen(foe.x, foe.y, 0);
+}
+function stageOutriderStand(e) {
+  const s = _stage, l = s.active && e.outrider && s.lanes.get(e);
+  if (!l || frameCount - s.planFrame > STAGE_TICK * 3) return null;
+  const p = stageRingPoint(l.a, l.out);
+  p.face = l.a;
+  return p;
+}
+// Squad orders go to the squad: the director's members if it is running.
+function stageSquadOf(allies) {
+  if (!_stage.active) return allies;
+  stageSquadPlan([]);
+  const squad = allies.filter(e => e.squadMember);
+  return squad.length ? squad : allies;
+}
+function raisePlayerSquadCap(n = 1) {
+  playerSquadCap = Math.max(0, Math.min(STAGE_SQUAD_MAX, playerSquadCap + n));
+  if (typeof streakMsgText !== 'undefined') { streakMsgText = 'SQUAD: LEAD ' + playerSquadCap; streakMsgTimer = 120; }
+  return playerSquadCap;
+}
+
+// Once a frame, before anybody moves.
+function stageTick() {
+  const s = _stage;
+  if (s.level !== currentLevel || s.player !== player) { s.level = currentLevel; s.player = player; stageReset(); }
+  if (!stageContext()) {
+    if (s.active) {
+      s.passes.clear(); s.wings.clear(); s.lanes.clear();
+      for (const e of enemiesList) if (e && e.outrider) e.outrider = false;
+    }
+    s.active = false; return;
+  }
+  s.active = true;
+  s.clock += Math.min(100, Math.max(0, Number(deltaTime) || 16.67));
+  stageRect();
+  stageNewcomers();
+  if (s.planFrame < 0 || frameCount - s.planFrame >= STAGE_TICK) { s.planFrame = frameCount; stagePlan(); }
+}
+function stageStats() {
+  const st = _stage.stats;
+  return { active: _stage.active, cap: STAGE_CAP, squadCap: playerSquadCap, combatants: st.combatants, onStage: st.onStage,
+    passes: st.passes, wings: st.wings, relocated: st.relocated, entrances: st.entrances, squad: st.squad, outriders: st.outriders };
+}
+
 function updateEntities() {
   if (gateAmbushIsolated()) suspendGateOverworld();
   else resumeGateOverworld();
@@ -33349,6 +33847,7 @@ function updateEntities() {
   if (doTick) {
       allyReserveTick();
       nm0FrontTick();
+      stageTick();
       if (ALLY_SQUAD_ON) allyTallyPressure();
       // Sound ages and running displacement advances even with no listeners.
       // Individual guards reuse this frame-stamped queue rather than owning it.
@@ -33393,7 +33892,7 @@ function updateEntities() {
               bankCityPerson(e);enemiesList.splice(n--,1);continue;
           }
           if (e._reserve) continue;          // in reserve: off the field
-          if (e.isFriendly && !e.isCityCivilian) e.allySlot = e.dead ? 0 : e.nm0Post !== undefined ? postN++ : allyN++;
+          if (e.isFriendly && !e.isCityCivilian) e.allySlot = e.dead ? 0 : e.nm0Post !== undefined || e.outrider ? postN++ : allyN++;
           if (e.hp <= 0 || e.dead) continue;
           if (e.eType === "AERIAL" || e.eType === "AERIAL_PISTOL" ||
               e.eType === "SAUCER" || e.eType === "SAUCER_RED") { aerials.push(e); continue; }
@@ -33546,6 +34045,8 @@ function updateEntities() {
   maintainOutpostGarrison();
   maintainOutpostMuster();
   checkOutpostCaptured();
+  // Anything spawned during the update is staged before it is drawn.
+  stageNewcomers();
 }
 
 // The wilderness half of the loop. spawnSingleEnemy() is otherwise only called
@@ -39826,6 +40327,7 @@ function saveGame() {
         popTotal, popUnassigned, popFarming, popMilitary, popScience, popArchitecture,
         journalRead, tabletPickedUp, swordPickedUp, swordKillCounter,
         towersDefeated: window.towersDefeated,
+        playerSquadCap,
         // Every overworld fortress the player has met, in every sector: what is
         // left of its gate, its masts and its garrison, and whether it is
         // theirs. The solids are rebuilt from this on entry, so this record IS
@@ -40143,6 +40645,7 @@ function loadGame() {
         jetpackUnlocked = state.jetpackUnlocked; meleeUnlocked = state.meleeUnlocked; jetpackFireExplosion = state.jetpackFireExplosion; 
         jetpackDoubleDash = state.jetpackDoubleDash; meleeComboUnlocked = state.meleeComboUnlocked; window.meleeFinisherUnlocked = state.meleeFinisherUnlocked;
         ninjaSuitUnlocked = state.ninjaSuitUnlocked; explosiveArmorUnlocked = state.explosiveArmorUnlocked; chemistSuitUnlocked = state.chemistSuitUnlocked; 
+        if (!STAGE_SQUAD_URL && Number.isFinite(state.playerSquadCap)) playerSquadCap = Math.max(0, Math.min(STAGE_SQUAD_MAX, state.playerSquadCap));
         window.ninjaOwned = state.ninjaOwned; window.armorOwned = state.armorOwned; window.chemistOwned = state.chemistOwned;
         // The cowboy's exclusive outfit is restored after legacy suit fields.
         restoreFrontierEquipment(state.frontierEquipment);
@@ -40542,7 +41045,8 @@ function restoreOneFortMuster(def) {
     
 
 function issueSquadCommand(cmd, dir = "NORTH") {
-    let allies = enemiesList.filter(e => e.isFriendly && !e.dead && !e.isCityCivilian && !e.cityPersonKey && !frontierCivilianType(e.eType));
+    // The player leads his squad; the outriders fight their own battle.
+    let allies = stageSquadOf(enemiesList.filter(e => e.isFriendly && !e.dead && !e.isCityCivilian && !e.cityPersonKey && !frontierCivilianType(e.eType)));
     
     for (let i = 0; i < allies.length; i++) {
         let ally = allies[i];

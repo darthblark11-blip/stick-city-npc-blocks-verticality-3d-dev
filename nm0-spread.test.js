@@ -163,13 +163,15 @@ test('a guard who spots the player is alerted alone; the rest hear the shooting;
   }
 });
 
-test('six allies stay with the player; the rest go out as even fire teams', () => {
+test('the player\'s squad stays with him; the rest go out as even fire teams', () => {
   fresh(G, 24);
   openAmbush(G);
   G.run('nm0FrontTick()');
   const s = JSON.parse(G.run('JSON.stringify(nm0SpreadStats())'));
-  assert.equal(s.escort, 6);
-  assert.equal(s.posted, 18);
+  const squad = G.run('playerSquadCap');
+  assert.equal(squad, 4, 'the squad starts at four');
+  assert.equal(s.escort, squad);
+  assert.equal(s.posted, 24 - squad);
   const teams = JSON.parse(G.run(`JSON.stringify(nm0Fronts.map((f, k) => enemiesList.filter(e => e.nm0Post === k).length))`));
   assert.ok(Math.max(...teams) - Math.min(...teams) <= 1, `even: ${teams}`);
   // A fire team's stations are off screen, across its street.
