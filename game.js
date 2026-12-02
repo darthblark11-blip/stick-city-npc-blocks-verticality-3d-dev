@@ -11687,13 +11687,8 @@ viewBottom = camY + height / zoom + shakePad;
       fill(255); textAlign(CENTER); textSize(14); text(connectedGamepad() ? "[ A TO CONTINUE ]" : "[ TAP TO CONTINUE ]", width / 2, height - 40);
   }
 
-  // Personalized enemy 3D emoji popups — anchored slightly behind and above
-  // each enemy's model when they come into camera view (after lighting so night
-  // stays crisp, and before HUD/joysticks so UI panels stay on top).
-  if (!inCutscene && typeof drawHudEnemyEdgePopup === 'function' && typeof hudHeadContext === 'function' &&
-      hudHeadContext() && typeof drawingContext !== 'undefined') {
-    drawHudEnemyEdgePopup(drawingContext);
-  }
+  // (The enemy emoji heads are drawn at the very end of the frame, over the
+  // whole HUD -- see the bottom of drawGameFrame.)
 
   // Objective banner for the authored story sectors. Keyed off the story arc,
   // not the map: Stick City keeps its authored geometry forever, but once its
@@ -12429,6 +12424,15 @@ if (swordPickedUp || window.pickaxeOwned || window.shovelOwned) {
   // Chunk streaming telemetry (toggle with window.showChunkDebug = true)
   drawBiomeHud();
   if (typeof drawBuildHud === 'function') drawBuildHud();
+
+  // Personalized enemy 3D emoji popups — anchored slightly behind and above
+  // each enemy's model, or pinned to the screen's edge, larger, for one off
+  // screen with eyes on the player. Over EVERYTHING else: the health bar, the
+  // joysticks and the rest of the HUD.
+  if (!inCutscene && typeof drawHudEnemyEdgePopup === 'function' && typeof hudHeadContext === 'function' &&
+      hudHeadContext() && typeof drawingContext !== 'undefined') {
+    drawHudEnemyEdgePopup(drawingContext);
+  }
 
   // Travel extraction cinematic — drawn last so it covers all other layers
   updateExtraction();
@@ -69759,6 +69763,20 @@ const RED_MESA_STEALTH=STEALTH_PERCEPTION; // Existing encounter tuning compatib
 // onto the screen. ?radio=1 restores the old report that put every guard on
 // the level onto the spotter's mark at once.
 const STEALTH_RADIO=typeof location!=='undefined'&&/[?&]radio=1\b/.test(location.search||'');
+const STEALTH_EAR_ALERT=typeof location!=='undefined'&&/[?&]earalert=1\b/.test(location.search||'');
+// SPOTTED MEANS EYES ON HIM. Whether hostile `e` can see the player right now:
+// a perceiving guard's own sight, otherwise the combat AI's line of sight to
+// the player. An alert guard hunting a sound, or a soldier sent after the
+// player's gunfire, has not spotted anyone.
+function enemyEyesOnPlayer(e){
+  if(!e||!player||e.dead||!(e.hp>0)||e.isFriendly||e.isNeutral)return false;
+  // A body holding a Stick City front skips the combat AI; its sight is checked
+  // when it hands over, so a stale answer from before must not count.
+  if(e.nm0Front!==undefined&&!e.nm0Press&&!e.nm0Heard)return false;
+  const s=e.stealthPerception||e.redMesaStealth;
+  if(s&&stealthPerceptionActor(e))return !!s.visible&&s.target===player;
+  return !!e.cachedCanSee&&e.cachedTargetActor===player;
+}
 let _redMesaNoise={frame:-1,clock:0,events:[],nextId:1,alarm:null,alarmId:0,alarmFrame:-1,alarmAt:-100,x:null,y:null,stride:0,framePlayer:null,lightFrame:-1,light:.5,level:currentLevel};
 // Common human perception: ordinary patrols keep their native routes and
 // confirmed alerts reuse native combat. Scripted battles and special AI own
@@ -69897,7 +69915,10 @@ function stealthHearNoise(e,s,dt){
     }else{
       const gain=event.kind==='SHOT'?STEALTH_PERCEPTION.noiseShotGain:event.kind==='ROLL'?STEALTH_PERCEPTION.noiseRollGain:
         event.kind==='IMPACT'?STEALTH_PERCEPTION.noiseImpactGain:STEALTH_PERCEPTION.noiseRunGain;
-      s.suspicion=Math.min(1,s.suspicion+Math.min(.8,gain*perceived));
+      // A sound is somewhere to go and look, never a sighting: hearing alone
+      // stops short of the alert, which takes eyes on the player. (?earalert=1
+      // lets enough noise raise it, as before.)
+      s.suspicion=Math.min(STEALTH_EAR_ALERT?1:.95,s.suspicion+Math.min(.8,gain*perceived));
       s.goalX=event.x;s.goalY=event.y;s.searchFacing=null;s.waitMs=STEALTH_PERCEPTION.curiousMs;
       if(s.suspicion>=1)stealthAlert(e,event.x,event.y,event.at,event.id);
       else if(s.phase==='PATROL'||s.phase==='SEARCH')stealthEnterPhase(e,'CURIOUS');
@@ -71276,6 +71297,9 @@ function hudEnemyArchetypeKey(e) {
 }
 
 const HUD_ENEMY_POPUP_MAX_VISIBLE = 10;
+// An off-screen enemy with eyes on the player shows its head pinned to the
+// screen's edge, this much larger, if it is within this range of him.
+const HUD_ENEMY_EDGE_SCALE = 1.6, HUD_ENEMY_EDGE_RANGE = 2000;
 const _hudEnemyHead = {
   initialized: false,
   archetype: 'normal',
@@ -72468,15 +72492,18 @@ function updateSingleHudEnemyPopup(st, enemy, ms, inView) {
   if (enemy && st.hurtMs > 0) {
     targetState = HUD_ENEMY_STATE.HURT;
   } else if (enemy) {
+    // Spotted is eyes on the player, nothing less. A soldier hunting a sound or
+    // a last-known position is searching, however alert, until he sees him.
+    const eyes = enemyEyesOnPlayer(enemy);
     const firing = enemy.muzzleFlash > 0 || enemy.meleeTimer > 0 ||
-      enemy.state === 'OCCULT_CAST' ||
-      (enemy.fireTimer > 0 && (enemy.cachedCanSee || (s && s.visible))) ||
-      (s && s.phase === 'ALERT' && s.visible);
-    if (firing) {
+      enemy.state === 'OCCULT_CAST' || (enemy.fireTimer > 0 && eyes);
+    if (firing && (eyes || enemy.state === 'OCCULT_CAST')) {
       targetState = HUD_ENEMY_STATE.COMBAT;
-    } else if ((s && s.phase === 'ALERT') || enemy.state === 'CHASE' || enemy.state === 'OCCULT_SKIRMISH') {
+    } else if (eyes) {
       targetState = HUD_ENEMY_STATE.ALERT;
-    } else if (s && (s.suspicion > 0.01 || s.phase === 'SEARCH' || s.phase === 'INVESTIGATE' || s.phase === 'CURIOUS')) {
+    } else if (firing || (s && (s.phase === 'ALERT' || s.suspicion > 0.01 || s.phase === 'SEARCH' ||
+        s.phase === 'INVESTIGATE' || s.phase === 'CURIOUS')) ||
+        enemy.state === 'CHASE' || enemy.state === 'OCCULT_SKIRMISH') {
       targetState = HUD_ENEMY_STATE.SUSPICIOUS;
     }
   }
@@ -72485,9 +72512,8 @@ function updateSingleHudEnemyPopup(st, enemy, ms, inView) {
   // - Spotted state: plays for 1.65s then fades out and stays OFF while spotted.
   // - Other states: quick fade-in -> plays 6s -> fades out until another state triggers.
   const hasEnemy = !!enemy && inView;
-  const enemyAlert = !!(enemy && ((s && s.phase === 'ALERT') || enemy.state === 'CHASE' || enemy.state === 'OCCULT_SKIRMISH' || enemy.state === 'OCCULT_CAST'));
   const isSpotted = hasEnemy && (
-    enemyAlert || targetState === HUD_ENEMY_STATE.ALERT ||
+    targetState === HUD_ENEMY_STATE.ALERT ||
     (st.wasSpotted && (targetState === HUD_ENEMY_STATE.COMBAT || targetState === HUD_ENEMY_STATE.HURT))
   );
 
@@ -72560,8 +72586,13 @@ function updateHudEnemyCameraPopups(ms) {
       const e = enemiesList[i];
       if (!e) continue;
       const existing = popups.get(e);
-      const visible = hudEnemyInCameraView(e, !!(existing && existing.inView));
-      if (!visible) continue;
+      const visible = hudEnemyInCameraView(e, !!(existing && existing.inView && !existing.edge));
+      // Off screen with eyes on the player: its head pops at the screen's edge,
+      // larger, on the side it is watching from.
+      const edge = !visible && player && hudEnemyIsHostilePopupEligible(e) &&
+        Math.abs(e.x - player.x) < HUD_ENEMY_EDGE_RANGE && Math.abs(e.y - player.y) < HUD_ENEMY_EDGE_RANGE &&
+        enemyEyesOnPlayer(e);
+      if (!visible && !edge) continue;
       let st = existing;
       if (!st) {
         st = createHudEnemyPopupState(e);
@@ -72569,6 +72600,7 @@ function updateHudEnemyCameraPopups(ms) {
       }
       st.seenFrame = frameCount;
       st.inView = true;
+      st.edge = edge;
       updateSingleHudEnemyPopup(st, e, ms, true);
     }
   }
@@ -72659,7 +72691,7 @@ function drawHudEnemyHeadWidget(ctx, dx, dy, size) {
   );
 }
 
-function drawHudEnemyOverheadItem(ctx, sheetEntry, state, variant, angleIdx, worldX, worldY, modelR, aimX, aimY, inView, age, dur, baseAlpha) {
+function drawHudEnemyOverheadItem(ctx, sheetEntry, state, variant, angleIdx, worldX, worldY, modelR, aimX, aimY, inView, age, dur, baseAlpha, edge = false) {
   if (!sheetEntry || !sheetEntry.sheet || age >= dur || !(zoom > 0)) return;
   let alpha = 1;
   let popScale = 1;
@@ -72678,9 +72710,36 @@ function drawHudEnemyOverheadItem(ctx, sheetEntry, state, variant, angleIdx, wor
   const sx = (worldX - camX + _hudFrameShakeX) * zoom;
   const sy = (worldY - camY + _hudFrameShakeY) * zoom;
   const zFactor = Math.max(0.75, Math.min(1.18, 0.56 + zoom * 0.52));
-  const baseSize = (width < 560 ? 32 : 38) * zFactor;
+  const baseSize = (width < 560 ? 32 : 38) * zFactor * (edge ? HUD_ENEMY_EDGE_SCALE : 1);
   const drawSize = baseSize * popScale;
   const rPx = modelR * zoom;
+
+  // Off screen and watching the player: pinned inside the screen's edge on the
+  // line toward the enemy, with a pointer at it.
+  if (edge) {
+    const half = drawSize * 0.5 + 10;
+    const mx = width * 0.5, my = height * 0.5, dx = sx - mx, dy = sy - my;
+    const tx = dx !== 0 ? (mx - half) / Math.abs(dx) : Infinity, ty = dy !== 0 ? (my - half) / Math.abs(dy) : Infinity;
+    const t = Math.min(1, tx, ty);
+    const cx = mx + dx * t, cy = my + dy * t, ang = Math.atan2(dy, dx);
+    let col = Math.max(0, Math.min(sheetEntry.cols - 1, angleIdx));
+    const vCount = Math.max(1, sheetEntry.variantsPerState || 1);
+    let row = Math.min(sheetEntry.rows - 1, state * vCount + Math.max(0, variant % vCount));
+    ctx.globalAlpha = baseAlpha * alpha;
+    // Pointer toward the enemy, behind the head.
+    const pr = drawSize * 0.5 + 7;
+    ctx.fillStyle = 'rgba(255, 70, 50, 0.92)';
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(ang) * (pr + 9), cy + Math.sin(ang) * (pr + 9));
+    ctx.lineTo(cx + Math.cos(ang + 0.42) * pr, cy + Math.sin(ang + 0.42) * pr);
+    ctx.lineTo(cx + Math.cos(ang - 0.42) * pr, cy + Math.sin(ang - 0.42) * pr);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(4, 8, 12, 0.42)';
+    ctx.beginPath(); ctx.arc(cx, cy + 2, drawSize * 0.48, 0, Math.PI * 2); ctx.fill();
+    ctx.drawImage(sheetEntry.sheet, col * HUD_HEAD_FRAME_SIZE, row * HUD_HEAD_FRAME_SIZE,
+      HUD_HEAD_FRAME_SIZE, HUD_HEAD_FRAME_SIZE, cx - drawSize * 0.5, cy - drawSize * 0.5, drawSize, drawSize);
+    return;
+  }
 
   // Slightly behind (opposite smoothed facing) and above (-Y) the enemy model
   const abovePx = rPx + drawSize * 0.54 + 5;
@@ -72782,7 +72841,7 @@ function drawHudEnemyEdgePopup(ctx) {
     for (let i = 0; i < queue.length; i++) {
       const st = queue[i];
       const d = Math.hypot(st.lastX - px, st.lastY - py);
-      st._sortScore = (st.inView ? 1000 : 0) + st.state * 180 - d;
+      st._sortScore = (st.edge ? 2000 : st.inView ? 1000 : 0) + st.state * 180 - d;
     }
     queue.sort((a, b) => b._sortScore - a._sortScore);
     queue.length = HUD_ENEMY_POPUP_MAX_VISIBLE;
@@ -72798,7 +72857,7 @@ function drawHudEnemyEdgePopup(ctx) {
     drawHudEnemyOverheadItem(
       ctx, st.sheetEntry, st.state, st.variant, st.angleIdx,
       st.lastX, st.lastY, st.lastModelR, st.smoothAimX, st.smoothAimY, st.inView,
-      st.popupAgeMs, st.popupDurationMs, baseAlpha
+      st.popupAgeMs, st.popupDurationMs, baseAlpha, !!st.edge
     );
   }
   ctx.restore();
@@ -73113,6 +73172,14 @@ function drawRedMesaStealthHud(){
         if(s){
           h.stealthRelevant=true;
           if(s.visible)h.directSeen=true;
+          // SPOTTED is a guard with eyes on the player. An alerted guard who
+          // has lost him is hunting -- the meter shows a search, not a sighting.
+          if(s.phase==='ALERT'&&!enemyEyesOnPlayer(e)){
+            h.searchCount++;
+            if(h.phase!=='ALERT'&&.95>h.suspicion){h.suspicion=.95;h.phase='SEARCH';}
+            const sc=1500+950-dist*.2;if(sc>bestScore){bestScore=sc;bestEnemy=e;}
+            continue;
+          }
           if(s.phase==='ALERT'){
             h.alertCount++;h.phase='ALERT';h.suspicion=1;
             const sc=3000-dist;if(sc>bestScore){bestScore=sc;bestEnemy=e;}

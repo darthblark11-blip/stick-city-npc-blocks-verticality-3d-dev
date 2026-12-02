@@ -208,3 +208,41 @@ test('?nm0spread=0 keeps the old gate spawn, and other sectors never spread', ()
   try { assert.equal(G.run('nm0SpreadReady()'), false); }
   finally { G.run('currentLevel = 1'); }
 });
+
+test('spotted means eyes on the player: hearing alone never alerts; ?earalert=1 restores it', () => {
+  for (const [g, ear] of [[G, false], [game('?earalert=1'), true]]) {
+    fresh(g, 0);
+    const r = JSON.parse(g.run(`JSON.stringify((() => {
+      // A guard down the street: inside a shot's earshot (850), past sight
+      // range (680), held there while the player keeps firing.
+      const gx = player.x + 720, gy = player.y;
+      const c = new Character(gx, gy, false, 'NORMAL');
+      enemiesList.push(c);
+      for (let i = 0; i < 30; i++) {
+        stealthShotNoise(player); frameCount++; stealthUpdateEnemy(c, 1); stealthUpdateNoise(120);
+        c.x = gx; c.y = gy;
+      }
+      const s = stealthPerceptionState(c);
+      return { phase: s.phase, suspicion: +s.suspicion.toFixed(2), sees: !!s.visible, eyes: enemyEyesOnPlayer(c) };
+    })())`));
+    if (!ear) {
+      assert.notEqual(r.phase, 'ALERT', 'heard, not seen: investigating, not alerted');
+      assert.ok(r.suspicion <= 0.95);
+      assert.equal(r.eyes, r.sees, 'eyes on him exactly when it sees him');
+    } else assert.equal(r.phase, 'ALERT', '?earalert=1: enough noise alerts');
+  }
+});
+
+test('a soldier hunting the player without sight of him is not spotting him', () => {
+  fresh(G, 0);
+  const r = JSON.parse(G.run(`JSON.stringify((() => {
+    const e = new Character(player.x + 300, player.y, false, 'ARMORED_STANDARD');
+    enemiesList.push(e);
+    e.state = 'CHASE'; e.cachedTargetActor = player;
+    e.cachedCanSee = false; const blind = enemyEyesOnPlayer(e);
+    e.cachedCanSee = true; const seeing = enemyEyesOnPlayer(e);
+    e.cachedTargetActor = null; const atAlly = enemyEyesOnPlayer(e);
+    return { blind, seeing, atAlly };
+  })())`));
+  assert.deepEqual(r, { blind: false, seeing: true, atAlly: false });
+});
