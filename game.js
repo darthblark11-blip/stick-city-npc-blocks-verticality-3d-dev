@@ -1586,9 +1586,15 @@ const NM0_ACTIVE_GROUP=20;
 const NM0_TOWER_INITIAL=NM0_ACTIVE_GROUP, NM0_GATE_COUNTED_INITIAL=NM0_ACTIVE_GROUP, NM0_GREY_INITIAL=NM0_ACTIVE_GROUP;
 const NM0_REINFORCEMENT_AERIAL_CHANCE=.05, NM0_RESTORE_AERIAL_SHARE=.04;
 function spawnNm0OpeningFlank(x, y, aerialY, standard, heavy, aerial) {
-  for(let i=0;i<standard;i++)enemiesList.push(newHostileCharacter(x+random(-250,250),y+random(-50,50),'ARMORED_STANDARD'));
-  for(let i=0;i<heavy;i++)enemiesList.push(newHostileCharacter(x+random(-100,100),y+random(-50,50),'ARMORED'));
-  for(let i=0;i<aerial;i++)enemiesList.push(newHostileCharacter(x+random(-300,300),aerialY,'AERIAL'));
+  // Each body through the NM-0 arrival rule (see NM-0 ARRIVALS), so an
+  // opening wave fans in off screen instead of forming up in one knot.
+  const make = (px, py, type) => {
+    const raw = hostileSpawnPoint(px, py), p = nm0ArrivalPoint(raw.x, raw.y, type) || raw;
+    enemiesList.push(new Character(p.x, p.y, false, type));
+  };
+  for(let i=0;i<standard;i++)make(x+random(-250,250),y+random(-50,50),'ARMORED_STANDARD');
+  for(let i=0;i<heavy;i++)make(x+random(-100,100),y+random(-50,50),'ARMORED');
+  for(let i=0;i<aerial;i++)make(x+random(-300,300),aerialY,'AERIAL');
 }
 let isHardMode = false, selectingDifficulty = false, pendingLevel = 1, pendingStoryMode = false;
 let levelSelectStory = false;   // debug: numbered level shortcuts launch story mode
@@ -14574,7 +14580,95 @@ function resumeGateOverworld() {
 }
 // Far-away reserves arrive off screen around the pursued player. Existing
 // bodies walk there with their normal movement/collision/LOS; none teleport.
+// ###########################################################################
+// NM-0 ARRIVALS: WHERE AN AMBUSH'S BODIES ARE MADE
+//
+// Every NM-0 reinforcement -- a fort's muster, an outpost's waves, a breached
+// gate's garrison, level 4's greys -- used to appear at one muster point and
+// its two flanks, or at the first clear spoke of a ring round the player. A
+// muster ahead of the player put the whole wave on screen in one knot.
+//
+// One rule for all of them now. The authored point is kept when it is off
+// screen, not ahead of the player, and not on top of the last few arrivals.
+// Otherwise the body arrives just past the screen's edge, in whichever
+// direction has the fewest NM-0 already about and the fewest recent
+// arrivals, away from where the player faces and walks, leaning toward the
+// muster's own side -- so a wave fans in round the fight instead of
+// marching into view down one street. ?nm0arrive=0 restores the old points.
+// ###########################################################################
+const NM0_ARRIVE_ON = !(typeof location !== 'undefined' && /[?&]nm0arrive=0\b/.test(location.search || ''));
+const NM0_ARRIVE_SECTORS = 16, NM0_ARRIVE_FRONT = Math.cos(70 * Math.PI / 180);
+const NM0_ARRIVE_GAP = 170, NM0_ARRIVE_MEMORY = 240;   // spacing; frames remembered
+const _nm0Arrivals = [];
+function nm0ArriveFacing() {
+  const out = [player.aimAngle || 0];
+  if (player.isMoving && Number.isFinite(player.moveAngle)) out.push(player.moveAngle);
+  return out;
+}
+// Ahead of the player: within the cone he faces or walks into, near enough
+// to walk into view.
+function nm0ArriveAhead(x, y, facing) {
+  const dx = x - player.x, dy = y - player.y, d = Math.hypot(dx, dy) || 1;
+  if (d > nm0ViewReach() + 1400) return false;
+  return facing.some(a => (dx * Math.cos(a) + dy * Math.sin(a)) / d > NM0_ARRIVE_FRONT);
+}
+function nm0ArriveGround(x, y, type) {
+  if (sealedSector && currentLevel === 1 && (!insideSector(x, y, 120) || hostileSpawnExcluded(1, x, y, 60))) return false;
+  if (currentLevel === 3 && typeof frontierCanyonSpawnSafe === 'function' && !frontierCanyonSpawnSafe(x, y)) return false;
+  if (type !== 'AERIAL' && buildings.some(b => !b.noClip && !b.isPalm && !b.isAlienPlant &&
+      !b.isEnergyPole && (!b.isGrassLot || b.isPond) &&
+      Math.abs(x - b.x) < (b.w || 0) / 2 + 34 && Math.abs(y - b.y) < (b.h || 0) / 2 + 34)) return false;
+  if (parkingCars.some(c => c.hp > 0 && Math.abs(x - c.x) < 64 && Math.abs(y - c.y) < 84)) return false;
+  return true;
+}
+function nm0ArriveCrowded(x, y) {
+  for (const a of _nm0Arrivals) if ((a.x - x) ** 2 + (a.y - y) ** 2 < NM0_ARRIVE_GAP * NM0_ARRIVE_GAP) return true;
+  return false;
+}
+function nm0ArriveNote(p) {
+  while (_nm0Arrivals.length && (frameCount - _nm0Arrivals[0].f > NM0_ARRIVE_MEMORY || frameCount < _nm0Arrivals[0].f)) _nm0Arrivals.shift();
+  _nm0Arrivals.push({ x: p.x, y: p.y, f: frameCount });
+  return p;
+}
+// Where a body bound for (x, y) arrives; null if nowhere better was found.
+function nm0ArrivalPoint(x, y, type) {
+  if (!NM0_ARRIVE_ON || !player || !doTick && !started) return null;
+  while (_nm0Arrivals.length && (frameCount - _nm0Arrivals[0].f > NM0_ARRIVE_MEMORY || frameCount < _nm0Arrivals[0].f)) _nm0Arrivals.shift();
+  stageRect();
+  const facing = nm0ArriveFacing(), R = _stage.rect;
+  if (!stageOnScreen(x, y, 250) && !nm0ArriveAhead(x, y, facing) && !nm0ArriveCrowded(x, y) &&
+      Math.hypot(x - player.x, y - player.y) < 6000) return nm0ArriveNote({ x, y });
+  // Who is where already, by bearing from the middle of the view.
+  const n = NM0_ARRIVE_SECTORS, load = new Array(n).fill(0), sec = a => ((Math.floor((a + Math.PI) / (2 * Math.PI) * n) % n) + n) % n;
+  for (const e of enemiesList) if (e && !e.isFriendly && e.isAmbush && e.hp > 0 && !e.dead) {
+    const dx = e.x - R.cx, dy = e.y - R.cy;
+    if (dx * dx + dy * dy < 3200 * 3200) load[sec(Math.atan2(dy, dx))] += 1;
+  }
+  for (const a of _nm0Arrivals) load[sec(Math.atan2(a.y - R.cy, a.x - R.cx))] += 1.5;
+  const toward = Math.atan2(y - R.cy, x - R.cx), order = [];
+  for (let k = 0; k < n; k++) {
+    const a = -Math.PI + (k + .5) * 2 * Math.PI / n, ux = Math.cos(a), uy = Math.sin(a);
+    const front = facing.some(f => ux * Math.cos(f) + uy * Math.sin(f) > NM0_ARRIVE_FRONT);
+    const off = Math.abs(stageWrap(a - toward));
+    order.push({ a, score: (front ? 100 : 0) + load[k] * 2 + off * 1.2 + random() * .8 });
+  }
+  order.sort((u, v) => u.score - v.score);
+  for (const o of order) for (const extra of [0, 160, 320, 500]) for (const da of [0, .12, -.12]) {
+    const a = o.a + da, r = stageEdge(a) + 330 + extra + random(0, 80);
+    const px = R.cx + Math.cos(a) * r, py = R.cy + Math.sin(a) * r;
+    if (nm0ArriveCrowded(px, py) || !nm0ArriveGround(px, py, type)) continue;
+    return nm0ArriveNote({ x: px, y: py });
+  }
+  return null;
+}
+
 function gateAmbushSpawnPoint(x, y, type) {
+  // Spread arrivals first; the old points below are the fallback.
+  if (player && nm0AmbushActive) {
+    const raw = gateAmbushIsolated() ? { x, y } : hostileSpawnPoint(x, y);
+    const p = nm0ArrivalPoint(raw.x, raw.y, type);
+    if (p) return p;
+  }
   if (!gateAmbushIsolated() || !player) return hostileSpawnPoint(x, y);
   if ((x-player.x)**2 + (y-player.y)**2 <= 4800*4800) return hostileSpawnPoint(x,y,currentLevel,true);
   const start = random(TWO_PI);

@@ -175,3 +175,39 @@ test('?stage=0: no director, no outriders -- the old fight', () => {
   assert.equal(g.run('enemiesList.filter(e => e.outrider).length'), 0);
   assert.equal(g.run('nm0Escort()'), 6);
 });
+
+test('NM-0 arrivals: a muster ahead of the player sends its wave in off screen, spread, and not ahead of him', () => {
+  fresh(G);
+  const r = JSON.parse(G.run(`JSON.stringify((() => {
+    _nm0Arrivals.length = 0;
+    nm0AmbushActive = true; window.ambushSpawnsRemaining = 40; window.ambushKind = 'FORT';
+    player.aimAngle = -HALF_PI; player.isMoving = false;
+    window.ambushOrigin = { x: player.x, y: player.y - 500, aerY: player.y - 560, flank: 120, jitter: 90 };
+    const before = enemiesList.length;
+    for (let i = 0; i < 16; i++) spawnAmbushReinforcement();
+    const made = enemiesList.slice(before);
+    let near = Infinity;
+    for (let i = 0; i < made.length; i++) for (let j = i + 1; j < made.length; j++)
+      near = Math.min(near, Math.hypot(made[i].x - made[j].x, made[i].y - made[j].y));
+    const out = { n: made.length, inView: made.filter(e => inView(e.x, e.y, 0)).length,
+      ahead: made.filter(e => nm0ArriveAhead(e.x, e.y, [player.aimAngle])).length, near: Math.round(near),
+      sides: new Set(made.map(e => Math.floor((Math.atan2(e.y - player.y, e.x - player.x) + Math.PI) / (Math.PI / 4)))).size };
+    nm0AmbushActive = false; window.ambushOrigin = null;
+    return out; })())`));
+  assert.equal(r.n, 16);
+  assert.equal(r.inView, 0, 'none made in view');
+  assert.equal(r.ahead, 0, 'none made ahead of him');
+  assert.ok(r.near >= 160, `no knot: nearest two ${r.near} apart`);
+  assert.ok(r.sides >= 3, `from several directions (${r.sides})`);
+});
+
+test('?nm0arrive=0 keeps the old muster points', () => {
+  const g = game('?nm0arrive=0');
+  fresh(g);
+  const ahead = g.run(`(() => { nm0AmbushActive = true; window.ambushSpawnsRemaining = 10;
+    window.ambushOrigin = { x: player.x, y: player.y - 500, aerY: player.y - 560, flank: 120, jitter: 90 };
+    const before = enemiesList.length; for (let i = 0; i < 6; i++) spawnAmbushReinforcement();
+    const n = enemiesList.slice(before).filter(e => Math.abs(e.y - (player.y - 500)) < 120).length;
+    nm0AmbushActive = false; window.ambushOrigin = null; return n; })()`);
+  assert.equal(ahead, 6);
+});

@@ -200,8 +200,8 @@ test('leaving the walls, or the fight ending, lets everyone go back to normal', 
   assert.equal(G.run('enemiesList.filter(e => e.nm0Post !== undefined || e.nm0Front !== undefined).length'), 0);
 });
 
-test('?nm0spread=0 keeps the old gate spawn, and other sectors never spread', () => {
-  const old = game('?nm0spread=0');
+test('?nm0spread=0&nm0arrive=0 keeps the old gate spawn, and other sectors never spread', () => {
+  const old = game('?nm0spread=0&nm0arrive=0');
   fresh(old, 0);
   openAmbush(old);
   for (const e of bodies(old)) assert.ok(Math.abs(e.y - 4950) < 120, 'at the south gate');
