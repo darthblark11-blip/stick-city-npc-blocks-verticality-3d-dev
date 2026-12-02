@@ -246,3 +246,34 @@ test('a soldier hunting the player without sight of him is not spotting him', ()
   })())`));
   assert.deepEqual(r, { blind: false, seeing: true, atAlly: false });
 });
+
+test('level 2: the pistol women keep their senses through an NM-0 ambush; ?fpsenses=0 restores the old chase', () => {
+  for (const search of ['', '?fpsenses=0']) {
+    const g = load({ seed: 3, search });
+    const r = JSON.parse(g.run(`JSON.stringify((() => {
+      player = new Character(0, 0, true, 'PLAYER'); player.isPlayer = true; isStoryMode = true; startAtLevel(2);
+      width = 1280; height = 720; zoom = 0.66; started = true; doTick = true;
+      isDead = false; isWin = false; isPaused = false; killcamMode = false; frameCount = 30;
+      triggerGateAmbush(3000, false);                       // the Undercity's south wall comes down
+      const women = enemiesList.filter(e => e.eType === 'FEMALE_PISTOL' && !e.isFriendly && e.hp > 0);
+      const far = women.filter(e => Math.hypot(e.x - player.x, e.y - player.y) > 1500);
+      for (const e of far) { e.lastKnownX = undefined; e.lastKnownY = undefined; }
+      for (let f = 0; f < 40; f++) { frameCount++; for (const e of far) e.updateEnemy(); }
+      return { ambush: nm0AmbushActive, women: women.length, far: far.length,
+        chasing: women.filter(e => e.state === 'CHASE').length,
+        perceiving: women.filter(e => stealthPerceptionActor(e)).length,
+        farKnowPlayer: far.filter(e => Number.isFinite(e.lastKnownX) &&
+          Math.hypot(e.lastKnownX - player.x, e.lastKnownY - player.y) < 50).length };
+    })())`));
+    assert.equal(r.ambush, true, 'an ambush is on');
+    assert.ok(r.women > 10 && r.far > 5, JSON.stringify(r));
+    if (!search) {
+      assert.equal(r.perceiving, r.women, 'every one of them still perceives');
+      assert.ok(r.chasing < r.women / 4, `not ordered into the chase (${r.chasing}/${r.women})`);
+      assert.equal(r.farKnowPlayer, 0, 'none far off is handed his position');
+    } else {
+      assert.equal(r.perceiving, 0, '?fpsenses=0: the ambush owns them, as before');
+      assert.ok(r.chasing > r.women / 2);
+    }
+  }
+});

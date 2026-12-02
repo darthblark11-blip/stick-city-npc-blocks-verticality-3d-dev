@@ -11621,7 +11621,7 @@ viewBottom = camY + height / zoom + shakePad;
           // In Stick City's spread fight nobody else is told: the city's own
           // soldiers find the player by seeing or hearing him.
           for (let e of enemiesList) {
-              if (!e.isFriendly && !independentCityRookie(e) && (e.isAmbush || !nm0Fronts)) { e.state = "CHASE"; e.loseSightTimer = 999; }
+              if (!e.isFriendly && !independentCityRookie(e) && (e.isAmbush || !nm0Fronts) && !stealthKeepsPerception(e)) { e.state = "CHASE"; e.loseSightTimer = 999; }
           }
       }
 
@@ -14667,7 +14667,7 @@ function triggerGateAmbush(fortressY, isNorthGate = false) {
     spawnNm0OpeningFlank(spawnX2,spawnY,gateAerY,6,0,1);
     spawnNm0OpeningFlank(spawnX2,spawnY,gateAerY,6,0,0);
     
-    for(let e of enemiesList) { if(!e.isFriendly && !independentCityRookie(e) && e.hp > 0 && !e.dead) { e.state = "CHASE"; e.loseSightTimer = 999; } }
+    for(let e of enemiesList) { if(!e.isFriendly && !independentCityRookie(e) && e.hp > 0 && !e.dead && !stealthKeepsPerception(e)) { e.state = "CHASE"; e.loseSightTimer = 999; } }
 
     // Every enemy created by the breach belongs to its finite 150-person fight.
     for(let i = enemiesList.length - NM0_GATE_COUNTED_INITIAL; i < enemiesList.length; i++) {
@@ -30566,7 +30566,7 @@ if (this.eType === "COW") {
     else if (this.state === "CHASE") {
         // An ambush otherwise always knows where the player is; Stick City's
         // spread fight walks to what it last saw or heard instead.
-        const tracked = canSee || (nm0AmbushActive && !nm0Fronts && layerVisible);
+        const tracked = canSee || (nm0AmbushActive && !nm0Fronts && !mesa && layerVisible);
         let targetX = tracked ? trg.x : (Number.isFinite(this.lastKnownX) ? this.lastKnownX : this.x);
         let targetY = tracked ? trg.y : (Number.isFinite(this.lastKnownY) ? this.lastKnownY : this.y);
         let distToTarget = dist(this.x, this.y, targetX, targetY);
@@ -40354,7 +40354,7 @@ function loadGame() {
                 nm0SpreadOpening(activeToSpawn);
 
                 for (let e of enemiesList) { 
-                    if (!e.isFriendly && !independentCityRookie(e) && (e.isAmbush || !nm0Fronts)) { e.state = "CHASE"; e.loseSightTimer = 3500; }
+                    if (!e.isFriendly && !independentCityRookie(e) && (e.isAmbush || !nm0Fronts) && !stealthKeepsPerception(e)) { e.state = "CHASE"; e.loseSightTimer = 3500; }
                 }
             }
 
@@ -69768,6 +69768,16 @@ const STEALTH_EAR_ALERT=typeof location!=='undefined'&&/[?&]earalert=1\b/.test(l
 // a perceiving guard's own sight, otherwise the combat AI's line of sight to
 // the player. An alert guard hunting a sound, or a soldier sent after the
 // player's gunfire, has not spotted anyone.
+// THE UNDERCITY'S PISTOL WOMEN KEEP THEIR SENSES. Level 2's own FEMALE_PISTOL
+// hostiles use the perception AI -- sight, hearing, investigating, no radio --
+// even once an NM-0 ambush is on. They are not ordered into the chase with
+// the ambush and are never given the player's live position: they find him
+// by seeing him or hearing him, like any guard. The ambush's own soldiers are
+// unchanged. ?fpsenses=0 restores the old ambush behaviour for them.
+const STEALTH_FP_SENSES=!(typeof location!=='undefined'&&/[?&]fpsenses=0\b/.test(location.search||''));
+function stealthKeepsPerception(e){
+  return STEALTH_FP_SENSES&&!!e&&currentLevel===2&&e.eType==='FEMALE_PISTOL'&&!e.isAmbush&&!e.isFriendly;
+}
 function enemyEyesOnPlayer(e){
   if(!e||!player||e.dead||!(e.hp>0)||e.isFriendly||e.isNeutral)return false;
   // A body holding a Stick City front skips the combat AI; its sight is checked
@@ -69786,13 +69796,16 @@ function stealthPerceptionContext(){
     !isPaused&&!killcamMode&&!inStoryIntro&&!inStoryRoom&&!inTownCutscene&&!inFarmCutscene&&
     !inFarmPostCutscene&&!inFortCutscene&&!inPostAmbushCutscene&&!inLvl4Cutscene&&
     !inWorldBuildingMenu&&!inTravelMenu&&!inUpgradeMenu&&!inDarchonCall&&
-    !nm0AmbushActive&&!farmAmbushActive&&!window.inNM0SecretOverlay&&
+    (!nm0AmbushActive||currentLevel===2)&&!farmAmbushActive&&!window.inNM0SecretOverlay&&
     !(typeof frontierSaloonIsInside==='function'&&frontierSaloonIsInside());
 }
 function stealthPerceptionActor(e){
   if(!e||e.isPlayer||e.isFriendly||e.isNeutral||e.isUnarmed||e.isCoward||e.isAmbush||
     e.dead||!(e.hp>0)||e.isNM0Scientist||e._boxingWorldManaged||
     e.eType==='DAD'||e.eType==='SIA'||!actorCanUseStances(e)||!stealthPerceptionContext())return false;
+  // Through an NM-0 ambush only the Undercity's own pistol women keep their
+  // senses (stealthKeepsPerception); everyone else fights it the old way.
+  if(nm0AmbushActive&&!stealthKeepsPerception(e))return false;
   // Existing grudges and escort fighting must continue to use the real ally
   // or NPC target. Stealth governs detection of the player, not faction combat.
   if(e.aggroTarget&&e.aggroTarget!==player&&!e.aggroTarget.dead&&e.aggroTarget.hp>0)return false;
