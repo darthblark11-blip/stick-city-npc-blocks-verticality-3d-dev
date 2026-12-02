@@ -30079,8 +30079,13 @@ if (this.eType === "COW") {
     }
     let aDx = 0, aDy = 0;
     
+    const preX=this.x,preY=this.y;
     const mesa=stealthPerceptionActor(this)?stealthUpdateEnemy(this,spd):null;
-    if(mesa&&mesa.handled)return;
+    if(mesa&&mesa.handled){
+      // A searcher past the stage's cast: its senses ran, the director moves it.
+      if(_stage.active&&this.state!=='CHASE'&&_stage.wings.has(this)){this.x=preX;this.y=preY;stageHoldHostile(this,spd);}
+      return;
+    }
 
     if (this.eType === "AERIAL" || this.eType === "AERIAL_PISTOL" || this.eType === "SAUCER" || this.eType === "SAUCER_RED") { emit(this.x, this.y, 1, color(0, 200, 255), "THRUST", -cos(this.aimAngle) * 5, -sin(this.aimAngle) * 5, this); emit(this.x, this.y, 1, color(255, 100, 0), "THRUST", -cos(this.aimAngle) * 5, -sin(this.aimAngle) * 5, this); }
 
@@ -33525,8 +33530,24 @@ function stageHostile(e) {
     !(typeof unarmedCivilian === 'function' && unarmedCivilian(e)) &&
     !e._boxingWorldManaged && shovelPlayerDepth(e) < .5 && !(e.shovelDepthTarget > 0);
 }
+// A guard with the stealth senses who has lost the player goes to look where
+// he last was -- usually the middle of the screen. That is joining the fight
+// too, and it takes a place on the stage like anybody else.
+function stageSearcher(e) {
+  const p = e.stealthPerception;
+  // (Or one searching in view already, or one the director has sent to look
+  // round the edge.)
+  return !!p && (p.phase === 'INVESTIGATE' || p.phase === 'SEARCH') && Number.isFinite(p.goalX) &&
+    stealthPerceptionActor(e) && (stageOnScreen(p.goalX, p.goalY, 40) || stageOnScreen(e.x, e.y, 40) ||
+      e._stageRingGoal === p.goalX);
+}
 function stageCombatant(e) {
-  if (!stageHostile(e) || e.state !== 'CHASE') return false;
+  if (!stageHostile(e)) return false;
+  if (e.state !== 'CHASE') {
+    if (!stageSearcher(e)) return false;
+    const R = _stage.rect;
+    return (e.x - R.cx) ** 2 + (e.y - R.cy) ** 2 < STAGE_NEAR * STAGE_NEAR;
+  }
   // After the player, or after somebody in the fight on screen with him.
   const t = hostileFrontlineTarget(e);
   if (t !== player && !(t && stageOnScreen(t.x, t.y, 0))) return false;
@@ -33592,7 +33613,12 @@ function stagePlan() {
   for (let i = 0; i < enemiesList.length; i++) { const e = enemiesList[i]; if (stageCombatant(e)) all.push(e); }
   const live = new Set(all);
   for (const e of s.passes.keys()) if (!live.has(e)) s.passes.delete(e);
-  for (const e of s.wings.keys()) if (!live.has(e)) s.wings.delete(e);
+  for (const e of s.wings.keys()) if (!live.has(e)) {
+    s.wings.delete(e);
+    // Out of the fight and back to its post: the long way round the screen.
+    const p = e.stealthPerception;
+    if (e.hp > 0 && !e.dead && p && Number.isFinite(p.homeX) && e.state !== 'CHASE') e._stageReturn = { x: p.homeX, y: p.homeY };
+  }
   let onStage = 0;
   for (const e of all) {
     const on = stageOnScreen(e.x, e.y, 40), p = s.passes.get(e);
@@ -33632,6 +33658,12 @@ function stagePlan() {
   for (const e of wait) if (!s.passes.has(e)) wings.push(e);
   stageSpread(wings, STAGE_WING_OUT, s.wings, e => stageBearing(e.x, e.y) + (e._stageBias || 0));
   for (const e of s.wings.keys()) if (s.passes.has(e)) s.wings.delete(e);
+  // A searcher with no place on the stage looks round its edge instead, and
+  // the director walks it there (stealth search stands still after a while).
+  for (const [e, w] of s.wings) if (e.state !== 'CHASE' && stageSearcher(e)) {
+    const p = stageRingPoint(w.a, w.out), sp = e.stealthPerception;
+    sp.goalX = e.lastKnownX = e._stageRingGoal = p.x; sp.goalY = e.lastKnownY = p.y;
+  }
   st.combatants = all.length; st.onStage = onStage; st.passes = s.passes.size; st.wings = s.wings.size;
   stageSquadPlan(wings);
 }
@@ -33706,6 +33738,7 @@ function stagePack(ring, gap) {
 function stageHoldHostile(e, spd) {
   const s = _stage;
   if (!s.active) return false;
+  if (e._stageReturn && !s.wings.has(e)) return stageReturnHome(e, spd);
   const w = s.wings.get(e);
   if (!w || frameCount - s.planFrame > STAGE_TICK * 3) return false;
   const t = e.aggroTarget;
@@ -33744,6 +33777,17 @@ function stageHoldHostile(e, spd) {
   return true;
 }
 
+// A guard the fight has let go walks back to its post round the outside of
+// the screen. Anything new -- a sighting, a sound -- and it is the AI's again.
+function stageReturnHome(e, spd) {
+  const h = e._stageReturn, p = e.stealthPerception;
+  if (e.state === 'CHASE' || !p || p.phase !== 'PATROL' || Math.hypot(h.x - e.x, h.y - e.y) < 60) { e._stageReturn = null; return false; }
+  const wp = stageWaypoint(e, h.x, h.y), m = stageStep(e, wp, 1.4 * spd);
+  if (m.x || m.y) { e.isMoving = true; e.walkCycle += .2 * spd; e.moveAngle = e.aimAngle = Math.atan2(m.y, m.x); e._stageStuck = 0; }
+  else { e.isMoving = false; if (++e._stageStuck > 180) e._stageReturn = null; }
+  e.armDrag = lerp(e.armDrag, e.isMoving ? 1 : 0, .15);
+  return true;
+}
 // --- the squad and the outriders ---------------------------------------------
 function stageSquadPlan(wings) {
   const s = _stage, st = s.stats, members = [], others = [];

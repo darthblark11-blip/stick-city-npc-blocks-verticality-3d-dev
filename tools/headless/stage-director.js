@@ -25,6 +25,8 @@ function makeSim(search) {
   r(`player = new Character(0, 0, true, 'PLAYER'); player.isPlayer = true; isStoryMode = true; startAtLevel(${LEVEL});
      width = 1280; height = 720; zoom = 0.66;
      if (${LEVEL} === 1) { player.x = 1200; player.y = 1200; }
+     // Headless nobody watches an intro cutscene to its end.
+     inFarmCutscene = false; if (typeof inTownCutscene !== "undefined") inTownCutscene = false;
      player.aimAngle = -HALF_PI;
      enemiesList.length = 0; corpses.length = 0; bullets.length = 0;
      for (let i = 0; i < ${ALLIES}; i++) spawnEscortSoldier({ x: player.x + (i % 10) * 40 - 180, y: player.y + 120 + Math.floor(i / 10) * 40 }, i % 4 ? 'M' : 'F', 'HOME');
