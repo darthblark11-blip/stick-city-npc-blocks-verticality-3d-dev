@@ -38,11 +38,28 @@ r(`{ const v = new Character(1600, 1760, false, 'NORMAL'); v.isMilitary = true;
      emit(1640, 1760, 40, color(90, 0, 0), "GORE", 0, 0, v);
      const w = new Character(1700, 1640, false, 'NORMAL'); w.isMilitary = true; corpses.push(explosionCorpse(w, -0.6)); }
    'ok'`);
+// A gun kill's cone: struck at (1400, 1600), the shot flying along 0.5 rad.
+r(`var __cv = new Character(1406, 1600, false, 'NORMAL'), __coneLand = [];
+   { const land = bloodDropLand; bloodDropLand = function (p) { if (p.bloodOwner === __cv) __coneLand.push([p.x, p.y]); return land.apply(this, arguments); }; }
+   registerBloodCone(__cv, 1400, 1600, 0.5, CEL_FIGURE_H * 0.62, 0.42, 1);
+   emit(__cv.x, __cv.y, 40, color(90, 0, 0), "GORE", 0, 0, __cv); emit(1400, 1600, 50, color(90, 0, 0), "BLOOD", 18, 9, __cv);
+   'ok'`);
 const drops = r(`particles.filter(p => p.drop).length`);
 for (let f = 2; f < 400; f++) r(`frameCount = ${f}; updateParticles();`);
 const out = JSON.parse(r(`JSON.stringify({ left: particles.filter(p => p.drop).length, waiting: _bloodLandings.length,
   landed: __st.landed, marks: __st.marks, goreBaked: __st.goreBaked,
   bodyLayer: Object.keys(bloodChunks).some(k => isBodyLayer(k)), floorLayer: Object.keys(bloodChunks).some(k => !isBodyLayer(k)) })`));
 out.drops = drops; out.burst = burst; out.randoms = randoms;
+// Of the cone's pieces: how many came down within 0.7 rad of the shot's line,
+// downrange of where it struck; how many behind it.
+const cone = JSON.parse(r(`JSON.stringify(__coneLand)`));
+let inCone = 0, behind = 0;
+for (const [x, y] of cone) {
+  const dx = x - 1400, dy = y - 1600, d = Math.hypot(dx, dy);
+  const off = Math.abs(Math.atan2(Math.sin(Math.atan2(dy, dx) - 0.5), Math.cos(Math.atan2(dy, dx) - 0.5)));
+  if (d > 2 && off <= 0.7) inCone++;
+  if (dx * Math.cos(0.5) + dy * Math.sin(0.5) < -2) behind++;
+}
+out.coneLanded = cone.length; out.inCone = inCone; out.behindShot = behind;
 out.lost = out.left;
 console.log(JSON.stringify(out));

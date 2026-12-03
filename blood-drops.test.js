@@ -2,7 +2,8 @@
 // Ballistic blood: every drop that flies comes down and is baked into the
 // ground (or joins standing liquid) -- no blood disappears; an explosion
 // death throws its whole bucket; gore lies baked in the body layer; and the
-// emitters draw nothing from the shared random sequence.
+// emitters draw nothing from the shared random sequence; a kill's blood and
+// gore explode from the killshot point in a cone along the shot.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('child_process');
@@ -20,4 +21,8 @@ test('blood drops all land and bake; explosion deaths throw a bucket; no random(
   assert.equal(r.burst, 130, 'an explosion death throws its bucket');
   assert.ok(r.goreBaked >= 40 && r.bodyLayer && r.floorLayer, 'gore baked into the body layer');
   assert.equal(r.randoms, 0, 'random() draws by the WOUND_BLOOD init and the burst');
+  // A kill's blood explodes from the killshot point in a cone, not round the body.
+  assert.ok(r.coneLanded >= 85, `cone pieces landed ${r.coneLanded}`);
+  assert.ok(r.inCone >= r.coneLanded * 0.85, `in the cone ${r.inCone} of ${r.coneLanded}`);
+  assert.equal(r.behindShot, 0, 'pieces landed behind the killshot');
 });

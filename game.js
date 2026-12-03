@@ -16094,7 +16094,12 @@ function explosionCorpse(actor, angle, fallback = 5, dismemberOnly = false) {
     actor.decals, actor.currentWeapon, angle, actor.isPlayer ? 'NORMAL' : actor.eType,
     actor.bodyW, actor.bodyH, actor);
   c.blastBlood = true;
-  // An explosion death throws a bucket of blood into the air (spawnBloodBurst).
+  // An explosion death throws a bucket of blood into the air (spawnBloodBurst),
+  // from the side the blast struck, away from it.
+  if (!bloodConeFor(actor)) {
+    const rr = Math.max(4, (actor.bodyW || 20) * 0.25);
+    registerBloodCone(actor, actor.x - Math.cos(angle) * rr, actor.y - Math.sin(angle) * rr, angle, CEL_FIGURE_H * 0.55, 0.6, 1.15);
+  }
   spawnBloodBurst(actor, angle, bloodBurstColor(actor), dismemberOnly ? 0.8 : 1);
   return c;
 }
@@ -35773,6 +35778,8 @@ function updateBullets() {
                 
                 if (t.hp <= 0) { 
                     t.dead = true; sfx.deathGrunt(t.x, t.y, t.eType); let dT = 0, hA = (b.a - t.aimAngle + TWO_PI) % TWO_PI; 
+                    // The death's blood explodes from where this bullet struck, along its flight.
+                    registerBloodCone(t, b.x, b.y, Math.atan2(b.vy, b.vx), CEL_FIGURE_H * (impactZone === "HEAD" ? 0.88 : 0.62), 0.42, 1);
                     if (t.eType === "ROBOT") {
                         // Comes apart where it stood: a hard shower of sparks, a
                         // burst of oil driven out along the shot that finished it
@@ -37041,6 +37048,58 @@ let _bloodDropSerial = 0;
 const _bloodDropDraw = [], _bloodLandings = [], _bloodDropRuns = [];
 const _bloodDropPalettes = new Map();
 function bloodDropKind(t) { return t === 'BLOOD' || t === 'WOUND_BLOOD' || t === 'GORE' || t === 'OIL'; }
+// THE KILLSHOT CONE. A death's blood does not spray evenly round the body: it
+// explodes from where the killing shot struck, out along the way the shot was
+// going (a blast: from the side facing it, away from it). registerBloodCone()
+// marks that point and direction for one body for the frame; every drop of
+// blood, piece of gore and chip of bone thrown for that body this frame --
+// the same amounts as ever, before or after the cone is set -- leaves from it
+// inside the cone, each with its own angle, speed, loft and size.
+const _bloodCones = [];
+function bloodConeFor(owner) {
+    if (!owner || !_bloodCones.length) return null;
+    for (let i = _bloodCones.length - 1; i >= 0; i--) {
+        const c = _bloodCones[i];
+        if (c.owner === owner && c.frame === frameCount) return c;
+    }
+    return null;
+}
+function bloodConeShape(p, cone) {
+    if (p.coned) return;
+    p.coned = true;
+    const k = (p.fxSeed || ++_bloodDropSerial) * 5 + 101;
+    const h1 = comicHitHash(k), h2 = comicHitHash(k + 1), h3 = comicHitHash(k + 2), h4 = comicHitHash(k + 3), h5 = comicHitHash(k + 4);
+    const gore = p.t === 'GORE', bone = p.t === 'BONE';
+    // Narrow at the wound, widening downrange: blood the tightest and longest
+    // (~30-100 units), gore a little wider and shorter, bone between.
+    const half = cone.half * (gore ? 1.1 : bone ? 1.0 : 0.85);
+    const a = cone.angle + (h1 + h2 - 1) * half;
+    // A wide spread of speeds strings the pieces out along the cone -- the slow
+    // ones drop near the wound, the fast ones fly the length of it.
+    const sp = (gore ? 0.8 + h3 * 5.0 : bone ? 2.0 + h3 * 4.0 : 1.5 + Math.pow(h3, 0.9) * 6.0) * cone.power;
+    p.x = cone.x + (h4 - 0.5) * 2; p.y = cone.y + (h5 - 0.5) * 2;
+    p.vx = Math.cos(a) * sp; p.vy = Math.sin(a) * sp;
+    if (p.drop) {
+        p.z = Math.max(1.5, cone.z + (h4 - 0.5) * 2);
+        p.vz = gore ? 0.9 + h5 * 1.6 : 0.3 + h5 * 1.4;
+        p.dragH = gore ? 0.92 : 0.94;
+    }
+}
+function registerBloodCone(owner, x, y, angle, z, half = 0.42, power = 1) {
+    if (!BLOOD_DROPS_ON || !owner || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(angle)) return null;
+    const f = frameCount;
+    for (let i = _bloodCones.length - 1; i >= 0; i--)
+        if (_bloodCones[i].frame !== f || _bloodCones[i].owner === owner) _bloodCones.splice(i, 1);
+    const cone = { owner, frame: f, x, y, angle, z, half, power };
+    _bloodCones.push(cone);
+    // What this death already threw this frame goes the same way.
+    for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        if (p.bornFrame !== f) break;
+        if (p.bloodOwner === owner && (p.drop || p.t === 'BONE')) bloodConeShape(p, cone);
+    }
+    return cone;
+}
 function bloodDropSizeVariance() {
     const d = typeof Player3DRefinement === 'object' && Player3DRefinement && Player3DRefinement.BLOOD_P3_DEFAULTS;
     return d && Number.isFinite(d.sizeVariance) ? d.sizeVariance : 1.65;
@@ -37338,15 +37397,18 @@ function spawnBloodBurst(actor, angle, col = null, power = 1) {
     if (!BLOOD_DROPS_ON || !actor || !Number.isFinite(actor.x) || !Number.isFinite(actor.y)) return;
     const n = Math.max(0, Math.min(Math.round(BLOOD_BURST_DROPS * power), BLOOD_PARTICLES_MAX - particles.length));
     const c = col || color(108, 10, 16);
-    const dir0 = Number.isFinite(angle) ? angle : 0;
+    // From the killshot cone (registerBloodCone): its point, its direction.
+    const cone = bloodConeFor(actor);
+    const dir0 = cone ? cone.angle : (Number.isFinite(angle) ? angle : 0);
+    const ox = cone ? cone.x : actor.x, oy = cone ? cone.y : actor.y, half = cone ? Math.max(0.5, cone.half) : 0.6;
     for (let i = 0; i < n; i++) {
         // The WOUND_BLOOD init draws no random(); retyped after, as the wildlife emitter does.
-        const p = newParticle(actor.x, actor.y, c, 'WOUND_BLOOD', 0, 0, null);
-        p.t = 'BLOOD';
+        const p = newParticle(ox, oy, c, 'WOUND_BLOOD', 0, 0, null);
+        p.t = 'BLOOD'; p.coned = true;
         const k = p.fxSeed * 17;
-        const h1 = comicHitHash(k + 1), h2 = comicHitHash(k + 2), h3 = comicHitHash(k + 3);
+        const h2 = comicHitHash(k + 2), h3 = comicHitHash(k + 3);
         const h4 = comicHitHash(k + 4), h5 = comicHitHash(k + 5), h6 = comicHitHash(k + 6);
-        const dir = h1 < 0.68 ? dir0 + (h2 + h3 - 1) * 0.95 : h2 * Math.PI * 2;
+        const dir = dir0 + (h2 + h3 - 1) * half;
         const sp = (0.35 + Math.pow(h4, 0.8) * 1.65) * power;
         p.vx = Math.cos(dir) * sp; p.vy = Math.sin(dir) * sp * 0.82;
         p.vz = 2.0 + h5 * 3.2; p.z = 6 + h6 * 8; p.dragH = 0.99;
@@ -37372,6 +37434,7 @@ Particle.prototype.init = function(x, y, c, t, dX = 0, dY = 0, owner = null) {
     this.x = x; this.y = y; this.c = c; this.t = t; this.a = 255;
     this.fxSeed=0;this.fxAge=0;this.fxLife=0;this.fxAngle=0;
     this.drop=false;this.landed=false;this.z=0;this.vz=0;this.r=0;this.spin=0;this.dragH=0.85;
+    this.coned=false;this.bornFrame=typeof frameCount==='number'?frameCount:0;this.bloodOwner=owner;
     this.fxMaterial='';this.fxKind=0;this.fxStretch=1;
     shovelBindEffect(this, owner);
     if(t==='PRONE_DUST') {
@@ -37436,6 +37499,7 @@ Particle.prototype.init = function(x, y, c, t, dX = 0, dY = 0, owner = null) {
     else if (t === "SMOKE") { this.vx = dX + random(-1.5, 1.5); this.vy = dY + random(-1.5, 1.5); this.l = random(30, 60); } 
     else { this.vx = random(-4, 4); this.vy = random(-4, 4); this.l = random(10, 20); }
     if (t === "BLOOD" || t === "GORE" || t === "OIL") bloodDropInit(this, owner);
+    if (_bloodCones.length && (this.drop || t === "BONE")) { const cone = bloodConeFor(owner); if (cone) bloodConeShape(this, cone); }
 };
 
 Particle.prototype.update = function() {

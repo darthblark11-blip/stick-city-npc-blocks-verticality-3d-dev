@@ -67,6 +67,48 @@ const ev = (code) => { try { r(code); } catch (e) { errors++; if (!firstErr) fir
 // BURST=1: an explosion death through the game's own explosionCorpse -- the
 // bucket of blood thrown up and raining down, and the gore -- with frames in
 // the air (AIRFRAME, AIRFRAME2) and after.
+// CONE=1: the kill branch of updateBullets, replayed with its own emits --
+// a body-shot kill (dT 0: 40 gore), a rifle headshot kill (dT 9: bone, gore,
+// blood), and an explosion death (gore thrown before explosionCorpse, as in
+// triggerExplosion) -- frames in the air and after.
+if (process.env.CONE) {
+  r(`frameCount = 2;
+     var __a = new Character(1480, 1700, false, 'NORMAL'), __b = new Character(1560, 1800, false, 'NORMAL'), __e = new Character(1700, 1660, false, 'NORMAL');
+     { const bc = color(90, 0, 0);
+       // Body shot from the left: the bullet is at the body's near edge, flying right.
+       registerBloodCone(__a, __a.x - 6, __a.y, 0, CEL_FIGURE_H * 0.62, 0.42, 1);
+       emit(__a.x, __a.y, 40, bc, "GORE", 0, 0, __a);
+       // Rifle headshot from below-left, flying up-right.
+       const bvx = 18, bvy = -9;
+       registerBloodCone(__b, __b.x - 5, __b.y + 3, Math.atan2(bvy, bvx), CEL_FIGURE_H * 0.88, 0.42, 1);
+       emit(__b.x - 5, __b.y + 3, 25, color(220, 200, 200), "BONE", bvx, bvy, __b);
+       emit(__b.x - 5, __b.y + 3, 60, bc, "GORE", 0, 0, __b);
+       emit(__b.x - 5, __b.y + 3, 50, bc, "BLOOD", bvx, bvy, __b);
+       // A grenade to the upper left: gore first, then the corpse (and its bucket).
+       emit(__e.x, __e.y, 40, bc, "GORE", 0, 0, __e);
+       corpses.push(explosionCorpse(__e, Math.atan2(__e.y - 1600, __e.x - 1640))); }
+     'ok'`);
+  const shot = (f, name) => {
+    vctx.setTransform(1, 0, 0, 1, 0, 0); vctx.fillStyle = '#3b414c'; vctx.fillRect(0, 0, W, H);
+    vctx.save(); vctx.translate(W / 2, H / 2); vctx.scale(ZOOM, ZOOM); vctx.translate(-CX, -CY);
+    ev(`drawBloodChunks()`); ev(`frameCount = ${f}; updateParticles()`);
+    // Where the shots struck, and which way they flew.
+    vctx.strokeStyle = 'rgba(255,230,120,0.9)'; vctx.lineWidth = 1.2 / ZOOM * 2;
+    for (const [x, y, a] of [[1474, 1700, 0], [1555, 1803, Math.atan2(-9, 18)], [1700, 1660, Math.atan2(60, 60)]]) {
+      vctx.beginPath(); vctx.moveTo(x - Math.cos(a) * 30, y - Math.sin(a) * 30); vctx.lineTo(x, y); vctx.stroke();
+    }
+    vctx.restore();
+    fs.writeFileSync(name, view.toBuffer('image/png'));
+  };
+  for (let f = 3; f < 260; f++) {
+    ev(`frameCount = ${f}; deltaTime = 1000 / 60; for (const c of corpses) c.update(); updateBloodPools();`);
+    if (f === +(process.env.AIRFRAME || 12)) shot(f, OUT.replace(/\.png$/, '') + '-air.png');
+    else { vctx.save(); vctx.translate(-1e5, -1e5); ev(`frameCount = ${f}; updateParticles()`); vctx.restore(); }
+  }
+  shot(260, OUT);
+  console.log(JSON.stringify({ out: OUT, errors, firstErr, left: r('particles.filter(p => p.drop).length') }));
+  process.exit(0);
+}
 if (process.env.BURST) {
   r(`frameCount = 2; var __v = new Character(1540, 1720, false, 'NORMAL'); __v.isMilitary = true;
      var __c = explosionCorpse(__v, 0.35); corpses.push(__c); emit(__v.x, __v.y, 60, color(90, 0, 0), "GORE", 0, 0, __v); 'ok'`);
