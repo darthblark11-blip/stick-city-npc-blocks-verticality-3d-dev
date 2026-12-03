@@ -26814,7 +26814,11 @@ const ENEMY_COVER_WEAPONS=new Set([WEAPONS.PISTOL,WEAPONS.SMG,WEAPONS.DUAL_SMG,W
   WEAPONS.SHOTGUN,WEAPONS.REVOLVER,WEAPONS.COACH_GUN]),_enemyCoverCars=[];
 // Admit a small firing team before aiming/raycast work. Awareness and movement
 // still run for reserves; weapon cooldowns never create extra firing places.
-const HOSTILE_FRONTLINE={enabled:true,shooters:8,refreshMs:100,leaseMs:1800,retryMs:300};
+// Who shoots is who is CLOSEST. A shooter keeps its place against a newcomer
+// less than keepUnits nearer (no flicker), but a player who runs from his
+// attackers into new ones is shot at by the new ones, and the old ones lose
+// their turn -- the stage director then walks them off screen.
+const HOSTILE_FRONTLINE={enabled:true,shooters:8,refreshMs:100,keepUnits:150,retryMs:300};
 const HOSTILE_RANGED_TYPES=new Set(['ROBOT','ARMORED','AERIAL','AERIAL_PISTOL','SAUCER','SAUCER_RED',
   'MOLOTOV','SNAIL','SNAIL_HYBRID','ALIEN_GATOR']);
 const _hostileFrontline={frame:-1,player:null,level:-1,limited:false,clock:0,nextSelect:0,
@@ -26906,27 +26910,19 @@ function hostileFrontlineFireAllowed(a,target) {
     for(const e of s.allowed)if(!s.eligible.has(e)){s.allowed.delete(e);changed=true;}
     if(s.clock>=s.nextSelect||changed||s.allowed.size<Math.min(cap,s.candidates.length)){
       s.nextSelect=s.clock+HOSTILE_FRONTLINE.refreshMs;
-      const waiting=s.candidates.length>s.allowed.size;
-      for(const e of s.allowed)if(s.allowed.size>cap||waiting&&
-          s.clock-s.records.get(e).grantedAt>=HOSTILE_FRONTLINE.leaseMs&&!hostileFrontlineCommitted(e))s.allowed.delete(e);
-      s.candidates.sort((a,b)=>{
-        const u=s.records.get(a),v=s.records.get(b);
-        return u.sight-v.sight||(u.grantedAt===v.grantedAt?0:u.grantedAt<v.grantedAt?-1:1)||u.distance-v.distance;
-      });
-      // Prefer useful, visible firing lanes, then share waiting turns. Fill
-      // distinct directions within that same visibility class first.
-      let directions=0;
-      for(const e of s.allowed)directions|=1<<Math.min(7,Math.floor((Math.atan2(e.y-player.y,e.x-player.x)+Math.PI)*4/Math.PI));
       const grant=e=>{if(!s.allowed.has(e)){s.allowed.add(e);const r=s.records.get(e);
         r.needsSight=s.limited||!!r.waited;r.waited=false;r.grantedAt=s.clock;r.grantedFrame=frameCount;}};
-      const bestSight=s.candidates.length?s.records.get(s.candidates[0]).sight:0;
-      for(let i=0;i<s.candidates.length&&s.allowed.size<cap;i++) {
-        const e=s.candidates[i],angle=Math.atan2(e.y-player.y,e.x-player.x);
-        if(s.records.get(e).sight!==bestSight)break;
-        const bit=1<<Math.min(7,Math.floor((angle+Math.PI)*4/Math.PI));
-        if(!(directions&bit)){directions|=bit;grant(e);}
-      }
-      for(let i=0;i<s.candidates.length&&s.allowed.size<cap;i++)grant(s.candidates[i]);
+      // Useful, visible firing lanes first; within that, nearest first, with
+      // the current shooters given keepUnits of head start.
+      const key=e=>{const r=s.records.get(e);
+        return r.sight*1e7+Math.sqrt(r.distance)-(s.allowed.has(e)?HOSTILE_FRONTLINE.keepUnits:0);};
+      s.candidates.sort((a,b)=>key(a)-key(b));
+      // A burst already under way finishes; everyone else is re-ranked.
+      const keep=new Set();
+      for(const e of s.allowed)if(hostileFrontlineCommitted(e))keep.add(e);
+      for(let i=0;i<s.candidates.length&&keep.size<cap;i++)keep.add(s.candidates[i]);
+      for(const e of s.allowed)if(!keep.has(e))s.allowed.delete(e);
+      for(const e of keep)grant(e);
       for(const e of s.candidates)if(!s.allowed.has(e))s.records.get(e).waited=true;
     }
   }
@@ -33517,6 +33513,10 @@ const STAGE_ENTRANCE_MS = 650;   // at most one off-screen entrance this often
 const STAGE_NEAR = 2600;         // farther than this from the view: not directed
 const STAGE_SETTLE = 90;         // a level's first frames place its own cast
 const STAGE_STARS = new Set(['ROBOT', 'SNAIL_HYBRID', 'ALIEN_GATOR']);
+const STAGE_CONTACT = 250;       // past the edge, still "run into"
+const STAGE_KEEP = 200;          // how much nearer a newcomer must be to take a pass
+const STAGE_SWAP_HOLD_MS = 1500; // a new pass is not swapped away sooner
+const STAGE_SWAPS = 3;           // passes changing hands per plan, at most
 const STAGE_SQUAD_MAX = 200;
 const STAGE_SQUAD_URL = /[?&]squad=\d+/.test(STAGE_SEARCH);
 let playerSquadCap = stageUrlInt('squad', 4, 0, STAGE_SQUAD_MAX);
@@ -33524,14 +33524,14 @@ const _stage = {
   level: -1, player: null, startFrame: 0, clock: 0, lastEntrance: -1e9, active: false, planFrame: -1,
   seen: new WeakSet(), passes: new Map(), wings: new Map(), lanes: new Map(),
   rect: { l: 0, r: 0, t: 0, b: 0, cx: 0, cy: 0, hw: 1, hh: 1 },
-  stats: { combatants: 0, onStage: 0, passes: 0, wings: 0, relocated: 0, entrances: 0, squad: 0, outriders: 0 }
+  stats: { combatants: 0, onStage: 0, passes: 0, wings: 0, relocated: 0, entrances: 0, swaps: 0, squad: 0, outriders: 0 }
 };
 
 function stageReset() {
   const s = _stage;
   s.seen = new WeakSet(); s.passes.clear(); s.wings.clear(); s.lanes.clear();
   s.clock = 0; s.lastEntrance = -1e9; s.planFrame = -1; s.startFrame = frameCount;
-  s.stats.relocated = s.stats.entrances = 0;
+  s.stats.relocated = s.stats.entrances = s.stats.swaps = 0;
 }
 function stageContext() {
   if (!STAGE_ON || !player || player.dead || !(player.hp > 0) || currentLevel === 0) return false;
@@ -33730,9 +33730,36 @@ function stagePlan() {
   for (const e of all) {
     if (!s.passes.has(e)) { if (!Number.isFinite(e._stageWaitFrom)) e._stageWaitFrom = s.clock; wait.push(e); }
   }
-  // Already on screen: in now, so nobody turns round in view while a pass is open.
-  for (const e of wait) if (s.passes.size < STAGE_CAP && stageOnScreen(e.x, e.y, 40)) {
-    s.passes.set(e, { at: s.clock, entered: true }); e._stageWaitFrom = undefined;
+  // PROXIMITY. The cast is whoever the player is closest to. A body he has
+  // come into contact with -- in view, or just past the edge where he is
+  // headed -- takes a free pass at once, or else the pass of the farthest
+  // holder if it is STAGE_KEEP nearer than him. That holder is a wing now and
+  // walks off screen: run from your attackers into new ones and the new ones
+  // are your attackers. (A new pass is kept STAGE_SWAP_HOLD_MS, and a burst
+  // under way finishes, so a player standing between two groups is not
+  // flickered between them.)
+  const dP = e => Math.hypot(e.x - player.x, e.y - player.y);
+  const contact = [];
+  for (const e of wait) {
+    const R = s.rect, b = stageBearing(e.x, e.y);
+    if (stageOnScreen(e.x, e.y, 40) || Math.hypot(e.x - R.cx, e.y - R.cy) < stageEdge(b) + STAGE_CONTACT) contact.push(e);
+  }
+  contact.sort((u, v) => dP(u) - dP(v));
+  let swaps = 0;
+  for (const e of contact) {
+    if (s.passes.size >= STAGE_CAP) {
+      if (swaps >= STAGE_SWAPS) break;
+      let worst = null, wd = -1;
+      for (const [h, p] of s.passes) {
+        if (STAGE_STARS.has(h.eType) || s.clock - p.at < STAGE_SWAP_HOLD_MS || hostileFrontlineCommitted(h)) continue;
+        const d = dP(h); if (d > wd) { wd = d; worst = h; }
+      }
+      // Sorted nearest first: if this one is not near enough, nobody after it is.
+      if (!worst || dP(e) + STAGE_KEEP >= wd) break;
+      s.passes.delete(worst); worst._stageWaitFrom = s.clock; wait.push(worst);
+      swaps++; st.swaps++;
+    }
+    s.passes.set(e, { at: s.clock, entered: stageOnScreen(e.x, e.y, 40) }); e._stageWaitFrom = undefined;
   }
   // From off screen: one entrance at a time, from a bearing not yet in use.
   if (s.passes.size < STAGE_CAP && s.clock - s.lastEntrance >= STAGE_ENTRANCE_MS) {
@@ -33974,7 +34001,7 @@ function stageTick() {
 function stageStats() {
   const st = _stage.stats;
   return { active: _stage.active, cap: STAGE_CAP, squadCap: playerSquadCap, combatants: st.combatants, onStage: st.onStage,
-    passes: st.passes, wings: st.wings, relocated: st.relocated, entrances: st.entrances, squad: st.squad, outriders: st.outriders };
+    passes: st.passes, wings: st.wings, relocated: st.relocated, entrances: st.entrances, swaps: st.swaps, squad: st.squad, outriders: st.outriders };
 }
 
 function updateEntities() {

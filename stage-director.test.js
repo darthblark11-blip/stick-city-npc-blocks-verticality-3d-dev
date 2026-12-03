@@ -211,3 +211,58 @@ test('?nm0arrive=0 keeps the old muster points', () => {
     nm0AmbushActive = false; window.ambushOrigin = null; return n; })()`);
   assert.equal(ahead, 6);
 });
+
+test('proximity: run from your attackers into new ones and the new ones attack, the old ones leave the screen', () => {
+  fresh(G);
+  const r = JSON.parse(G.run(`JSON.stringify((() => {
+    // Six on the player, holding every pass.
+    const old = []; for (let i = 0; i < STAGE_CAP; i++) old.push(__foe(player.x - 250 + i * 90, player.y - 180));
+    frameCount += STAGE_TICK; stageTick();
+    const before = old.filter(e => _stage.passes.has(e)).length;
+    // He runs 1500 east, into six more.
+    player.x += 1500; __cam();
+    const fresh = []; for (let i = 0; i < STAGE_CAP; i++) fresh.push(__foe(player.x - 250 + i * 90, player.y + 180));
+    for (let k = 0; k < 4; k++) { frameCount += STAGE_TICK; _stage.clock += 2000; stageTick(); }
+    const out = { before, freshPass: fresh.filter(e => _stage.passes.has(e)).length,
+      oldPass: old.filter(e => _stage.passes.has(e)).length, oldWing: old.filter(e => _stage.wings.has(e)).length };
+    // And the old ones head off screen rather than back in.
+    for (let f = 0; f < 240; f++) { frameCount++; deltaTime = 1000 / 60; __cam(); stageTick(); for (const e of old) e.updateEnemy(); }
+    out.oldInView = old.filter(e => inView(e.x, e.y, 0)).length;
+    return out; })())`));
+  assert.equal(r.before, G.run('STAGE_CAP'));
+  assert.equal(r.freshPass, G.run('STAGE_CAP'), 'the ones he ran into hold the passes');
+  assert.equal(r.oldPass, 0, 'the ones he ran from gave theirs up');
+  assert.ok(r.oldWing > 0, 'and wait off screen as wings');
+  assert.equal(r.oldInView, 0, 'none of them in view');
+});
+
+test('proximity: a newcomer only a little nearer does not take a pass (no flicker)', () => {
+  fresh(G);
+  const r = JSON.parse(G.run(`JSON.stringify((() => {
+    const held = []; for (let i = 0; i < STAGE_CAP; i++) held.push(__foe(player.x - 250 + i * 90, player.y - 300));
+    frameCount += STAGE_TICK; _stage.clock += 2000; stageTick();
+    const d = Math.min(...held.map(e => Math.hypot(e.x - player.x, e.y - player.y)));
+    // A seventh, about 100 nearer than the farthest holder: not enough.
+    const far = Math.max(...held.map(e => Math.hypot(e.x - player.x, e.y - player.y)));
+    const n = __foe(player.x, player.y + far - 100);
+    frameCount += STAGE_TICK; _stage.clock += 2000; stageTick();
+    return { held: held.filter(e => _stage.passes.has(e)).length, newcomer: _stage.passes.has(n), d: Math.round(d) }; })())`));
+  assert.equal(r.held, G.run('STAGE_CAP'));
+  assert.equal(r.newcomer, false);
+});
+
+test('the eight shooters are the eight nearest', () => {
+  fresh(G);
+  const r = JSON.parse(G.run(`JSON.stringify((() => {
+    const all = []; for (let i = 0; i < 12; i++) all.push(__foe(player.x + 120 + i * 25, player.y + (i % 2 ? 60 : -60)));
+    for (const e of all) { e.cachedCanSee = true; e.cachedTargetActor = player; e.ammo = 30; }
+    frameCount++; doTick = true; deltaTime = 1000 / 60; resetHostileFrontline();
+    const ok = all.map(e => hostileFrontlineFireAllowed(e, player));
+    const byDist = all.slice().sort((a, b) => Math.hypot(a.x - player.x, a.y - player.y) - Math.hypot(b.x - player.x, b.y - player.y));
+    return { n: ok.filter(Boolean).length, nearestAllowed: byDist.slice(0, 8).filter(e => _hostileFrontline.allowed.has(e)).length,
+      eligible: all.filter(e => hostileFrontlineEligible(e)).length, ctx: !!combatStanceContext() }; })())`));
+  assert.ok(r.ctx, 'combat context');
+  assert.ok(r.eligible >= 9, `eligible ${r.eligible}`);
+  assert.equal(r.n, Math.min(8, r.eligible));
+  assert.equal(r.nearestAllowed, Math.min(8, r.eligible), 'and they are the nearest');
+});
