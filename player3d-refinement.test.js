@@ -1060,7 +1060,8 @@ test('paintVolumetricBloodPool, buildOrganicBloodDroplets, paintBloodDroplets, a
   assert.ok(ops.includes('fill') && ops.includes('stroke'), 'volumetric blood paints layered fills and specular/rivulet strokes');
 
   const drops = R.buildOrganicBloodDroplets(0.7, 20, 777, 5);
-  assert.equal(drops.length, 5);
+  // Pass 03: the count is scaled by the tuned droplet density (bigger, fewer drops at 0.55).
+  assert.equal(drops.length, Math.max(1, Math.min(16, Math.round(5 * R.BLOOD_P3_DEFAULTS.density))));
   assert.equal(R.paintBloodDroplets(mockCtx, 10, 20, drops, [111, 9, 16, 224]), true);
 
   const samplePaths = [

@@ -19,8 +19,8 @@
 
   const MASS_LEAN = 1.5;
   const MASS_TILT = 0.62;
-  const TERRAIN3D_K = 0.42;       // visual vertical relief scale matching Stick City's 3D world proportions
-  const TERRAIN3D_RADIAL = 0.55;  // matches CANYON3D.RADIAL for consistent oblique perspective
+  const TERRAIN3D_K = 0.24;       // clean, non-folding vertical relief scale matching Stick City's 3D world proportions
+  const TERRAIN3D_RADIAL = 0.30;  // gentle oblique parallax without triangle foldover on steep scarps
   const CONTOUR_STEP = 20;
   const MAJOR_CONTOUR_STEP = 60;
   const MAX_GLRIG_TRIS = 1080;
@@ -327,13 +327,11 @@ void main() {
   // On Biome 3 (Frontier), CANYON3D owns deep canyons, bridges & flat desert; Terrain3D renders raised mesas cleanly
   float biome3Gate = (abs(uBiome - 3.0) < 0.5) ? smoothstep(2.5, 9.0, h) : 1.0;
 
-  // Seamless fade to transparent on strictly flat datum ground so flat city streets stay razor-sharp
-  float elevPresence = smoothstep(0.5, 3.4, abs(h));
-  float slopePresence = smoothstep(0.05, 0.16, slope);
-  float alpha = clamp(max(elevPresence, slopePresence), 0.0, 1.0) * biome3Gate;
+  // Height-only smooth fade to transparent on flat ground so flat streets/trails never get dark edge smudges
+  float alpha = smoothstep(2.0, 7.5, abs(h)) * biome3Gate;
   if (alpha < 0.01) discard;
 
-  // Base surface albedo: warp the chunk's real baked terrain texture directly onto the 3D mesh,
+  // Base surface albedo: warp the chunk's real baked terrain texture onto the 3D mesh,
   // falling back cleanly to procedural biome surface where ch.tex is transparent (e.g. Biome 3 frontierGround3D)
   vec3 procGround = mix(uBasinTint, uHighTint, clamp((h + 70.0) / 180.0, 0.0, 1.0));
   vec4 texAlb = uHasAlbedo > 0.5
@@ -341,80 +339,55 @@ void main() {
     : vec4(0.0);
   vec3 groundCol = mix(procGround, texAlb.rgb, clamp(texAlb.a, 0.0, 1.0));
 
-  // Procedural multi-scale rock/soil micro-grain (world-space seamless across chunk borders)
+  // Crisp subtle rock micro-grain (world-space seamless across chunk borders)
   float nMacro = vnoise(vWorld * 0.0065 + vec2(3.1, 7.4));
-  float nMed = vnoise(vWorld * 0.022 + vec2(8.3, 2.1));
-  float nFine = vnoise(vWorld * 0.055 + vec2(11.7, 5.2));
-  float nCrack = vnoise(vWorld * 0.095 + vec2(h * 0.028, 1.9));
+  float nFine = vnoise(vWorld * 0.048 + vec2(11.7, 5.2));
 
   // Subtle hypsometric warmth on high mesas and cool depth in basins
-  float highW = smoothstep(14.0, 145.0, h) * 0.14;
-  float basinW = smoothstep(-8.0, -95.0, h) * 0.22;
+  float highW = smoothstep(18.0, 145.0, h) * 0.14;
+  float basinW = smoothstep(-10.0, -95.0, h) * 0.20;
   vec3 alb = mix(groundCol, uHighTint, highW);
   alb = mix(alb, uBasinTint, basinW);
 
-  // 3D Talus / Scree transition & sheer stratified cliff faces (outside carved ramps/stairs)
-  float screeW = smoothstep(0.22, 0.48, slope) * (1.0 - smoothstep(0.54, 0.84, slope)) * (1.0 - ramp * 0.85);
-  float cliffW = smoothstep(0.38, 0.72, slope) * (1.0 - ramp * 0.92);
+  // Clean talus/scree transition & crisp cel-shaded cliff faces (only on genuine steep slopes)
+  float screeW = smoothstep(0.30, 0.52, slope) * (1.0 - smoothstep(0.58, 0.84, slope)) * (1.0 - ramp * 0.85);
+  float cliffW = smoothstep(0.46, 0.78, slope) * (1.0 - ramp * 0.92);
 
-  // Organic horizontal geological bedding planes (natural broad strata + fine rock grain)
-  float bedWave = sin(h * 0.22 + nMacro * 3.4 + nMed * 1.4) * 0.5 + 0.5;
-  float subBed = sin(h * 0.62 + nFine * 1.8) * 0.5 + 0.5;
-  vec3 rockCol = mix(uStrataCol, uCliffCol, smoothstep(0.24, 0.76, bedWave));
-  rockCol *= 0.89 + 0.18 * nFine - 0.08 * (1.0 - subBed);
+  // Clean broad geological strata bands without muddy dark airbrushing
+  float bedWave = sin(h * 0.16 + nMacro * 1.8) * 0.5 + 0.5;
+  vec3 rockCol = mix(uStrataCol, uCliffCol, smoothstep(0.32, 0.68, bedWave));
+  rockCol *= 0.93 + 0.12 * nFine;
 
-  // Dressed ashlar masonry / basalt column courses for City (1) & Crystal (7)
-  if (uMasonry > 0.1) {
-    float course = fract(h / 14.0);
-    float courseRow = floor(h / 14.0);
-    float alongCoord = (abs(dhx) > abs(dhy) ? vWorld.y : vWorld.x) * 0.035 + mod(courseRow, 2.0) * 0.5;
-    float mortarH = 1.0 - smoothstep(0.05, 0.13, course) * (1.0 - smoothstep(0.89, 0.96, course));
-    float mortarV = 1.0 - smoothstep(0.04, 0.09, fract(alongCoord)) * (1.0 - smoothstep(0.92, 0.98, fract(alongCoord)));
-    float mortar = max(mortarH, mortarV * 0.65) * uMasonry;
-    rockCol = mix(rockCol, uStrataCol * 0.62, mortar * 0.42);
-  } else {
-    float fissure = smoothstep(0.76, 0.92, nCrack);
-    rockCol *= (1.0 - 0.22 * fissure);
-  }
+  vec3 screeCol = uScreeCol * (0.92 + 0.14 * nFine);
+  alb = mix(alb, screeCol, screeW * 0.45);
+  alb = mix(alb, rockCol, cliffW * 0.86);
 
-  vec3 screeCol = uScreeCol * (0.86 + 0.28 * nFine);
-  alb = mix(alb, screeCol, screeW * 0.58);
-  alb = mix(alb, rockCol, cliffW * 0.90);
-
-  // Carved 3D architectural stone stair treads & switchback ramps (smooth world-space steps!)
+  // Natural compacted ramp/trail surface (no wavy procedural zebra contour stairs!)
   if (ramp > 0.02) {
-    float treadPhase = fract(h / 8.5);
-    float riserInk = 1.0 - smoothstep(0.07, 0.19, treadPhase);
-    float nosingLit = smoothstep(0.78, 0.92, treadPhase) * (1.0 - smoothstep(0.93, 1.0, treadPhase));
-    vec3 rampCol = mix(uScreeCol * 1.12, uStairCol, stair * 0.78 + 0.22);
-    rampCol = mix(rampCol, rampCol * 0.62, riserInk * (0.30 + 0.42 * stair));
-    rampCol = mix(rampCol, uStairNosing, nosingLit * (0.24 + 0.52 * stair));
-    alb = mix(alb, rampCol, ramp * smoothstep(0.08, 0.26, slope) * 0.84);
+    vec3 trailCol = mix(uScreeCol * 1.06, uStairCol, 0.45);
+    alb = mix(alb, trailCol, ramp * smoothstep(0.12, 0.34, slope) * 0.48);
   }
 
-  // Per-pixel 3D normal perturbed softly by rock grain
+  // Smooth per-pixel 3D normal
   vec3 N = normalize(vec3(-dhx, -dhy, 1.0));
-  vec3 rockBump = vec3((nFine - 0.5) * 0.24, (nCrack - 0.5) * 0.24, 0.0) * cliffW;
-  N = normalize(N + rockBump);
 
-  // Live directional sun + sky hemisphere + Stick City hybrid cel shading + night moonlight
+  // Live directional sun + Stick City crisp cel shading + night moonlight
   vec3 L = normalize(uSun);
   float ndl = dot(N, L);
   float smoothDiff = clamp(ndl * 0.5 + 0.5, 0.0, 1.0);
-  float celDiff = 0.52 + 0.26 * smoothstep(0.24, 0.38, ndl) + 0.24 * smoothstep(0.60, 0.74, ndl);
-  float litDiff = mix(0.56 + 0.50 * smoothDiff, celDiff, uCel * 0.60);
+  float celDiff = 0.58 + 0.24 * smoothstep(0.20, 0.34, ndl) + 0.20 * smoothstep(0.56, 0.70, ndl);
+  float litDiff = mix(0.60 + 0.44 * smoothDiff, celDiff, uCel * 0.65);
 
-  // Cliff-face directional depth + ambient occlusion crease
-  float slopeShadow = mix(1.0, 0.82, cliffW * (1.0 - smoothstep(-0.18, 0.42, ndl)));
+  float slopeShadow = mix(1.0, 0.86, cliffW * (1.0 - smoothstep(-0.15, 0.42, ndl)));
   vec3 dayCol = alb * litDiff * slopeShadow;
 
-  // Sunlit caprock rim catchlight along upper plateau crests facing the sun
-  float rimBand = smoothstep(0.30, 0.50, slope) * (1.0 - smoothstep(0.62, 0.86, slope)) * smoothstep(0.05, 0.55, ndl);
-  dayCol = mix(dayCol, uRimCol, rimBand * 0.28 * (1.0 - ramp));
+  // Sunlit rim highlight along upper plateau crests facing the sun
+  float rimBand = smoothstep(0.38, 0.56, slope) * (1.0 - smoothstep(0.66, 0.88, slope)) * smoothstep(0.08, 0.55, ndl);
+  dayCol = mix(dayCol, uRimCol, rimBand * 0.22 * (1.0 - ramp));
 
   // Cool sky fill in shadow faces
-  float shadowSide = clamp(1.0 - smoothstep(-0.25, 0.35, ndl), 0.0, 1.0);
-  dayCol = mix(dayCol, dayCol * vec3(0.84, 0.90, 1.06), shadowSide * 0.34);
+  float shadowSide = clamp(1.0 - smoothstep(-0.22, 0.32, ndl), 0.0, 1.0);
+  dayCol = mix(dayCol, dayCol * vec3(0.86, 0.91, 1.05), shadowSide * 0.26);
 
   vec3 moonDir = normalize(vec3(-0.32, -0.42, 0.85));
   float moonDiff = mix(0.62, 1.02, clamp(dot(N, moonDir) * 0.5 + 0.5, 0.0, 1.0));
@@ -422,12 +395,12 @@ void main() {
 
   vec3 col = mix(nightCol, dayCol, clamp(uDaylight, 0.0, 1.0));
 
-  // Crisp subtle comic ink contour accent along cliff rims (matches CANYON3D style)
-  float rimEdge = smoothstep(0.44, 0.64, slope) * (1.0 - smoothstep(0.70, 0.94, slope)) * (1.0 - ramp);
-  col = mix(col, vec3(0.11, 0.11, 0.15), rimEdge * (uCel > 0.5 ? 0.26 : 0.15));
+  // Crisp subtle comic ink contour accent ONLY along genuine sheer cliff rims
+  float rimEdge = smoothstep(0.56, 0.72, slope) * (1.0 - smoothstep(0.78, 0.98, slope)) * (1.0 - ramp);
+  col = mix(col, vec3(0.11, 0.11, 0.15), rimEdge * (uCel > 0.5 ? 0.24 : 0.14));
 
   // Smooth per-pixel valley/gorge atmospheric mist in deep basins
-  float mistAmt = smoothstep(-16.0, -115.0, h) * 0.30;
+  float mistAmt = smoothstep(-18.0, -115.0, h) * 0.26;
   col = mix(col, uMistCol, mistAmt);
 
   // Premultiplied alpha output for fast hardware Canvas2D composite
@@ -571,7 +544,7 @@ void main() {
   function createHeightTexture(gl, lf) {
     const N = lf.gridN;
     const px = new Uint8Array(N * N * 4);
-    const heights = lf.heights;
+    const heights = lf.procHeights || lf.heights;
     const rFlags = lf.rampFlags;
     const sFlags = lf.stairFlags;
     for (let i = 0; i < N * N; i++) {
@@ -679,7 +652,7 @@ void main() {
   }
 
   /**
-   * Renders all visible relief chunks as true 3D perspective-displaced WebGL2 heightfield meshes
+   * Renders all visible procedural relief chunks as 3D perspective-displaced WebGL2 heightfield meshes
    * and composites the frame cleanly onto the main 2D canvas in a single drawImage call.
    */
   function drawTerrain3D(target, biome, viewBounds, camState, lightState, chunkTexLookup, envCtx) {
@@ -710,8 +683,10 @@ void main() {
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
         const lf = H.getChunkLandforms(b, cx, cy, envCtx);
-        if (!lf.hasRelief) continue;
-        if (b === 3 && lf.maxZ <= 2.5) continue; // Biome 3 deep canyons owned by CANYON3D
+        const hasProc = lf.hasProcRelief !== undefined ? lf.hasProcRelief : lf.hasRelief;
+        if (!hasProc) continue;
+        const pMax = lf.procMaxZ !== undefined ? lf.procMaxZ : lf.maxZ;
+        if (b === 3 && pMax <= 2.5) continue; // Biome 3 deep canyons owned by CANYON3D
         const albCanvas = typeof chunkTexLookup === 'function' ? chunkTexLookup(cx, cy) : null;
         visibleChunks.push({ cx, cy, lf, albCanvas });
       }
@@ -719,7 +694,7 @@ void main() {
 
     if (visibleChunks.length === 0) {
       T3D.lastActive = Boolean(T3D.gl && !T3D.failed);
-      return true; // Flat core (e.g. downtown city): 0 GPU draw calls & zero extra WebGL2 context overhead!
+      return true; // Flat/legacy-authored area (e.g. Stick City downtown): 0 GPU draw calls & zero extra WebGL2 overhead!
     }
 
     if (!initTerrain3D()) return false;
@@ -831,7 +806,8 @@ void main() {
 
     const envCtx = opts && opts.envCtx ? opts.envCtx : undefined;
     const lf = H.getChunkLandforms(b, cx, cy, envCtx);
-    if (!lf.hasRelief) {
+    const hasProc = lf.hasProcRelief !== undefined ? lf.hasProcRelief : lf.hasRelief;
+    if (!hasProc) {
       return { baked: false, contourSegments: 0, scarpCount: 0, stairCount: 0 };
     }
 
@@ -849,7 +825,9 @@ void main() {
     const style = getStyle(b);
     const gridN = lf.gridN;
     const step = lf.gridStep;
-    const heights = lf.heights;
+    const heights = lf.procHeights || lf.heights;
+    const minZVal = lf.procMinZ !== undefined ? lf.procMinZ : lf.minZ;
+    const maxZVal = lf.procMaxZ !== undefined ? lf.procMaxZ : lf.maxZ;
     const rampFlags = lf.rampFlags;
     const stairFlags = lf.stairFlags;
     const cells = gridN - 1; // 48
@@ -968,8 +946,8 @@ void main() {
       }
 
       // PASS B: Crisp Marching-Squares Iso-Contours (Δz = 20)
-      const firstLevel = Math.ceil((lf.minZ + 0.5) / CONTOUR_STEP) * CONTOUR_STEP;
-      const lastLevel = Math.floor((lf.maxZ - 0.5) / CONTOUR_STEP) * CONTOUR_STEP;
+      const firstLevel = Math.ceil((minZVal + 0.5) / CONTOUR_STEP) * CONTOUR_STEP;
+      const lastLevel = Math.floor((maxZVal - 0.5) / CONTOUR_STEP) * CONTOUR_STEP;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
@@ -1035,8 +1013,8 @@ void main() {
             ctx.moveTo(darkPts[i], darkPts[i + 1]);
             ctx.lineTo(darkPts[i + 2], darkPts[i + 3]);
           }
-          ctx.strokeStyle = rgbStr(20, 22, 30, isMajor ? 0.28 : 0.14);
-          ctx.lineWidth = isMajor ? 2.8 : 1.6;
+          ctx.strokeStyle = rgbStr(20, 22, 30, isMajor ? 0.22 : 0.10);
+          ctx.lineWidth = isMajor ? 2.4 : 1.4;
           ctx.stroke();
         }
 
@@ -1046,8 +1024,8 @@ void main() {
             ctx.moveTo(litPts[i], litPts[i + 1]);
             ctx.lineTo(litPts[i + 2], litPts[i + 3]);
           }
-          ctx.strokeStyle = rgbStr(style.rimLip[0], style.rimLip[1], style.rimLip[2], isMajor ? 0.34 : 0.18);
-          ctx.lineWidth = isMajor ? 2.0 : 1.2;
+          ctx.strokeStyle = rgbStr(style.rimLip[0], style.rimLip[1], style.rimLip[2], isMajor ? 0.28 : 0.14);
+          ctx.lineWidth = isMajor ? 1.8 : 1.1;
           ctx.stroke();
         }
       }
@@ -1060,16 +1038,16 @@ void main() {
           ctx.moveTo(seg.x1 - ox + seg.nx * 8, seg.y1 - oy + seg.ny * 8);
           ctx.lineTo(seg.x2 - ox + seg.nx * 8, seg.y2 - oy + seg.ny * 8);
         }
-        ctx.strokeStyle = 'rgba(12, 16, 24, 0.28)';
-        ctx.lineWidth = 9;
+        ctx.strokeStyle = 'rgba(12, 16, 24, 0.22)';
+        ctx.lineWidth = 7;
         ctx.stroke();
       }
 
-      // PASS D: Fast Stair Treads & Graded Ramps directly from precomputed rampFlags/stairFlags (0 analytical re-evals!)
-      if ((lf.stairs.length > 0 || lf.ramps.length > 0) && rampFlags) {
+      // PASS D: Canvas2D fallback stair treads (skipped in browser WebGL2 mode to avoid wavy contour rings in ch.tex)
+      if (!usedSmoothImg && (lf.stairs.length > 0 || lf.ramps.length > 0) && rampFlags) {
         const STAIR_STEP = 9;
-        const sFirst = Math.max(8, Math.ceil((lf.minZ + 4) / STAIR_STEP) * STAIR_STEP);
-        const sLast = Math.floor((lf.maxZ - 4) / STAIR_STEP) * STAIR_STEP;
+        const sFirst = Math.max(8, Math.ceil((minZVal + 4) / STAIR_STEP) * STAIR_STEP);
+        const sLast = Math.floor((maxZVal - 4) / STAIR_STEP) * STAIR_STEP;
         const riserPts = [];
         const nosingPts = [];
 
@@ -1602,7 +1580,8 @@ void main() {
       for (let cy = cy0; cy <= cy1; cy++) {
         for (let cx = cx0; cx <= cx1; cx++) {
           const lf = H.getChunkLandforms(b, cx, cy, envCtx);
-          if (!lf.hasRelief) continue;
+          const hasProc = lf.hasProcRelief !== undefined ? lf.hasProcRelief : lf.hasRelief;
+          if (!hasProc) continue;
 
           const key = `${b}:${cx}:${cy}:${sunAngleQuant}`;
           let tile = sunShadeCache.get(key);
@@ -1615,7 +1594,7 @@ void main() {
             if (tctx) {
               const img = tctx.createImageData(cells, cells);
               const data = img.data;
-              const heights = lf.heights;
+              const heights = lf.procHeights || lf.heights;
               const gridN = lf.gridN;
               const invStep = 1 / lf.gridStep;
               for (let gy = 0; gy < cells; gy++) {
@@ -1704,7 +1683,7 @@ void main() {
       };
     }
 
-    // Fast skip when all visible chunks are strictly flat (0 ms on flat downtown city!)
+    // Fast skip when all visible chunks have zero procedural relief (0 ms on flat/authored downtown city!)
     const cx0 = Math.floor(vL / H.CHUNK_W);
     const cx1 = Math.floor(vR / H.CHUNK_W);
     const cy0 = Math.floor(vT / H.CHUNK_W);
@@ -1713,7 +1692,8 @@ void main() {
     if (envCtx && envCtx.cacheKey) {
       for (let cy = cy0; cy <= cy1 && !anyRelief; cy++) {
         for (let cx = cx0; cx <= cx1; cx++) {
-          if (H.getChunkLandforms(b, cx, cy, envCtx).hasRelief) {
+          const lf = H.getChunkLandforms(b, cx, cy, envCtx);
+          if (lf.hasProcRelief !== undefined ? lf.hasProcRelief : lf.hasRelief) {
             anyRelief = true;
             break;
           }
@@ -1821,14 +1801,16 @@ void main() {
       for (let cy = cy0; cy <= cy1; cy++) {
         for (let cx = cx0; cx <= cx1; cx++) {
           const lf = H.getChunkLandforms(b, cx, cy, envCtx);
-          if (lf.minZ >= -24) continue;
+          const minZVal = lf.procMinZ !== undefined ? lf.procMinZ : lf.minZ;
+          if (minZVal >= -24) continue;
 
           const ox = cx * H.CHUNK_W;
           const oy = cy * H.CHUNK_W;
           const step = lf.gridStep * 4;
+          const heights = lf.procHeights || lf.heights;
           for (let gy = 0; gy < lf.gridN - 1; gy += 4) {
             for (let gx = 0; gx < lf.gridN - 1; gx += 4) {
-              const z = lf.heights[gy * lf.gridN + gx];
+              const z = heights[gy * lf.gridN + gx];
               if (z >= -25) continue;
               const mistAlpha = clamp((-z - 25) / 160, 0, 0.16);
               ctx.fillStyle = rgbStr(mistCol[0], mistCol[1], mistCol[2], mistAlpha);

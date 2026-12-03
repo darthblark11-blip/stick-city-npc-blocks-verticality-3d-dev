@@ -1586,9 +1586,15 @@ const NM0_ACTIVE_GROUP=20;
 const NM0_TOWER_INITIAL=NM0_ACTIVE_GROUP, NM0_GATE_COUNTED_INITIAL=NM0_ACTIVE_GROUP, NM0_GREY_INITIAL=NM0_ACTIVE_GROUP;
 const NM0_REINFORCEMENT_AERIAL_CHANCE=.05, NM0_RESTORE_AERIAL_SHARE=.04;
 function spawnNm0OpeningFlank(x, y, aerialY, standard, heavy, aerial) {
-  for(let i=0;i<standard;i++)enemiesList.push(newHostileCharacter(x+random(-250,250),y+random(-50,50),'ARMORED_STANDARD'));
-  for(let i=0;i<heavy;i++)enemiesList.push(newHostileCharacter(x+random(-100,100),y+random(-50,50),'ARMORED'));
-  for(let i=0;i<aerial;i++)enemiesList.push(newHostileCharacter(x+random(-300,300),aerialY,'AERIAL'));
+  // Each body through the NM-0 arrival rule (see NM-0 ARRIVALS), so an
+  // opening wave fans in off screen instead of forming up in one knot.
+  const make = (px, py, type) => {
+    const raw = hostileSpawnPoint(px, py), p = nm0ArrivalPoint(raw.x, raw.y, type) || raw;
+    enemiesList.push(new Character(p.x, p.y, false, type));
+  };
+  for(let i=0;i<standard;i++)make(x+random(-250,250),y+random(-50,50),'ARMORED_STANDARD');
+  for(let i=0;i<heavy;i++)make(x+random(-100,100),y+random(-50,50),'ARMORED');
+  for(let i=0;i<aerial;i++)make(x+random(-300,300),aerialY,'AERIAL');
 }
 let isHardMode = false, selectingDifficulty = false, pendingLevel = 1, pendingStoryMode = false;
 let levelSelectStory = false;   // debug: numbered level shortcuts launch story mode
@@ -5990,6 +5996,10 @@ function smooth01(t) { return t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t); }
 
 // Height of the ground under a point, in world units.
 function _elevProtectedFlatFactor(bm, wx, wy) {
+  // Biome 1 (Stick City) is a gridded paved metropolis with its own authored
+  // CITY_DOWNTOWN_RELIEF hills, CIVICTERRACE plazas, canals, and unique NPC blocks.
+  // Never spawn procedural wilderness rock cliffs, block craters, or stairs inside it.
+  if (bm === 1) return 0;
   let factor = 1;
   if (typeof outpostFortDefs === 'function' && typeof FORT_HALF_W !== 'undefined') {
     const forts = outpostFortDefs(bm, true);
@@ -6004,12 +6014,7 @@ function _elevProtectedFlatFactor(bm, wx, wy) {
   if (factor > 0 && typeof nearAnchor === 'function' && nearAnchor(bm, wx, wy, 260)) {
     return 0;
   }
-  if (bm === 1 && factor > 0) {
-    const distStreetX = Math.abs(wx - Math.round(wx / CHUNK_W) * CHUNK_W);
-    const distStreetY = Math.abs(wy - Math.round(wy / CHUNK_W) * CHUNK_W);
-    const dStreet = Math.min(distStreetX, distStreetY);
-    if (dStreet < 245) factor = Math.min(factor, smooth01((dStreet - 135) / 110));
-  } else if (bm === 2 && factor > 0 && typeof woodHasTrunk === 'function') {
+  if (bm === 2 && factor > 0 && typeof woodHasTrunk === 'function') {
     const cx = Math.floor(wx / CHUNK_W), cy = Math.floor(wy / CHUNK_W);
     for (let col = cx - 1; col <= cx + 1; col++) {
       if (woodHasTrunk(2, col)) {
@@ -6655,6 +6660,7 @@ function drawDepthSorted() {
   }
   _standDecor.length = 0;
   masses.sort((p, q) => p._depthKey - q._depthKey);
+  profLap('dds.gather+sort');
 
   // Cast shade belongs to the floor. Keep it below actors, then depth-sort
   // rooted bark with feet while the raised foliage waits for the upper pass.
@@ -6673,6 +6679,7 @@ function drawDepthSorted() {
     // Trees off the screen toward the sun: their crown's shadow, nothing else.
     if (celTrees) for (let i = 0; i < _standShadow.length; i++) celTreeShadow(_standShadow[i], false);
   } finally { if (celTrees) celTreeShadowFlush(); _standShadow.length = 0; }
+  profLap('dds.treeShadows');
 
   const actors = _depthActors;
   drawFrontierCanyonRailShadows(window);
@@ -6687,7 +6694,9 @@ function drawDepthSorted() {
     try { drawBuildings(roofs, 0, roofs.length); } finally { _massPart = 0; }
     _depthSplitOn = true;
   }
+  profLap('dds.roofWalls');
   drawGroundBodyActors(actors);
+  profLap('dds.groundBodies');
   for (let i = 0; i < actors.length; i++) {
     const actor=actors[i];let depth=actor.y;
     // Standing upper bodies and raised guns clear these waist-high sacks.
@@ -6706,19 +6715,37 @@ function drawDepthSorted() {
     actor._depthKey=depth;
   }
   actors.sort((p, q) => p._depthKey - q._depthKey);
+  if (PLAYER3D_ATLAS_ON) { player3DPrepareAtlas(actors); profLap('dds.atlasPrepare'); }
   const previousBoxingPass = boxingBeginFigurePass(actors);
   try {
+    profLap('dds.actorDepth');
     let mi = 0;
+    const _pf = FrameProf.live;
     for (let ai = 0; ai < actors.length; ai++) {
       const ad = actors[ai]._depthKey;
       const start = mi;
       while (mi < masses.length && masses[mi]._depthKey <= ad) mi++;
-      if (mi > start) { drawMassRun(masses, start, mi); celFigureWallFlush(masses[mi - 1]._depthKey); }
-      canyon3dShowActor(actors[ai]);
-      boxingFlushFigureOverlays(actors[ai]);
+      if (_pf) {
+        let t = _profNow();
+        if (mi > start) {
+          drawMassRun(masses, start, mi);
+          let t2 = _profNow(); profSub('dds.masses', t2 - t); t = t2;
+          celFigureWallFlush(masses[mi - 1]._depthKey);
+          t2 = _profNow(); profSub('dds.wallFlush', t2 - t); t = t2;
+        }
+        canyon3dShowActor(actors[ai]);
+        boxingFlushFigureOverlays(actors[ai]);
+        profSub('dds.actor:' + (actors[ai].isPlayer ? 'PLAYER' : (actors[ai].eType || actors[ai].constructor && actors[ai].constructor.name || '?')), _profNow() - t);
+        profSub('dds.actorAll', _profNow() - t);
+      } else {
+        if (mi > start) { drawMassRun(masses, start, mi); celFigureWallFlush(masses[mi - 1]._depthKey); }
+        canyon3dShowActor(actors[ai]);
+        boxingFlushFigureOverlays(actors[ai]);
+      }
     }
     if (mi < masses.length) drawMassRun(masses, mi, masses.length);
     celFigureWallFlush(Infinity);
+    profLap('dds.interleave');
     // Roofs last: over everybody, and over the props that stand under an eave.
     if (roofs.length) {
       _depthSplitOn = false;
@@ -6740,6 +6767,7 @@ function drawDepthSorted() {
       _massPart = 2;
       try { drawBuildings(roofs, 0, roofs.length); } finally { _massPart = 0; }
     }
+    profLap('dds.roofs');
   } finally {
     _depthSplitOn = false; _massPart = 0;
     _cfsJobN = 0;
@@ -7645,9 +7673,16 @@ function drawBuildings(list, i0, i1) {
       _wallPaint = null;
     }
   };
+  // Each building's time, by kind and part (bld.walls.city, ...), for the
+  // graphics report. The wall blood closed at the top of the next record is
+  // its own building's.
+  const _bp = FrameProf.live;
+  let _bk = null, _bt = 0;
   for (let _i = _lo; _i < _hi; _i++) { let b = _arr[_i];
     _lgClose();
+    if (_bp && _bk) { const t = _profNow(); profSub(_bk, t - _bt); _bk = null; }
     if (!inView(b.x, b.y, Math.max(b.w || 0, b.h || 0) + 150)) continue;
+    if (_bp) { _bk = 'bld.' + (_massPart === 1 ? 'walls.' : _massPart === 2 ? 'roofs.' : 'whole.') + buildingProfKind(b); _bt = _profNow(); }
     if (b.isFrontierCanyonRail) { drawFrontierCanyonRail(b); continue; }
     if (b.isBiomeProp) continue; // drawn by drawBiomeProps()
     // A trunk is a collision volume so you cannot walk through a tree. The
@@ -9660,6 +9695,21 @@ function drawBuildings(list, i0, i1) {
     pop();   // closes the roof translate — see massLean()
   }
   _lgClose();
+  if (_bp && _bk) profSub(_bk, _profNow() - _bt);
+}
+function buildingProfKind(b) {
+  if (b.isFrontierCanyonRail) return 'rail';
+  if (b.frontierDesign) return 'frontier';
+  if (b.undergroundWall || b.undergroundProp || b.undergroundGate) return 'underground';
+  if (b.hqWall || b.hqProp) return 'hq';
+  if (b.forestHuntingLodge) return 'lodge';
+  if (b.isGovFortress || b.isGiantBarrier) return 'slab';
+  if (b.isSandbagWall) return 'sandbags';
+  if (b.isUBarrier) return 'barrier';
+  if (b.isHouse) return 'house';
+  if (b.isTower) return 'tower';
+  if (b.isBlockBuilding) return typeof CityBuildings3D === 'object' && CityBuildings3D && typeof celCityBlock === 'function' && celCityBlock(b) ? 'cityKit' : 'block';
+  return 'other';
 }
 
 
@@ -10409,6 +10459,7 @@ function clearAllBlood() {
         bloodBytes -= bloodSurfaceBytes(bloodChunks[key].pg);
         bloodSurfaces--;
         bloodChunks[key].pg.remove();   // Destroys the p5.Graphics object
+        _fluidDirtyChunks.delete(bloodChunks[key]);
         delete bloodChunks[key];
         delete bloodChunkUse[key];
     }
@@ -10465,10 +10516,160 @@ function noteFrameFault(where, err) {
   if (typeof console !== 'undefined' && console.warn) console.warn('frame fault in ' + where, err);
 }
 
+// ###########################################################################
+//  FRAME PROFILER
+//  Where a slow frame actually goes, so a stress test can be read instead of
+//  guessed at. The scene is cut into consecutive laps (one performance.now()
+//  each) and the per-unit AI is timed per unit type. Every PROF_WINDOW frames
+//  the sums are averaged into FrameProf.report, which the graphics diagnostics
+//  report carries as `frame`. A few dozen clock reads a frame: well under a
+//  tenth of a millisecond. ?prof=0 switches it off.
+// ###########################################################################
+const PROF_WINDOW = 120;
+const FrameProf = {
+  on: !(typeof location !== 'undefined' && /[?&]prof=0\b/.test(location.search || '')),
+  last: 0, live: false,
+  acc: Object.create(null),
+  ai: Object.create(null), aiN: Object.create(null),
+  sub: Object.create(null), subN: Object.create(null),
+  frames: 0, dtAcc: 0, worst: 0,
+  report: null,
+  benchBest: Infinity, benchBase: [], started: 0,
+};
+// THERMAL THROTTLING, MEASURED. A fixed piece of arithmetic, timed once a
+// window: the same work every time, so when it takes longer the CPU itself
+// got slower -- a phone clocking down as it heats up, not the game doing
+// more. `throttle` is this window's time over the fastest seen this session.
+let _profBenchSink = 0;
+// Measured as work done in a fixed 0.8 ms, not time for a fixed job: the
+// browser rounds its clock to 0.1 ms, and a short job's time is mostly that
+// rounding (a 0.1 vs 0.4 ms reading is not a 4x slowdown). Returns the time
+// one block of 2000 steps takes, averaged over everything done in the window.
+function profCpuBench() {
+  let acc = 0, blocks = 0;
+  const t0 = _profNow();
+  let t = t0;
+  do {
+    for (let i = 1; i <= 2000; i++) acc += Math.sqrt(i + blocks) * ((i & 7) - 3.5);
+    blocks++;
+    if ((blocks & 15) === 0) t = _profNow();
+  } while (t - t0 < 0.8 && blocks < 2000);
+  t = _profNow();
+  _profBenchSink = acc;
+  return blocks > 0 && t > t0 ? (t - t0) / blocks * 100 : 0;   // ms per 100 blocks
+}
+const _profNow = (typeof performance !== 'undefined' && performance.now) ? () => performance.now() : () => Date.now();
+function profStart() {
+  if (!FrameProf.on) return;
+  FrameProf.live = true;
+  FrameProf.last = _profNow();
+}
+function profLap(name) {
+  if (!FrameProf.live) return;
+  const t = _profNow();
+  FrameProf.acc[name] = (FrameProf.acc[name] || 0) + (t - FrameProf.last);
+  FrameProf.last = t;
+}
+function profAI(type, ms) {
+  FrameProf.ai[type] = (FrameProf.ai[type] || 0) + ms;
+  FrameProf.aiN[type] = (FrameProf.aiN[type] || 0) + 1;
+}
+// A breakdown INSIDE a lap (one actor's draw, one kind of mass): reported on
+// its own, never added into the lap sums.
+function profSub(name, ms) {
+  if (!FrameProf.live) return;
+  FrameProf.sub[name] = (FrameProf.sub[name] || 0) + ms;
+  FrameProf.subN[name] = (FrameProf.subN[name] || 0) + 1;
+}
+// The HUD's own pieces (reported as hud.*): time since the last mark. The
+// scene's laps have closed by then, so these go straight into the sums.
+function hudLap(name) {
+  const P = FrameProf;
+  if (!P.sceneEnd) return;
+  const t = _profNow(), k = 'hud.' + name;
+  P.sub[k] = (P.sub[k] || 0) + (t - (P.hudT || P.sceneEnd));
+  P.subN[k] = (P.subN[k] || 0) + 1;
+  P.hudT = t;
+}
+function profEndFrame() {
+  if (!FrameProf.live) return;
+  FrameProf.live = false;
+  FrameProf.sceneEnd = _profNow(); FrameProf.hudT = 0;
+  const P = FrameProf;
+  const dt = (typeof deltaTime === 'number' && deltaTime > 0 && deltaTime < 1000) ? deltaTime : 16.7;
+  P.frames++; P.dtAcc += dt; if (dt > P.worst) P.worst = dt;
+  if (P.frames < PROF_WINDOW) return;
+  const n = P.frames, r = (v) => Math.round(v * 100) / 100;
+  const sections = {};
+  let sum = 0;
+  for (const k in P.acc) { sections[k] = r(P.acc[k] / n); sum += P.acc[k] / n; }
+  const aiByType = [];
+  for (const k in P.ai) aiByType.push({ type: k, ms: r(P.ai[k] / n), perFrame: r(P.aiN[k] / n) });
+  aiByType.sort((a, b) => b.ms - a.ms);
+  const subsections = {};
+  for (const k in P.sub) subsections[k] = { ms: r(P.sub[k] / n), perFrame: r(P.subN[k] / n) };
+  // What drawing a figure costs outside its pose, its shadow and its 3D draw:
+  // the 2D work around the model (guns, flashes, bars, overlays).
+  if (P.sub['dds.actorAll'] !== undefined) {
+    let named = 0;
+    for (const k of ['actor.pose', 'actor.shadow', 'actor.draw', 'actor.prelude', 'actor.hair', 'actor.weaponFx', 'actor.wading']) named += P.sub[k] || 0;
+    const other = (P.sub['dds.actorAll'] - named) / n;
+    subsections['actor.other'] = { ms: r(Math.max(0, other)), perFrame: r((P.subN['dds.actorAll'] || 0) / n) };
+  }
+  let hostile = 0, friendly = 0, civ = 0;
+  const kinds = {};
+  for (const e of enemiesList) {
+    if (!e || e.dead || e.hp <= 0) continue;
+    if (e.isCityCivilian) civ++; else if (e.isFriendly) {
+      friendly++;
+      const k = (e.isMilitary ? 'military' : e.isRecruit ? 'recruit' : e.isOutpostGarrison ? 'garrison' : e.isNeutral ? 'neutral' : 'other') +
+        (e.baseState ? ':' + e.baseState : '') + (e.isUnarmed || e.isArmed === false ? ':unarmed' : '');
+      kinds[k] = (kinds[k] || 0) + 1;
+    } else hostile++;
+  }
+  const avg = P.dtAcc / n;
+  const bench = profCpuBench();
+  // Baseline: the median of the session's first five readings, when the
+  // phone is as cool as it will be. The single fastest reading was one lucky
+  // outlier away from calling a normal phone "4x throttled".
+  if (bench > 0 && P.benchBase.length < 5) {
+    P.benchBase.push(bench);
+    const sorted = P.benchBase.slice().sort((a, b) => a - b);
+    P.benchBest = sorted[(sorted.length - 1) >> 1];
+  }
+  if (!P.started) P.started = _profNow();
+  P.report = {
+    fps: r(1000 / avg), frameMs: r(avg), worstMs: r(P.worst),
+    // Raw: the same work every window, so a hot, clocked-down CPU reads higher.
+    // (A ratio against the session's own early readings measured those
+    // readings -- taken while the game was still loading -- not the heat.)
+    cpuBenchMs: r(bench),
+    minutesPlayed: r((_profNow() - P.started) / 60000),
+    measuredMs: r(sum), unmeasuredMs: r(avg - sum),
+    sections, subsections, aiByType: aiByType.slice(0, 10),
+    counts: { hostile, friendly, friendlyKinds: kinds, cityCivilians: civ, allyReserve: typeof allyReserveCount === 'number' ? allyReserveCount : 0,
+              nm0: typeof nm0SpreadStats === 'function' ? nm0SpreadStats() : null,
+              stage: typeof stageStats === 'function' ? stageStats() : null,
+              townCitizens: typeof townCitizens !== 'undefined' ? townCitizens.length : 0,
+              bullets: bullets.length, particles: particles.length, corpses: corpses.length,
+              pushActors: typeof _pushActors !== 'undefined' ? _pushActors.length : 0 },
+  };
+  for (const k in P.acc) P.acc[k] = 0;
+  for (const k in P.ai) { P.ai[k] = 0; P.aiN[k] = 0; }
+  for (const k in P.sub) { P.sub[k] = 0; P.subN[k] = 0; }
+  P.frames = 0; P.dtAcc = 0; P.worst = 0;
+}
+
 function draw() {
   handleControllerUIInput();
   drawGameFrame();
   drawControllerUIFocus();
+  // Everything after the scene -- HUD, menus, sticks -- counted as its own
+  // lap, so what is left of the frame is the browser and the GPU.
+  if (FrameProf.sceneEnd) {
+    FrameProf.acc.hud = (FrameProf.acc.hud || 0) + (_profNow() - FrameProf.sceneEnd);
+    FrameProf.sceneEnd = 0;
+  }
 }
 function drawGameFrame() {
   updateUndergroundRoute(typeof deltaTime==='number'?deltaTime:16.67);
@@ -10927,6 +11128,7 @@ viewBottom = camY + height / zoom + shakePad;
 
   // Residency first: chunk loads and evictions rewrite buildings[], so culling
   // before them would cull against a list that is about to be replaced.
+  profStart();
   manageChunkMemory();
   updateActiveWorld();
   // The clock advances before anything reads it, so the sun and the directive
@@ -10940,6 +11142,7 @@ viewBottom = camY + height / zoom + shakePad;
   // decided once here rather than by each citizen on its own.
   if (typeof updateBuildCrews === 'function' && doTick) updateBuildCrews();
   if (typeof updateBuildPlacement === 'function') updateBuildPlacement();
+  profLap('world');
   if (BIOME_ACTIVE) biomeBackground();
   else if (currentLevel === 1) background(45, 110, 45);
   else if (currentLevel === 2) background(20, 25, 40);
@@ -10984,7 +11187,9 @@ viewBottom = camY + height / zoom + shakePad;
   }
  
   // RENDER MASTER LAYER
+  profLap('background');
   drawGround();
+  profLap('ground');
   if(currentLevel===9){occultUpdateWorld(doTick?deltaTime:0);occultDrawGroundEffects();}
   drawBuildingPads();
   drawGroundLots();
@@ -11000,12 +11205,18 @@ viewBottom = camY + height / zoom + shakePad;
   // whoever is crossing.
   if (BIOME_ACTIVE) drawBiomeDecks();
   drawShovelExcavationGround();
-  updateBloodPools();
-  drawBloodChunks();
+  { const t0 = FrameProf.live ? _profNow() : 0;
+    updateBloodPools();
+    const t1 = t0 ? _profNow() : 0;
+    drawBloodChunks();
+    if (t0) { profSub('blood.update', t1 - t0); profSub('blood.draw', _profNow() - t1); } }
+  profLap('blood');
 
   if (typeof updateSludges === 'function') updateSludges();
   if (typeof updateWaterPuddles === 'function') updateWaterPuddles(); 
+  profLap('sludge+puddles');
   updateCorpses(); 
+  profLap('corpses');
 
   // PROLOGUE CUTSCENE (LEVEL 0)
     if (currentLevel === 0 && prologuePhase === 1) {
@@ -11086,8 +11297,10 @@ viewBottom = camY + height / zoom + shakePad;
    // knocked-out bodies underneath them. Aircraft have their own upper pass.
    _legacyActorsQueued = !_depthOn;
    if (player.hp > 0) { if (!isWin && doTick) player.updatePlayer(); if(player.hp>0&&!player.dead)actorShow(player); } else if (!isWin && !isDead) { playerRespawnTimer--; if (playerRespawnTimer <= 0) { isDead = true; } }
+  profLap('player');
   updateForestBrushInteractions();
   updateEntities();
+  profLap('ent.upkeep');
   if (currentLevel === 8) {
     updateNM0Scientists();
     for (const scientist of nm0Scientists) if (inView(scientist.x, scientist.y, 100)) actorShow(scientist);
@@ -11123,7 +11336,9 @@ viewBottom = camY + height / zoom + shakePad;
     drawFrontierBountyWorld();
   }
   
+  profLap('citizens+wildlife');
   if (typeof drawBuildingShadows === 'function') drawBuildingShadows();
+  profLap('buildingShadows');
   if (_depthOn) {
     // Masses and characters in one pass, ordered by where each of them touches
     // the ground. See the DEPTH SORTING block.
@@ -11134,6 +11349,7 @@ viewBottom = camY + height / zoom + shakePad;
     if (BIOME_ACTIVE) drawBiomeProps();
   }
 
+  profLap('drawActors+buildings');
   if (BIOME_ACTIVE && currentBiome === 3) drawFrontierDecksOverhead();
   if (typeof drawParkingCars === 'function') drawParkingCars();
   if(currentLevel===8){drawHQBranchDoors();drawNM0OfficeDoors();}
@@ -11167,10 +11383,12 @@ viewBottom = camY + height / zoom + shakePad;
   if(currentLevel===9)occultDrawProjectiles();
   if (BIOME_ACTIVE && currentBiome === 2) drawForestWildlifeAirborne();
 
+  profLap('pickups+airborne');
   if (typeof updateFires === 'function') updateFires();
   updateBullets(); updateGrenades(); if (typeof updatePlayerGrenades === 'function') updatePlayerGrenades(); if (typeof updatePlayerFlasks === 'function') updatePlayerFlasks(); updateParticles(); if (typeof updateLightnings === 'function') updateLightnings(); updateOrbs(); if (typeof updateShockwaves === 'function') updateShockwaves();
   boxingAdvanceContactEffects(_boxingWorldEffects, doTick ? deltaTime : 0);
   boxingDrawContactEffects(_boxingWorldEffects);
+  profLap('bullets+particles');
 
   // Weather particles live in world space so they parallax with the camera
   if (BIOME_ACTIVE || currentLevel === 9) { drawNightLights(); if (BIOME_ACTIVE && weather) weather.drawWorld(); }
@@ -11179,6 +11397,7 @@ viewBottom = camY + height / zoom + shakePad;
   // screen HUD that confirms it.
   if (typeof drawBuildGhost === 'function') drawBuildGhost();
   pop();
+  profLap('lamps+weather');
 
   // Lighting first: the rig multiplies the finished world, so a lamp's pool
   // survives instead of being painted over by the darkness. Haze goes on top
@@ -11190,7 +11409,9 @@ viewBottom = camY + height / zoom + shakePad;
   // down, the canvas rig runs instead and nothing else in the frame changes.
   if (BIOME_ACTIVE || currentLevel===9) {
     if (!(typeof glRigFrame === 'function' && glRigFrame())) drawLightPass();
+    profLap('lighting');
     if(BIOME_ACTIVE)drawBiomeScreenLayer();
+    profLap('screenLayer');
   }
 
   } catch (_sceneErr) {
@@ -11198,6 +11419,7 @@ viewBottom = camY + height / zoom + shakePad;
     unwindFrameStack(_sceneDepth);
     resetMatrix();
   }
+  profEndFrame();
 
 
   // SCREEN UI
@@ -11430,14 +11652,19 @@ viewBottom = camY + height / zoom + shakePad;
           // This is the sector's own beat, and it outranks any gate ambush that
           // got folded into it -- clearing the merged field ends the level.
           window.ambushKind = "TOWER";
+          // In Stick City the group comes at the player out of the streets
+          // round them, not in one body through the gate.
+          nm0SpreadOpening(NM0_TOWER_INITIAL);
 
           inTownCutscene = false; 
           markStoryBeat("L" + currentLevel + "_TOWN");
           objectiveTimer = 360; 
           streakMsgTimer = 120;
           
-          for (let e of enemiesList) { 
-              if (!e.isFriendly && !independentCityRookie(e)) { e.state = "CHASE"; e.loseSightTimer = 999; }
+          // In Stick City's spread fight nobody else is told: the city's own
+          // soldiers find the player by seeing or hearing him.
+          for (let e of enemiesList) {
+              if (!e.isFriendly && !independentCityRookie(e) && (e.isAmbush || !nm0Fronts) && !stealthKeepsPerception(e)) { e.state = "CHASE"; e.loseSightTimer = 999; }
           }
       }
 
@@ -11503,13 +11730,8 @@ viewBottom = camY + height / zoom + shakePad;
       fill(255); textAlign(CENTER); textSize(14); text(connectedGamepad() ? "[ A TO CONTINUE ]" : "[ TAP TO CONTINUE ]", width / 2, height - 40);
   }
 
-  // Personalized enemy 3D emoji popups — anchored slightly behind and above
-  // each enemy's model when they come into camera view (after lighting so night
-  // stays crisp, and before HUD/joysticks so UI panels stay on top).
-  if (!inCutscene && typeof drawHudEnemyEdgePopup === 'function' && typeof hudHeadContext === 'function' &&
-      hudHeadContext() && typeof drawingContext !== 'undefined') {
-    drawHudEnemyEdgePopup(drawingContext);
-  }
+  // (The enemy emoji heads are drawn at the very end of the frame, over the
+  // whole HUD -- see the bottom of drawGameFrame.)
 
   // Objective banner for the authored story sectors. Keyed off the story arc,
   // not the map: Stick City keeps its authored geometry forever, but once its
@@ -11541,12 +11763,16 @@ viewBottom = camY + height / zoom + shakePad;
     resetGamepadCombatInput(pad); resetGamepadSquadCommands(pad);
     endStanceHold('PAD', false);
   }
+  hudLap('cutscenes');
   if (!isDead && !isWin && !inCutscene && !isPaused) { handleTouches(); handleGamepad(); handleDesktop(); }
+  hudLap('input');
   if (window.showOnScreenControls && !isWin && !isDead && !inCutscene && !isPaused) drawJoysticks();
+  hudLap('joysticks');
   
   if (!isDead && !isWin && !killcamMode && !inCutscene && prologuePhase !== 7 && upstairsPhase === 0 && !window.inNM0SecretOverlay) {
       if (currentLevel !== 0 || (inUpstairsRoom && dist(player.x, player.y, 150, 0) >= 80 && dist(player.x, player.y, 0, -200) >= 120 && dist(player.x, player.y, 0, 250) >= 80)) drawUI();
       else if (!inUpstairsRoom && dist(player.x, player.y, -400, 0) >= 80) drawUI();
+      hudLap('drawUI');
       if (BIOME_ACTIVE && currentBiome === 2) drawForestHuntingHud();
       if (BIOME_ACTIVE && currentBiome === 1) {
         drawStreetThugHud();
@@ -12240,14 +12466,27 @@ if (swordPickedUp || window.pickaxeOwned || window.shovelOwned) {
       }
   }
 
+  hudLap('levelHuds+menus');
   drawUndergroundRouteHud();
 
   // Chunk streaming telemetry (toggle with window.showChunkDebug = true)
   drawBiomeHud();
   if (typeof drawBuildHud === 'function') drawBuildHud();
+  hudLap('route+biome+build');
+
+  // Personalized enemy 3D emoji popups — anchored slightly behind and above
+  // each enemy's model, or pinned to the screen's edge, larger, for one off
+  // screen with eyes on the player. Over EVERYTHING else: the health bar, the
+  // joysticks and the rest of the HUD.
+  if (!inCutscene && typeof drawHudEnemyEdgePopup === 'function' && typeof hudHeadContext === 'function' &&
+      hudHeadContext() && typeof drawingContext !== 'undefined') {
+    drawHudEnemyEdgePopup(drawingContext);
+  }
+  hudLap('emojiHeads');
 
   // Travel extraction cinematic — drawn last so it covers all other layers
   updateExtraction();
+  hudLap('extraction');
 }
 
 
@@ -14197,7 +14436,10 @@ function deployActiveMilitary(males, females) {
 function liveMilitaryRoster() {
     return enemiesList.filter(e => e && e.isFriendly && e.isMilitary && !e.dead && e.hp > 0).map(e => ({
         home: e.escortHome !== undefined ? e.escortHome : (window.escortHome || POP_POOL),
-        sex: militarySex(e), hp: e.hp, maxHp: e.maxHp, x: e.x, y: e.y, fortressMilitary: !!e.isFortressMilitary
+        // A reserve is parked off the map; on the roster it is with the player.
+        sex: militarySex(e), hp: e.hp, maxHp: e.maxHp,
+        x: e._reserve && player ? player.x : e.x, y: e._reserve && player ? player.y : e.y,
+        fortressMilitary: !!e.isFortressMilitary
     }));
 }
 function spawnPendingMilitary() {
@@ -14382,7 +14624,95 @@ function resumeGateOverworld() {
 }
 // Far-away reserves arrive off screen around the pursued player. Existing
 // bodies walk there with their normal movement/collision/LOS; none teleport.
+// ###########################################################################
+// NM-0 ARRIVALS: WHERE AN AMBUSH'S BODIES ARE MADE
+//
+// Every NM-0 reinforcement -- a fort's muster, an outpost's waves, a breached
+// gate's garrison, level 4's greys -- used to appear at one muster point and
+// its two flanks, or at the first clear spoke of a ring round the player. A
+// muster ahead of the player put the whole wave on screen in one knot.
+//
+// One rule for all of them now. The authored point is kept when it is off
+// screen, not ahead of the player, and not on top of the last few arrivals.
+// Otherwise the body arrives just past the screen's edge, in whichever
+// direction has the fewest NM-0 already about and the fewest recent
+// arrivals, away from where the player faces and walks, leaning toward the
+// muster's own side -- so a wave fans in round the fight instead of
+// marching into view down one street. ?nm0arrive=0 restores the old points.
+// ###########################################################################
+const NM0_ARRIVE_ON = !(typeof location !== 'undefined' && /[?&]nm0arrive=0\b/.test(location.search || ''));
+const NM0_ARRIVE_SECTORS = 16, NM0_ARRIVE_FRONT = Math.cos(70 * Math.PI / 180);
+const NM0_ARRIVE_GAP = 170, NM0_ARRIVE_MEMORY = 240;   // spacing; frames remembered
+const _nm0Arrivals = [];
+function nm0ArriveFacing() {
+  const out = [player.aimAngle || 0];
+  if (player.isMoving && Number.isFinite(player.moveAngle)) out.push(player.moveAngle);
+  return out;
+}
+// Ahead of the player: within the cone he faces or walks into, near enough
+// to walk into view.
+function nm0ArriveAhead(x, y, facing) {
+  const dx = x - player.x, dy = y - player.y, d = Math.hypot(dx, dy) || 1;
+  if (d > nm0ViewReach() + 1400) return false;
+  return facing.some(a => (dx * Math.cos(a) + dy * Math.sin(a)) / d > NM0_ARRIVE_FRONT);
+}
+function nm0ArriveGround(x, y, type) {
+  if (sealedSector && currentLevel === 1 && (!insideSector(x, y, 120) || hostileSpawnExcluded(1, x, y, 60))) return false;
+  if (currentLevel === 3 && typeof frontierCanyonSpawnSafe === 'function' && !frontierCanyonSpawnSafe(x, y)) return false;
+  if (type !== 'AERIAL' && buildings.some(b => !b.noClip && !b.isPalm && !b.isAlienPlant &&
+      !b.isEnergyPole && (!b.isGrassLot || b.isPond) &&
+      Math.abs(x - b.x) < (b.w || 0) / 2 + 34 && Math.abs(y - b.y) < (b.h || 0) / 2 + 34)) return false;
+  if (parkingCars.some(c => c.hp > 0 && Math.abs(x - c.x) < 64 && Math.abs(y - c.y) < 84)) return false;
+  return true;
+}
+function nm0ArriveCrowded(x, y) {
+  for (const a of _nm0Arrivals) if ((a.x - x) ** 2 + (a.y - y) ** 2 < NM0_ARRIVE_GAP * NM0_ARRIVE_GAP) return true;
+  return false;
+}
+function nm0ArriveNote(p) {
+  while (_nm0Arrivals.length && (frameCount - _nm0Arrivals[0].f > NM0_ARRIVE_MEMORY || frameCount < _nm0Arrivals[0].f)) _nm0Arrivals.shift();
+  _nm0Arrivals.push({ x: p.x, y: p.y, f: frameCount });
+  return p;
+}
+// Where a body bound for (x, y) arrives; null if nowhere better was found.
+function nm0ArrivalPoint(x, y, type) {
+  if (!NM0_ARRIVE_ON || !player || !doTick && !started) return null;
+  while (_nm0Arrivals.length && (frameCount - _nm0Arrivals[0].f > NM0_ARRIVE_MEMORY || frameCount < _nm0Arrivals[0].f)) _nm0Arrivals.shift();
+  stageRect();
+  const facing = nm0ArriveFacing(), R = _stage.rect;
+  if (!stageOnScreen(x, y, 250) && !nm0ArriveAhead(x, y, facing) && !nm0ArriveCrowded(x, y) &&
+      Math.hypot(x - player.x, y - player.y) < 6000) return nm0ArriveNote({ x, y });
+  // Who is where already, by bearing from the middle of the view.
+  const n = NM0_ARRIVE_SECTORS, load = new Array(n).fill(0), sec = a => ((Math.floor((a + Math.PI) / (2 * Math.PI) * n) % n) + n) % n;
+  for (const e of enemiesList) if (e && !e.isFriendly && e.isAmbush && e.hp > 0 && !e.dead) {
+    const dx = e.x - R.cx, dy = e.y - R.cy;
+    if (dx * dx + dy * dy < 3200 * 3200) load[sec(Math.atan2(dy, dx))] += 1;
+  }
+  for (const a of _nm0Arrivals) load[sec(Math.atan2(a.y - R.cy, a.x - R.cx))] += 1.5;
+  const toward = Math.atan2(y - R.cy, x - R.cx), order = [];
+  for (let k = 0; k < n; k++) {
+    const a = -Math.PI + (k + .5) * 2 * Math.PI / n, ux = Math.cos(a), uy = Math.sin(a);
+    const front = facing.some(f => ux * Math.cos(f) + uy * Math.sin(f) > NM0_ARRIVE_FRONT);
+    const off = Math.abs(stageWrap(a - toward));
+    order.push({ a, score: (front ? 100 : 0) + load[k] * 2 + off * 1.2 + random() * .8 });
+  }
+  order.sort((u, v) => u.score - v.score);
+  for (const o of order) for (const extra of [0, 160, 320, 500]) for (const da of [0, .12, -.12]) {
+    const a = o.a + da, r = stageEdge(a) + 330 + extra + random(0, 80);
+    const px = R.cx + Math.cos(a) * r, py = R.cy + Math.sin(a) * r;
+    if (nm0ArriveCrowded(px, py) || !nm0ArriveGround(px, py, type)) continue;
+    return nm0ArriveNote({ x: px, y: py });
+  }
+  return null;
+}
+
 function gateAmbushSpawnPoint(x, y, type) {
+  // Spread arrivals first; the old points below are the fallback.
+  if (player && nm0AmbushActive) {
+    const raw = gateAmbushIsolated() ? { x, y } : hostileSpawnPoint(x, y);
+    const p = nm0ArrivalPoint(raw.x, raw.y, type);
+    if (p) return p;
+  }
   if (!gateAmbushIsolated() || !player) return hostileSpawnPoint(x, y);
   if ((x-player.x)**2 + (y-player.y)**2 <= 4800*4800) return hostileSpawnPoint(x,y,currentLevel,true);
   const start = random(TWO_PI);
@@ -14476,12 +14806,15 @@ function triggerGateAmbush(fortressY, isNorthGate = false) {
     spawnNm0OpeningFlank(spawnX2,spawnY,gateAerY,6,0,1);
     spawnNm0OpeningFlank(spawnX2,spawnY,gateAerY,6,0,0);
     
-    for(let e of enemiesList) { if(!e.isFriendly && !independentCityRookie(e) && e.hp > 0 && !e.dead) { e.state = "CHASE"; e.loseSightTimer = 999; } }
+    for(let e of enemiesList) { if(!e.isFriendly && !independentCityRookie(e) && e.hp > 0 && !e.dead && !stealthKeepsPerception(e)) { e.state = "CHASE"; e.loseSightTimer = 999; } }
 
     // Every enemy created by the breach belongs to its finite 150-person fight.
     for(let i = enemiesList.length - NM0_GATE_COUNTED_INITIAL; i < enemiesList.length; i++) {
         if (enemiesList[i]) enemiesList[i].isAmbush = true;
     }
+    // Stick City's garrison floods into the streets round the player rather
+    // than standing in the breach.
+    nm0SpreadOpening(NM0_GATE_COUNTED_INITIAL);
 
 
     // If Savior Route, wake up the town allies
@@ -15191,8 +15524,550 @@ function spawnAmbushReinforcement() {
     e.state = "CHASE";
     e.loseSightTimer = 999;
     e.isAmbush = true; 
+    // Stick City's own beats arrive up a street past one of the fronts, not
+    // at the gate. With no street to put it on, it keeps the point above.
+    if (nm0SpreadActive()) nm0SpreadPlace(e);
     enemiesList.push(e);
 
+}
+
+// ###########################################################################
+//  STICK CITY'S NM-0 AMBUSH, SPREAD THROUGH THE CITY
+//  The level 1 ambush used to come in at one place: twenty bodies just inside
+//  the south Great Gate, and every reinforcement after them at the same spot.
+//  The whole fight then piled onto the player with the escort on top of it,
+//  and every one of those figures was on screen in the same frame.
+//  Now the city is the battlefield:
+//   - FRONTS: a few points in the streets just past the edge of the view, on
+//     bearings spread round the player and pinned to the street grid. They
+//     stay put until the player has moved well away, then are redrawn on the
+//     same bearings.
+//   - NM-0 ARRIVES FURTHER UP A FRONT'S STREET, never in view: the opening
+//     group and every reinforcement after it, the fronts in turn.
+//   - ONLY SOME OF THEM CLOSE IN. At most NM0_PRESS_MAX hunt the player at
+//     once. The rest hold their front's line and fight whatever allies come to
+//     it. When the hunters thin out, holders are sent in, the fronts in turn,
+//     each front's nearest first, so the pressure keeps coming from every
+//     side. Anything the player walks up to fights the player, as before.
+//   - THE ESCORT SPREADS OUT. NM0_ESCORT allies stay at the player's side; the
+//     rest of the active squad are fire teams at the fronts and fight there,
+//     off screen, where nothing has to be drawn. Their gunfire is still heard,
+//     distant and muffled, from its own direction.
+//  Only Stick City (level 1), only its own beats -- the tower ambush and the
+//  Great Gate breaches -- and only while the player is inside its walls. A
+//  fort's muster and every other sector spawn as before.
+//  ?nm0spread=0 restores the gate spawns; ?nm0press=N, ?nm0escort=N and
+//  ?nm0fronts=N tune it.
+// ###########################################################################
+function nm0UrlInt(key, dflt, lo, hi) {
+  const m = typeof location !== 'undefined' && new RegExp('[?&]' + key + '=(\\d+)\\b').exec(location.search || '');
+  return m ? Math.max(lo, Math.min(hi, +m[1])) : dflt;
+}
+const NM0_SPREAD_ON = !(typeof location !== 'undefined' && /[?&]nm0spread=0\b/.test(location.search || ''));
+const NM0_FRONTS = nm0UrlInt('nm0fronts', 3, 1, 6);
+const NM0_PRESS_MAX = nm0UrlInt('nm0press', 10, 1, 40);
+// The escort is the player's squad (see THE STAGE DIRECTOR); ?nm0escort=N overrides.
+const NM0_ESCORT_URL = nm0UrlInt('nm0escort', -1, 0, 60);
+function nm0Escort() { return NM0_ESCORT_URL >= 0 ? NM0_ESCORT_URL : STAGE_ON ? playerSquadCap : 6; }
+const NM0_STREET = 1200;        // Stick City's street grid: a street every 1200, each way
+// NM-0's line, this far up the street from the allies' line: out of an ally's
+// 600 range, so a front is quiet until NM-0 sends men down the street at it.
+// A whole front trading fire non-stop is the full combat AI -- cover, stance,
+// aim -- running for every body on it every frame, nobody there to see it.
+const NM0_HOLD_OUT = 850;
+const NM0_REPLAN_MOVE = 1500;   // the player moving this far redraws the fronts
+const NM0_TICK = 30;            // frames between pacing passes
+// NOBODY IS TOLD WHERE THE PLAYER IS. A soldier who sees him -- or an ally --
+// fights; nobody else learns of it. The rest go by what they HEAR. A shot
+// carries NM0_HEAR_SHOT and a blast NM0_HEAR_BLAST, as for any guard, and the
+// men holding a front and the city's own soldiers go to whatever fighting they
+// hear within that. The men sent in hunt the player by ear: wherever he was
+// last heard shooting, across NM0_PRESS_HEAR -- the start of it all to begin
+// with -- going back there when the trail is NM0_COLD_FRAMES cold. A quiet
+// player can slip away; a loud one is found.
+const NM0_HEAR_SHOT = 850, NM0_HEAR_BLAST = 1300, NM0_PRESS_HEAR = 3000;
+const NM0_NOISE_FRAMES = 150, NM0_COLD_FRAMES = 900;
+let nm0Fronts = null, _nm0PlanX = 0, _nm0PlanY = 0, _nm0NextFront = 0, _nm0NextPress = 0;
+let _nm0Noise = [], _nm0PlayerNoise = null;
+
+// Gunfire or a blast at (x, y), heard out to `r`; `byPlayer` when it is the
+// player's own. One burst of fire is one place: shots close together keep it
+// fresh.
+function nm0BattleNoise(x, y, r, byPlayer) {
+  if (!nm0Fronts || !Number.isFinite(x) || !Number.isFinite(y)) return;
+  if (byPlayer) _nm0PlayerNoise = { x, y, at: frameCount };
+  for (let i = 0; i < _nm0Noise.length; i++) {
+    const ev = _nm0Noise[i];
+    if (Math.abs(ev.x - x) < 160 && Math.abs(ev.y - y) < 160) {
+      ev.x = x; ev.y = y; ev.at = frameCount; if (r > ev.r) ev.r = r;
+      return;
+    }
+  }
+  _nm0Noise.push({ x, y, at: frameCount, r });
+  if (_nm0Noise.length > 24) _nm0Noise.shift();
+}
+// The nearest fresh fighting `e` can hear: within each noise's own reach, or
+// `reach`, whichever is further.
+function nm0Hear(e, reach) {
+  let best = null, bestD = Infinity;
+  for (let i = 0; i < _nm0Noise.length; i++) {
+    const ev = _nm0Noise[i], d = Math.hypot(ev.x - e.x, ev.y - e.y);
+    if (d < Math.max(ev.r, reach) && d < bestD) { bestD = d; best = ev; }
+  }
+  return best;
+}
+// Send `e` to look at (x, y): its own spot near it, so a squad fans out, and
+// only if that is somewhere new -- re-aiming every pass at the same gunfire
+// would restart its search each time.
+function nm0GoTo(e, x, y) {
+  const j = e.aiOffset || 0, gx = x + ((j % 5) - 2) * 45, gy = y + ((j * 3 % 5) - 2) * 45;
+  e.nm0GoalFrame = frameCount;
+  e.state = 'CHASE'; e.loseSightTimer = Math.max(e.loseSightTimer || 0, 1200);
+  if (Number.isFinite(e.lastKnownX) && Math.abs(e.lastKnownX - gx) < 120 && Math.abs(e.lastKnownY - gy) < 120) return;
+  e.lastKnownX = gx; e.lastKnownY = gy;
+}
+
+function nm0SpreadReady() {
+  return NM0_SPREAD_ON && currentLevel === 1 && !!sealedSector && !!player &&
+    !window.ambushOrigin && !window.ambushFort && insideSector(player.x, player.y, 0);
+}
+function nm0SpreadActive() { return nm0AmbushActive && nm0SpreadReady(); }
+
+// Half the view's diagonal in world units. Further than this from the player
+// (plus a margin for the camera's lead) is off screen whichever way it faces.
+function nm0ViewReach() {
+  let w = viewRight - viewLeft, h = viewBottom - viewTop;
+  if (!(w > 50 && h > 50)) { const z = zoom > 0 ? zoom : 1; w = width / z; h = height / z; }
+  return Math.hypot(w, h) / 2;
+}
+
+// The whole map's solids by cell, for nm0Clear(): every solid is filed under
+// each cell it comes within NM0_COL_PAD of. The game's own collision index
+// only holds what is near the player, and the fronts are not. Rebuilt when
+// the map changes.
+const NM0_COL_CELL = 240, NM0_COL_PAD = 64;
+let _nm0ColOf = null, _nm0ColLen = -1, _nm0Col = null;
+function nm0ColIndex() {
+  if (_nm0Col && _nm0ColOf === buildings && _nm0ColLen === buildings.length) return _nm0Col;
+  const grid = new Map();
+  for (let n = 0; n < buildings.length; n++) {
+    const b = buildings[n];
+    if (b.noClip || b.isPalm || b.isAlienPlant || b.isEnergyPole || (b.isGrassLot && !b.isPond)) continue;
+    const w = Math.abs(b.w || 0) / 2 + NM0_COL_PAD, h = Math.abs(b.h || 0) / 2 + NM0_COL_PAD;
+    const x0 = Math.floor((b.x - w) / NM0_COL_CELL), x1 = Math.floor((b.x + w) / NM0_COL_CELL);
+    const y0 = Math.floor((b.y - h) / NM0_COL_CELL), y1 = Math.floor((b.y + h) / NM0_COL_CELL);
+    for (let i = x0; i <= x1; i++) for (let j = y0; j <= y1; j++) {
+      const k = (i + 32768) * 65536 + (j + 32768);
+      const a = grid.get(k);
+      if (a) a.push(b); else grid.set(k, [b]);
+    }
+  }
+  _nm0ColOf = buildings; _nm0ColLen = buildings.length; _nm0Col = grid;
+  return grid;
+}
+
+// Open street a body can stand on: inside the walls, outside anything the
+// player holds, and `r` (at most NM0_COL_PAD) clear of every solid, car and
+// barrel. The same test the gate's reinforcements make, against the whole map.
+function nm0Clear(x, y, r) {
+  if (!insideSector(x, y, 120) || hostileSpawnExcluded(1, x, y, 60)) return false;
+  const near = nm0ColIndex().get((Math.floor(x / NM0_COL_CELL) + 32768) * 65536 + (Math.floor(y / NM0_COL_CELL) + 32768));
+  if (near) for (let i = 0; i < near.length; i++) {
+    const b = near[i];
+    if (Math.abs(x - b.x) < (b.w || 0) / 2 + r && Math.abs(y - b.y) < (b.h || 0) / 2 + r) return false;
+  }
+  for (let i = 0; i < parkingCars.length; i++) {
+    const c = parkingCars[i];
+    if (c.hp > 0 && Math.abs(x - c.x) < 25 + r && Math.abs(y - c.y) < 45 + r) return false;
+  }
+  for (let i = 0; i < barrels.length; i++) {
+    const b = barrels[i];
+    if ((x - b.x) * (x - b.x) + (y - b.y) * (y - b.y) < (r + 18) * (r + 18)) return false;
+  }
+  return true;
+}
+
+// The city's streets one way: every NM0_STREET, from the ring road just
+// inside one wall to the ring road inside the other.
+function nm0Streets(lo, hi) {
+  const out = [];
+  for (let v = Math.ceil((lo + 150) / NM0_STREET) * NM0_STREET; v < hi - 150; v += NM0_STREET) out.push(v);
+  return out;
+}
+function nm0NearestStreet(lines, v) {
+  let best = lines.length ? lines[0] : v;
+  for (let i = 1; i < lines.length; i++) if (Math.abs(lines[i] - v) < Math.abs(best - v)) best = lines[i];
+  return best;
+}
+let _nm0GridOf = null, _nm0GridX = [], _nm0GridY = [];
+// The next corner on the way from (ax, ay) to (tx, ty) along the street grid:
+// straight there on a shared street, otherwise to the crossing that joins the
+// two streets. Nothing pathfinds in this game, and a straight line between
+// two streets runs into the side of a block.
+function nm0StreetStep(ax, ay, tx, ty) {
+  const s = sealedSector;
+  if (!s) return { x: tx, y: ty };
+  if (_nm0GridOf !== s) { _nm0GridOf = s; _nm0GridX = nm0Streets(s.x0, s.x1); _nm0GridY = nm0Streets(s.y0, s.y1); }
+  const ax0 = nm0NearestStreet(_nm0GridX, ax), ay0 = nm0NearestStreet(_nm0GridY, ay);
+  const tx0 = nm0NearestStreet(_nm0GridX, tx), ty0 = nm0NearestStreet(_nm0GridY, ty);
+  // A street is 240 across with the pavement either side, so anything within
+  // 150 of its line is on it -- even when the crowd at a crossing has pushed
+  // it to the kerb.
+  const onV = Math.abs(ax - ax0) < 150, onH = Math.abs(ay - ay0) < 150;
+  const tV = Math.abs(tx - tx0) < 150, tH = Math.abs(ty - ty0) < 150;
+  if ((onV && tV && ax0 === tx0) || (onH && tH && ay0 === ty0)) return { x: tx, y: ty };
+  if (onV && tH) return { x: ax0, y: ty0 };
+  if (onH && tV) return { x: tx0, y: ay0 };
+  if (onV || onH) return { x: ax0, y: ay0 };          // parallel streets: to the nearest crossing
+  return Math.abs(ax - ax0) < Math.abs(ay - ay0) ? { x: ax0, y: ay } : { x: ax, y: ay0 };   // out of a block
+}
+
+// One front, on bearing `ang` from the player: a point just past the edge of
+// the view, on the street that runs out that way -- an east-west street for
+// a bearing that runs east-west, a north-south one otherwise -- so (ux, uy),
+// up the street, is away from the player. The allies' line is at (x, y);
+// NM-0's is NM0_HOLD_OUT further up, at (hx, hy).
+function nm0FrontAt(ang, reach) {
+  const s = sealedSector;
+  const ew = Math.abs(Math.cos(ang)) >= Math.abs(Math.sin(ang));
+  let x = player.x + Math.cos(ang) * (reach + 280), y = player.y + Math.sin(ang) * (reach + 280);
+  if (ew) y = nm0NearestStreet(nm0Streets(s.y0, s.y1), y);
+  else x = nm0NearestStreet(nm0Streets(s.x0, s.x1), x);
+  const ux = ew ? (Math.cos(ang) < 0 ? -1 : 1) : 0, uy = ew ? 0 : (Math.sin(ang) < 0 ? -1 : 1);
+  for (let step = 0; step < 7; step++) {
+    const fx = x + ux * step * 150, fy = y + uy * step * 150;
+    const d = Math.hypot(fx - player.x, fy - player.y);
+    if (d < reach + 160 || d > reach + 1200) continue;
+    const hx = fx + ux * NM0_HOLD_OUT, hy = fy + uy * NM0_HOLD_OUT;
+    if (!nm0Clear(fx, fy, 40) || !nm0Clear(hx, hy, 40)) continue;
+    return { x: fx, y: fy, hx, hy, ux, uy, ang: Math.atan2(fy - player.y, fx - player.x),
+             stations: nm0Stations(fx, fy, -ux, -uy, 6), holds: nm0Stations(hx, hy, ux, uy, 3) };
+  }
+  return null;
+}
+// Places to stand on a front's line, checked once when the front is drawn:
+// four across the street, `rows` deep stepping along (dx, dy). Only the open
+// ones; the line's own point if none are.
+function nm0Stations(x, y, dx, dy, rows) {
+  const out = [];
+  for (let row = 0; row < rows; row++) for (let col = 0; col < 4; col++) {
+    const across = (col - 1.5) * 58, deep = row * 65;
+    const sx = x + dx * deep - dy * across, sy = y + dy * deep + dx * across;
+    if (nm0Clear(sx, sy, 22)) out.push({ x: sx, y: sy });
+  }
+  if (!out.length) out.push({ x, y });
+  return out;
+}
+
+// Draw the fronts round the player. A redraw keeps the bearings the fight
+// already has, so each front moves along with the player instead of swinging
+// round to the other side of them.
+function nm0PlanFronts() {
+  const reach = nm0ViewReach(), n = NM0_FRONTS;
+  const base = nm0Fronts && nm0Fronts.length ? nm0Fronts[0].ang : random(TWO_PI);
+  const out = [];
+  for (let k = 0; k < n; k++) {
+    const a0 = base + k * TWO_PI / n;
+    let f = null;
+    for (let t = 0; t < 9 && !f; t++) f = nm0FrontAt(a0 + (t % 2 ? 1 : -1) * Math.ceil(t / 2) * 0.28, reach);
+    if (f) out.push(f);
+  }
+  nm0Fronts = out.length ? out : null;
+  _nm0PlanX = player.x; _nm0PlanY = player.y;
+  return nm0Fronts;
+}
+function nm0FrontsStale() {
+  return !nm0Fronts || Math.hypot(player.x - _nm0PlanX, player.y - _nm0PlanY) > NM0_REPLAN_MOVE;
+}
+
+// Where an NM-0 body arrives for front `f`: further up its street than its
+// line, and never in sight -- or on the line itself where the street runs out.
+function nm0FrontArrival(f, reach) {
+  const far2 = (reach + 250) * (reach + 250), view = viewRight - viewLeft > 50;
+  const ok = (x, y) => (x - player.x) * (x - player.x) + (y - player.y) * (y - player.y) >= far2 &&
+    !(view && inView(x, y, 150)) && nm0Clear(x, y, 36);
+  for (let t = 0; t < 8; t++) {
+    const up = random(160, 900), side = random(-70, 70);
+    const x = f.hx + f.ux * up - f.uy * side, y = f.hy + f.uy * up + f.ux * side;
+    if (ok(x, y)) return { x, y };
+  }
+  for (let t = 0; t < 4; t++) {
+    const side = random(-70, 70), x = f.hx - f.uy * side, y = f.hy + f.ux * side;
+    if (ok(x, y)) return { x, y };
+  }
+  return null;
+}
+function nm0SpawnPoint() {
+  if (nm0FrontsStale()) nm0PlanFronts();
+  if (!nm0Fronts) return null;
+  const reach = nm0ViewReach(), n = nm0Fronts.length;
+  for (let t = 0; t < n; t++) {
+    const k = (_nm0NextFront + t) % n, p = nm0FrontArrival(nm0Fronts[k], reach);
+    if (p) { _nm0NextFront = k + 1; p.front = k; return p; }
+  }
+  return null;
+}
+// Put a freshly made NM-0 body out on a front. False if there was nowhere to
+// put it; it then stays where it was made.
+function nm0SpreadPlace(e) {
+  const p = nm0SpawnPoint();
+  if (!p) return false;
+  e.x = p.x; e.y = p.y; e.nm0Front = p.front; e.nm0Press = false;
+  return true;
+}
+// The opening group was just made at the gate -- the last `n` bodies on the
+// list. Send it out to the fronts instead, the fronts in turn.
+function nm0SpreadOpening(n) {
+  if (!nm0SpreadReady()) return 0;
+  nm0PlanFronts();
+  let moved = 0;
+  for (let i = Math.max(0, enemiesList.length - n); i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (e && !e.isFriendly && e.isAmbush && nm0SpreadPlace(e)) moved++;
+  }
+  // The commotion that started it -- a tower down, a gate blown -- is where
+  // the men sent in first go looking. Nobody waiting on a front hears it.
+  if (nm0Fronts) { _nm0Noise.length = 0; nm0BattleNoise(player.x, player.y, 0, true); }
+  return moved;
+}
+
+// Where NM-0 body `e` stands on its front's line, by its slot on that front.
+function nm0HoldStand(e, f) {
+  return f.holds[(e.nm0Slot || 0) % f.holds.length];
+}
+// The nearest armed ally within `r` of `e` that it could be fighting.
+function nm0AllyNear(e, r) {
+  let best = null, bestD = r * r;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const o = enemiesList[i];
+    if (!o || !o.isFriendly || o.isNeutral || o._reserve || o.dead || !(o.hp > 0) ||
+        o.isCityCivilian || o.cityPersonKey || o.isUnarmed) continue;
+    const dx = o.x - e.x, dy = o.y - e.y, d = dx * dx + dy * dy;
+    if (d < bestD && shovelActorsVisible(e, o)) { bestD = d; best = o; }
+  }
+  return best;
+}
+// One frame of an NM-0 body holding its front. True when it was handled here;
+// false hands it to the ordinary AI, because it has someone to fight or the
+// player has come to it.
+function nm0HoldUpdate(e, spd) {
+  const f = nm0Fronts && nm0Fronts[e.nm0Front];
+  if (!f || !player) return false;
+  const t = e.aggroTarget;
+  if (t && t.hp > 0 && !t.dead) return false;
+  if (frameCount % 10 === e.aiOffset) {
+    // The player is noticed by a soldier who sees him for himself -- the
+    // native sight test: in range and in the line of sight.
+    const pdx = player.x - e.x, pdy = player.y - e.y;
+    if (pdx * pdx + pdy * pdy < 700 * 700 && player.hp > 0 && !player.dead &&
+        shovelActorsVisible(e, player) && shovelActorLOS(e, player)) { e.nm0Press = true; return false; }
+    const foe = nm0AllyNear(e, 560);
+    // The same aggro a round from that ally would have given it.
+    if (foe) { e.aggroTarget = foe; e.aggroTimer = 240; return false; }
+  }
+  const p = nm0HoldStand(e, f), d = Math.hypot(p.x - e.x, p.y - e.y);
+  let mx = 0, my = 0;
+  if (d > 24) {
+    const flies = e.eType === 'AERIAL' || e.eType === 'AERIAL_PISTOL';
+    let w = d > 150 && !flies ? nm0StreetStep(e.x, e.y, p.x, p.y) : p;
+    if (Math.hypot(w.x - e.x, w.y - e.y) < 8) w = p;
+    const a = Math.atan2(w.y - e.y, w.x - e.x), v = Math.min(2.45 * spd, d);
+    const m = e.attemptMove(Math.cos(a) * v, Math.sin(a) * v);
+    mx = m.x; my = m.y; e.aimAngle = a;
+  } else e.aimAngle = Math.atan2(-f.uy, -f.ux);   // watching down the street
+  if (mx || my) { e.isMoving = true; e.walkCycle += 0.2 * spd; e.moveAngle = Math.atan2(my, mx); }
+  else e.isMoving = false;
+  e.armDrag = lerp(e.armDrag, e.isMoving ? 1 : 0, 0.15);
+  return true;
+}
+
+// Where fire-team ally `e` stands at its front, by its slot on that team:
+// four across the street, rows stepping back toward the player.
+function nm0AllyStand(e) {
+  const f = nm0Fronts && nm0Fronts[e.nm0Post];
+  if (!f) return null;
+  const p = f.stations[(e.nm0PostSlot || 0) % f.stations.length];
+  return { x: p.x, y: p.y, f };
+}
+
+// A fire team fights what comes to its front, or what comes at the man
+// himself on his way out -- not the fight round the player, which is the
+// escort's.
+function nm0PostFight(a, foe, fd2) {
+  if (fd2 < 300 * 300) return true;
+  const p = nm0AllyStand(a);
+  return !p || (foe.x - p.x) * (foe.x - p.x) + (foe.y - p.y) * (foe.y - p.y) < 650 * 650;
+}
+
+function nm0ClearFronts() {
+  nm0Fronts = null; _nm0Noise.length = 0; _nm0PlayerNoise = null;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (e) e.nm0Front = e.nm0Press = e.nm0Heard = e.nm0Post = e.nm0Slot = e.nm0PostSlot = e.nm0GoalFrame = undefined;
+  }
+}
+function nm0FrontOf(e) {
+  let best = 0, bestD = Infinity;
+  for (let k = 0; k < nm0Fronts.length; k++) {
+    const f = nm0Fronts[k], d = (f.hx - e.x) * (f.hx - e.x) + (f.hy - e.y) * (f.hy - e.y);
+    if (d < bestD) { bestD = d; best = k; }
+  }
+  return best;
+}
+
+// The pacing pass, twice a second: who hunts the player, who holds which
+// front, who stays with the player and who goes out to which front.
+function nm0FrontTick() {
+  if (frameCount % NM0_TICK !== 0) return;
+  if (!nm0SpreadActive()) { if (nm0Fronts) nm0ClearFronts(); return; }
+  if (nm0FrontsStale()) nm0PlanFronts();
+  if (!nm0Fronts) return;
+  const n = nm0Fronts.length;
+  const pd2 = (e) => (e.x - player.x) * (e.x - player.x) + (e.y - player.y) * (e.y - player.y);
+
+  // NM-0: who has been sent in, and who holds which front. (A holder joins the
+  // fight when it sees the player -- nm0HoldUpdate -- or hears it, below.)
+  let pressing = 0;
+  const holders = [], slots = new Array(n).fill(0);
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || e.isFriendly || !e.isAmbush || e.dead || !(e.hp > 0)) continue;
+    if (!(e.nm0Front >= 0 && e.nm0Front < n)) e.nm0Front = nm0FrontOf(e);
+    if (e.nm0Press) pressing++;
+    else if (!e.nm0Heard) { e.nm0Slot = slots[e.nm0Front]++; holders.push(e); }
+  }
+  // The hunters have thinned out: send holders in, the fronts in turn.
+  while (pressing < NM0_PRESS_MAX && holders.length) {
+    let pick = -1;
+    for (let t = 0; t < n && pick < 0; t++) {
+      const k = (_nm0NextPress + t) % n;
+      let bestD = Infinity;
+      for (let i = 0; i < holders.length; i++) {
+        if (holders[i].nm0Front !== k) continue;
+        const d = pd2(holders[i]);
+        if (d < bestD) { bestD = d; pick = i; }
+      }
+      if (pick >= 0) _nm0NextPress = k + 1;
+    }
+    if (pick < 0) break;
+    const e = holders[pick];
+    e.nm0Press = true; e.state = 'CHASE'; e.loseSightTimer = 1200;
+    holders.splice(pick, 1); pressing++;
+  }
+
+  // Hearing. Nobody is told where anyone is; a soldier with his own eyes on
+  // the player or an ally is fighting. The men sent in go to where the player
+  // was last heard -- freshly, from NM0_PRESS_HEAR, or after a cold trail,
+  // from anywhere. The city's own soldiers and the men holding a front go to
+  // whatever fighting they hear within a shot's or a blast's reach, as any
+  // guard does: a holder that hears it leaves its line to investigate, and
+  // goes back to it once the trail is cold. Only the men sent in, and anyone
+  // who has seen the player, are out hunting him.
+  for (let i = _nm0Noise.length - 1; i >= 0; i--) if (frameCount - _nm0Noise[i].at > NM0_NOISE_FRAMES) _nm0Noise.splice(i, 1);
+  const heard = _nm0PlayerNoise, fresh = !!heard && frameCount - heard.at <= NM0_NOISE_FRAMES;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || e.isFriendly || e.isNeutral || e.dead || !(e.hp > 0) || e.isUnarmed) continue;
+    if (!e.isAmbush && (e.state !== 'PATROL' && e.state !== 'CHASE' || e.isNM0Scientist ||
+        !actorCanUseStances(e) || independentCityRookie(e))) continue;
+    const hunter = e.isAmbush && e.nm0Press, holding = e.isAmbush && !e.nm0Press && !e.nm0Heard;
+    // (A holder skips the ordinary AI, so its sight is nm0HoldUpdate's.)
+    if (!holding && e.cachedCanSee) continue;
+    const t = e.aggroTarget;
+    if (t && t.hp > 0 && !t.dead) continue;
+    if (hunter) {
+      if (heard && (fresh && Math.hypot(heard.x - e.x, heard.y - e.y) < NM0_PRESS_HEAR ||
+          frameCount - (e.nm0GoalFrame || -1e9) > NM0_COLD_FRAMES)) nm0GoTo(e, heard.x, heard.y);
+      continue;
+    }
+    const ev = nm0Hear(e, 0);
+    if (ev) {
+      if (e.isAmbush) e.nm0Heard = true;
+      nm0GoTo(e, ev.x, ev.y);
+    } else if (e.isAmbush && e.nm0Heard && frameCount - (e.nm0GoalFrame || -1e9) > NM0_COLD_FRAMES) {
+      e.nm0Heard = false;            // nothing more to hear: back to its line
+    }
+  }
+
+  // Allies following the player: NM0_ESCORT stay with them, the nearest; the
+  // rest are fire teams, kept even across the fronts. Spare escorts all go
+  // out at once; bringing one back, or moving one between teams, is one man a
+  // pass, so nobody is sent back and forth.
+  const escort = [], posted = [], teams = new Array(n).fill(0);
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || !e.isFriendly) continue;
+    if (!allyReserveEligible(e) || e._reserve || (e.baseState && e.baseState !== 'FOLLOW')) { e.nm0Post = undefined; continue; }
+    if (e.nm0Post >= 0 && e.nm0Post < n) { posted.push(e); teams[e.nm0Post]++; }
+    else { e.nm0Post = undefined; escort.push(e); }
+  }
+  if (escort.length > nm0Escort()) {
+    escort.sort((a, b) => pd2(a) - pd2(b));
+    for (let i = nm0Escort(); i < escort.length; i++) {
+      let k = 0;
+      for (let j = 1; j < n; j++) if (teams[j] < teams[k]) k = j;
+      escort[i].nm0Post = k; teams[k]++;
+    }
+  } else if (escort.length < nm0Escort() && posted.length) {
+    let best = posted[0];
+    for (let i = 1; i < posted.length; i++) if (pd2(posted[i]) < pd2(best)) best = posted[i];
+    teams[best.nm0Post]--; best.nm0Post = undefined;
+  } else if (n > 1) {
+    let hi = 0, lo = 0;
+    for (let k = 1; k < n; k++) { if (teams[k] > teams[hi]) hi = k; if (teams[k] < teams[lo]) lo = k; }
+    if (teams[hi] - teams[lo] > 1) {
+      const f = nm0Fronts[lo];
+      let best = null, bestD = Infinity;
+      for (const e of posted) if (e.nm0Post === hi) {
+        const d = (e.x - f.x) * (e.x - f.x) + (e.y - f.y) * (e.y - f.y);
+        if (d < bestD) { bestD = d; best = e; }
+      }
+      if (best) { best.nm0Post = lo; teams[hi]--; teams[lo]++; }
+    }
+  }
+  // Stations on each team's line, in list order.
+  teams.fill(0);
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (e && e.nm0Post !== undefined) e.nm0PostSlot = teams[e.nm0Post]++;
+  }
+}
+
+// A reserve coming onto the field while the city fights. With the escort
+// full it joins the thinnest fire team, at that team's line, out of sight.
+// Null when it should come in behind the player as usual.
+function nm0ReserveEntry(e) {
+  if (!nm0Fronts || !nm0SpreadActive()) return null;
+  const n = nm0Fronts.length, teams = new Array(n).fill(0);
+  let escort = 0;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const o = enemiesList[i];
+    if (!o || o === e || !o.isFriendly || o._reserve || !allyReserveEligible(o)) continue;
+    if (o.nm0Post >= 0 && o.nm0Post < n) teams[o.nm0Post]++;
+    else if (!o.baseState || o.baseState === 'FOLLOW') escort++;
+  }
+  if (escort < nm0Escort()) return null;
+  let k = 0;
+  for (let j = 1; j < n; j++) if (teams[j] < teams[k]) k = j;
+  e.nm0Post = k; e.nm0PostSlot = teams[k];
+  const p = nm0AllyStand(e), far = nm0ViewReach() + 200;
+  if (p && (p.x - player.x) * (p.x - player.x) + (p.y - player.y) * (p.y - player.y) >= far * far &&
+      !(viewRight - viewLeft > 50 && inView(p.x, p.y, 150)) && nm0Clear(p.x, p.y, 30)) return { x: p.x, y: p.y };
+  e.nm0Post = undefined;
+  return null;
+}
+
+// For the graphics report.
+function nm0SpreadStats() {
+  const s = { fronts: nm0Fronts ? nm0Fronts.length : 0, pressing: 0, investigating: 0, holding: 0, escort: 0, posted: 0 };
+  if (!nm0Fronts) return s;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || e.dead || !(e.hp > 0)) continue;
+    if (!e.isFriendly && e.isAmbush) { if (e.nm0Press) s.pressing++; else if (e.nm0Heard) s.investigating++; else s.holding++; }
+    else if (e.isFriendly && !e._reserve && allyReserveEligible(e)) { if (e.nm0Post !== undefined) s.posted++; else s.escort++; }
+  }
+  return s;
 }
 
 
@@ -15220,11 +16095,23 @@ function explosionCorpse(actor, angle, fallback = 5, dismemberOnly = false) {
     actor.decals, actor.currentWeapon, angle, actor.isPlayer ? 'NORMAL' : actor.eType,
     actor.bodyW, actor.bodyH, actor);
   c.blastBlood = true;
+  // An explosion death throws a bucket of blood into the air (spawnBloodBurst),
+  // from the side the blast struck, away from it.
+  if (!bloodConeFor(actor)) {
+    const rr = Math.max(4, (actor.bodyW || 20) * 0.25);
+    registerBloodCone(actor, actor.x - Math.cos(angle) * rr, actor.y - Math.sin(angle) * rr, angle, CEL_FIGURE_H * 0.55, 0.6, 1.15);
+  }
+  spawnBloodBurst(actor, angle, bloodBurstColor(actor), dismemberOnly ? 0.8 : 1);
   return c;
+}
+function bloodBurstColor(a) {
+  const t = a && (a.isPlayer ? 'NORMAL' : a.eType);
+  return t === 'BUG' || t === 'SNAIL' || t === 'SNAIL_HYBRID' ? color(200, 230, 40) : impactBloodColor();
 }
 
 function triggerExplosion(ex, ey, rad, isMolotov = false, sourceIsPlayer = true, killer = sourceIsPlayer ? player : null) {
-  sfx.explosion(ex, ey); 
+  sfx.explosion(ex, ey);
+  if (nm0Fronts && (sourceIsPlayer || (killer && killer.isFriendly))) nm0BattleNoise(ex, ey, NM0_HEAR_BLAST, !!sourceIsPlayer);
   if (typeof notifyForestWildlifeExplosion === 'function')
       notifyForestWildlifeExplosion(ex,ey,rad,350,killer,++_huntShotSequence);
   screenShake = rad > 160 ? 40 : 30; 
@@ -15618,10 +16505,10 @@ function hasLOS(x1, y1, x2, y2) {
       }
     }
   }
-  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+  if (BIOME_ACTIVE && currentBiome !== 1 && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
     const ec = _elevTerrainEnvCtx();
-    const z1 = ElevatedTerrain.sampleHeight(currentBiome, x1, y1, ec) + 18;
-    const z2 = ElevatedTerrain.sampleHeight(currentBiome, x2, y2, ec) + 18;
+    const z1 = ElevatedTerrain.sampleHeight(currentBiome, x1, y1, ec) + 32;
+    const z2 = ElevatedTerrain.sampleHeight(currentBiome, x2, y2, ec) + 32;
     if (ElevatedTerrain.raycastTerrain3D(currentBiome, x1, y1, z1, x2, y2, z2, ec).blocked) return false;
   }
   return true;
@@ -16941,7 +17828,8 @@ function bloodPoolProgress(age, blastBlood = false) {
 function useBloodBank(id) {
   const key = String(id);
   if (bloodBankId === key) return;
-  if (bloodBankId !== null) bloodBanks[bloodBankId] = { chunks: bloodChunks, use: bloodChunkUse, pools: bloodPools, pitMarks: shovelBloodMarks, wallMarks: wallBloodMarks };
+  flushFluidShades();
+  if (bloodBankId !== null) bloodBanks[bloodBankId] = { chunks: bloodChunks, use: bloodChunkUse, pools: bloodPools, pitMarks: shovelBloodMarks, wallMarks: wallBloodMarks, wallFaces };
   bloodBankId = key;
   let bank = bloodBanks[key];
   if (!bank) { bank = { chunks: {}, use: {}, pools: [], pitMarks: [] }; bloodBanks[key] = bank; }
@@ -16950,14 +17838,21 @@ function useBloodBank(id) {
   bloodPools = bank.pools;
   shovelBloodMarks = bank.pitMarks || (bank.pitMarks = []);
   wallBloodMarks = bank.wallMarks || (bank.wallMarks = new Map());
+  wallFaces = bank.wallFaces || (bank.wallFaces = new Map());
 }
 
 // Everything, everywhere. Only a genuine restart wants this.
 function wipeAllBloodBanks() {
+  _fluidDirtyChunks.clear();
+  // Each bank's wall strips once (the current bank's faces may also be banked).
+  const faceBanks = new Set([wallFaces]);
   for (const id in bloodBanks) {
     const b = bloodBanks[id];
     for (const k in b.chunks) b.chunks[k].pg.remove();
+    if (b.wallFaces) faceBanks.add(b.wallFaces);
   }
+  for (const faces of faceBanks) for (const f of faces.values()) for (const t of f.tiles.values()) if (t.pg && t.pg.remove) t.pg.remove();
+  wallFaces = new Map(); _wallTileCount = 0;
   bloodBanks = {}; bloodBankId = null;
   bloodChunks = {}; bloodChunkUse = {};
   bloodPools = []; shovelBloodMarks = [];
@@ -17039,6 +17934,9 @@ function acquireBloodChunk(key, x0, y0, x1, y1) {
     const uy1 = Math.max(ry1, e.by + e.pg.height);
     const pg = newBloodSurface(ux1 - ux0, uy1 - uy0);
     pg.image(e.pg, e.bx - ux0, e.by - uy0);
+    if (e.fluid && typeof e.fluid.grow === 'function') {
+      e.fluid.grow(e.bx, e.by, ux0, uy0, ux1 - ux0, uy1 - uy0);
+    }
     bloodBytes -= bloodSurfaceBytes(e.pg);
     releaseBloodSurface(e.pg);
     e.pg = pg; e.bx = ux0; e.by = uy0;
@@ -17049,7 +17947,10 @@ function acquireBloodChunk(key, x0, y0, x1, y1) {
   }
 
   const pg = newBloodSurface(rx1 - rx0, ry1 - ry0);
-  e = { pg: pg, bx: rx0, by: ry0 };
+  const fluid = bloodLayerOf(key) === 0 && typeof Player3DRefinement === 'object' && Player3DRefinement &&
+    typeof Player3DRefinement.createBloodFluidField === 'function'
+    ? Player3DRefinement.createBloodFluidField(rx1 - rx0, ry1 - ry0) : null;
+  e = { pg: pg, bx: rx0, by: ry0, fluid: fluid };
   bloodChunks[key] = e;
   bloodBytes += bloodSurfaceBytes(pg);
   bloodSurfaces++;
@@ -17080,6 +17981,7 @@ function trimBloodBudget(keepKey) {
     bloodBytes -= bloodSurfaceBytes(ent.pg);
     bloodSurfaces--;
     ent.pg.remove();
+    _fluidDirtyChunks.delete(ent);
     delete bank.chunks[k];
     delete bank.use[k];
   }
@@ -17091,18 +17993,87 @@ function trimBloodBudget(keepKey) {
 // on the key and nothing else, and drawBloodChunks() lays the floor down before
 // the bodies. A separate pair of dictionaries would have meant touching the
 // bank swap, the budget and the wipe for a two-line ordering problem.
-const BLOOD_LAYER_BODY = ",B";
+// Scorch has a third layer, under the floor: the floor layer holds the blood's
+// fluid alone, which is what lets its shading write without reading back
+// (flushFluidShades).
+const BLOOD_LAYER_BODY = ",B", BLOOD_LAYER_SCORCH = ",S";
 function bloodKey(cx, cy, body) { return cx + "," + cy + (body ? BLOOD_LAYER_BODY : ""); }
+function bloodScorchKey(cx, cy) { return cx + "," + cy + BLOOD_LAYER_SCORCH; }
 function isBodyLayer(key) { return key.charCodeAt(key.length - 1) === 66; }   // ',B'
+function isScorchLayer(key) { return key.charCodeAt(key.length - 1) === 83; } // ',S'
+// 0 the floor (fluid), 1 the bodies, 2 scorch.
+function bloodLayerOf(key) { const c = key.charCodeAt(key.length - 1); return c === 66 ? 1 : c === 83 ? 2 : 0; }
 
 function drawBloodChunks() {
-    drawBloodLayer(false);   // pools, splatter, scorch
-    drawBloodLayer(true);    // the bodies lying in it
+    flushFluidShades();
+    drawBloodLayer(2);   // scorch
+    drawBloodLayer(0);   // pools and splatter
+    drawBloodLayer(1);   // the bodies lying in it
 }
 
-function drawBloodLayer(body) {
+// FLUID SHADING, DEFERRED AND WRITE-ONLY. A deposit into a chunk's fluid field
+// only marks the patch it changed (markFluidDirty); once a frame, before the
+// floor is drawn, each chunk's patches are gathered into a few boxes and each
+// box is shaded once -- written with one putImageData, nothing read back. The
+// floor layer holds the fluid alone, so texels without fluid are simply clear.
+// Reading pixels from a GPU canvas stalls the GPU, and after a couple of reads
+// the browser moves the canvas to the CPU, copying it back whole -- after which
+// every change re-uploads it whole (a full chunk is 4 MB), every frame of a
+// burst of blood and of every drip reaching a wall's foot.
+const _fluidDirtyChunks = new Set();
+const FLUID_SHADE_CELL = 128;
+function markFluidDirty(e, d) {
+    if (!e || !e.fluid || !d || !d.valid) return;
+    // In chunk coordinates: the surface may grow, and its origin move, before the flush.
+    const list = e.dirty || (e.dirty = []);
+    list.push(d.x0 + e.bx, d.y0 + e.by, d.x1 + e.bx, d.y1 + e.by);
+    _fluidDirtyChunks.add(e);
+    if (list.length >= 1024) { flushFluidChunk(e); _fluidDirtyChunks.delete(e); }
+}
+const _fluidBoxes = [], _fluidCellBox = new Map();
+function flushFluidChunk(e) {
+    const d = e.dirty;
+    if (!d || !d.length) return;
+    const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement;
+    if (P3R && typeof P3R.shadeBloodFluidRect === 'function' && e.fluid) {
+        // Each patch joins the box of the cell its centre is in; boxes that touch merge.
+        _fluidCellBox.clear(); _fluidBoxes.length = 0;
+        for (let i = 0; i < d.length; i += 4) {
+            const k = (((d[i] + d[i + 2]) * 0.5 / FLUID_SHADE_CELL) | 0) * 1024 + (((d[i + 1] + d[i + 3]) * 0.5 / FLUID_SHADE_CELL) | 0);
+            const b = _fluidCellBox.get(k);
+            if (!b) { const nb = [d[i], d[i + 1], d[i + 2], d[i + 3]]; _fluidCellBox.set(k, nb); _fluidBoxes.push(nb); continue; }
+            if (d[i] < b[0]) b[0] = d[i];
+            if (d[i + 1] < b[1]) b[1] = d[i + 1];
+            if (d[i + 2] > b[2]) b[2] = d[i + 2];
+            if (d[i + 3] > b[3]) b[3] = d[i + 3];
+        }
+        for (let merged = true; merged;) {
+            merged = false;
+            for (let a = 0; a < _fluidBoxes.length; a++) for (let b = a + 1; b < _fluidBoxes.length; b++) {
+                const A = _fluidBoxes[a], B = _fluidBoxes[b];
+                if (A[0] > B[2] + 2 || B[0] > A[2] + 2 || A[1] > B[3] + 2 || B[1] > A[3] + 2) continue;
+                if (B[0] < A[0]) A[0] = B[0];
+                if (B[1] < A[1]) A[1] = B[1];
+                if (B[2] > A[2]) A[2] = B[2];
+                if (B[3] > A[3]) A[3] = B[3];
+                _fluidBoxes.splice(b--, 1); merged = true;
+            }
+        }
+        const ldx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.60, ldy = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.80;
+        const lCtx = bloodLightContext();
+        for (const b of _fluidBoxes) P3R.shadeBloodFluidRect(e.pg, e.fluid, b[0] - e.bx, b[1] - e.by, b[2] - e.bx, b[3] - e.by, ldx, ldy, lCtx, true);
+    }
+    d.length = 0;
+}
+function flushFluidShades() {
+    if (!_fluidDirtyChunks.size) return;
+    for (const e of _fluidDirtyChunks) flushFluidChunk(e);
+    _fluidDirtyChunks.clear();
+}
+
+function drawBloodLayer(layer) {
     for (let key in bloodChunks) {
-        if (isBodyLayer(key) !== body) continue;
+        if (bloodLayerOf(key) !== layer) continue;
         const e = bloodChunks[key];
         if (!e) continue;
         const coords = key.split(",");
@@ -17113,6 +18084,23 @@ function drawBloodLayer(body) {
         if (wx > viewRight  || wx + e.pg.width  < viewLeft) continue;
         if (wy > viewBottom || wy + e.pg.height < viewTop)  continue;
         image(e.pg, wx, wy);
+    }
+    // Fallback live pool draw ONLY if unified fluid height-field is unavailable
+    if (layer === 0 && bloodPools.length && typeof Player3DRefinement === 'object' && Player3DRefinement &&
+        typeof Player3DRefinement.depositFluidPool !== 'function' &&
+        typeof Player3DRefinement.paintVolumetricBloodPool === 'function') {
+        for (let i = 0; i < bloodPools.length; i++) {
+            const pool = bloodPools[i];
+            if (!pool || !pool.volumetric) continue;
+            const spread = pool.volumetric.spread || 50;
+            if (pool.x + spread < viewLeft || pool.x - spread > viewRight || pool.y + spread < viewTop || pool.y - spread > viewBottom) continue;
+            const total = pool.poolFrames || bloodPoolFrames(pool.blastBlood);
+            const hold = Number.isFinite(pool.hold) ? pool.hold : (pool.blastBlood ? BLAST_BLOOD_POOL_HOLD_FRAMES : BLOOD_POOL_HOLD_FRAMES);
+            const prog = Math.max(0, Math.min(1, (pool.age - hold) / Math.max(1, total - hold)));
+            if (prog > 0.005) {
+                Player3DRefinement.paintVolumetricBloodPool(window, pool.x, pool.y, pool.volumetric, pool.col, prog);
+            }
+        }
     }
 }
 
@@ -17157,6 +18145,9 @@ function stampImpactBlood(x, y, angle, radius, seed, owner = null) {
         }
     }
     depositSmallBlood(x, y, blobs, 34, owner);
+    if (!owner || !(shovelRenderDepth(owner) > 0 || owner.shovelDepthTarget > 0)) {
+        spawnImpactWallBlood(x, y, angle, radius, seed);
+    }
 }
 // A kill adds one directional vector stain; the existing oval pools still grow
 // beneath the corpse. These paths are baked once, rather than kept as a new
@@ -17211,12 +18202,19 @@ function stampGroundBloodVectors(mark) {
     const {x,y,paths,spread,col}=mark;
     const minCX=Math.floor((x-spread)/CHUNK_SIZE),maxCX=Math.floor((x+spread)/CHUNK_SIZE);
     const minCY=Math.floor((y-spread)/CHUNK_SIZE),maxCY=Math.floor((y+spread)/CHUNK_SIZE);
+    const useFluid=typeof Player3DRefinement==='object'&&Player3DRefinement&&
+        typeof Player3DRefinement.depositFluidVectors==='function'&&
+        typeof Player3DRefinement.shadeBloodFluidRect==='function';
     // Paint the same geometry on each crossed canvas. Canvas clipping owns
     // the seam; no new random pattern is rolled on either side of it.
     for(let cx=minCX;cx<=maxCX;cx++)for(let cy=minCY;cy<=maxCY;cy++){
         const rx=x-cx*CHUNK_SIZE,ry=y-cy*CHUNK_SIZE;
         const e=acquireBloodChunk(bloodKey(cx,cy,false),rx-spread,ry-spread,rx+spread,ry+spread);
-        paintKillVectorBlood(e.pg,rx-e.bx,ry-e.by,paths,col);
+        if(useFluid&&e.fluid){
+            markFluidDirty(e,Player3DRefinement.depositFluidVectors(e.fluid,rx-e.bx,ry-e.by,paths,col));
+        }else{
+            paintKillVectorBlood(e.pg,rx-e.bx,ry-e.by,paths,col);
+        }
     }
 }
 // A surviving sword contact flings a small curved fan beyond the victim.
@@ -17448,22 +18446,11 @@ function spawnCorpseWallImpactBlood(c, contact) {
         const top=Math.max(2,up-rnd()*rise*.2),bottom=Math.max(.6,top-(4+rnd()*rise*.5));
         blobs.push({u:(rnd()-.5)*27,v:(top+bottom)*.5,w:1.4+rnd()*1.7,h:top-bottom+1});
     }
-    const key=wallBloodKey(b),marks=wallBloodMarks.get(key)||[];
-    if (!wallBloodMarks.has(key)) wallBloodMarks.set(key,marks);
-    marks.push({x,y,nx,ny,faceX,faceY,along:faceX?localY:localX,col,blobs,serial:_wallBloodSerial});wallBloodCount++;
-    while(marks.length>WALL_BLOOD_FACE_MAX){marks.shift();wallBloodCount--;}
-    pruneWallBlood(wallBloodMarks,WALL_BLOOD_BANK_MAX);
-    // The vector bank has a separate global ceiling; a long campaign cannot
-    // retain one live object per kill forever just because the floor is baked.
-    while(wallBloodCount>WALL_BLOOD_TOTAL_MAX) {
-        let bank=wallBloodMarks,old=Infinity;
-        const consider=m=>{for(const marks of m.values())if(marks.length&&marks[0].serial<old){old=marks[0].serial;bank=m;}};
-        consider(wallBloodMarks);
-        for(const id in bloodBanks)if(bloodBanks[id].wallMarks&&bloodBanks[id].wallMarks!==wallBloodMarks)consider(bloodBanks[id].wallMarks);
-        let count=0;for(const marks of bank.values())count+=marks.length;
-        if(!count)break;
-        pruneWallBlood(bank,count-1);
-    }
+    const splash = typeof Player3DRefinement === 'object' && Player3DRefinement &&
+        typeof Player3DRefinement.buildWallBloodSplash === 'function'
+        ? Player3DRefinement.buildWallBloodSplash(seed, rise, col, { intensity: 1.05 }) : null;
+    // Baked into the face (addWallSplash): it stays, however long the fight.
+    addWallSplash(b, faceX, faceY, faceX ? localY : localX, splash, col, blobs);
 }
 function spawnCorpseWallBlood(c) {
     if(!corpseWallBloodColor(c))return;
@@ -17486,35 +18473,211 @@ function spawnCorpseWallBlood(c) {
     if(nearest)spawnCorpseWallImpactBlood(c,nearest);
     if(second&&second.d<48&&Math.abs(nearest.nx*second.nx+nearest.ny*second.ny)<.05)spawnCorpseWallImpactBlood(c,second);
 }
-function drawBuildingWallBlood(b) {
-    if(!wallBloodMarks.size)return;
-    const marks=wallBloodMarks.get(wallBloodKey(b));
-    if(!marks||!corpseBloodWall(b))return;
-    const projection=corpseWallProjection(b),rise=projection.rise;
-    for(const m of marks) {
-        if(!inView(m.x,m.y,90))continue;
-        const nx=m.nx,ny=m.ny,frame=wallBloodFrame(b);
-        const tx=m.faceY?frame.ca:-frame.sa,ty=m.faceY?frame.sa:frame.ca;
-        if(b.isGovFortress&&inOpenGateway(b,m.x))continue;
-        // Only the face visible below the roof may receive paint. Hidden
-        // faces stay stored and reappear naturally when the camera crosses it.
-        if(projection.projected && nx*projection.lx+ny*projection.ly>=-.01)continue;
-        const span=m.faceX?b.h:b.w,along=m.along;
-        const ux=projection.projected?projection.lx/rise:-nx;
-        const uy=projection.projected?projection.ly/rise:-ny;
-        let u0=-span/2-along+.5,u1=span/2-along-.5;
-        if(b.isGovFortress && m.faceY && gateIsOpen(b)) {
-            if(m.x<b.x)u1=Math.min(u1,b.x-GATE_DOOR_HALF-m.x);
-            else u0=Math.max(u0,b.x+GATE_DOOR_HALF-m.x);
-        }
-        if(u1<=u0)continue;
-        push();translate(m.x,m.y);applyMatrix(tx,ty,ux,uy,0,0);
-        const ctx=drawingContext;
-        ctx.save();ctx.beginPath();ctx.rect(u0,.5,u1-u0,rise-1);ctx.clip();
-        noStroke();fill(...m.col);
-        for(const blob of m.blobs)ellipse(blob.u,blob.v,blob.w,blob.h);
-        ctx.restore();pop();
+// ###########################################################################
+//  WALL BLOOD, BAKED. A wall's blood is painted once into strips that run
+//  along the wall face (WALL_TILE units each, the wall's height tall, one
+//  texel a unit -- the floor blood's resolution), in the face's own frame:
+//  u along the face from its centre, v up from its foot. Each strip is drawn
+//  with the face's projection, so a face costs one image per strip in view
+//  however much blood it carries -- and nothing is ever dropped to keep the
+//  count down: splashes used to be live vector marks, redrawn every frame and
+//  pruned past 12 a face and 192 in all, so old wall blood vanished in a long
+//  fight. A splash's blot and spatter bake the moment it lands; its drips run
+//  live (stepWallBloodDrips) and each bakes where it stops, a drip that
+//  reaches the foot still pooling onto the pavement (stampWallBaseSeamBlood).
+//  Strips are banked with the floor blood (useBloodBank) and, like the floor
+//  chunks, the least recently seen are let go only past WALL_TILE_MAX.
+// ###########################################################################
+const WALL_TILE = 256, WALL_TILE_MAX = 160;
+let wallFaces = new Map(), _wallTileCount = 0;
+const _wallRise = new WeakMap();
+function wallBloodRise(b) {
+    let r = _wallRise.get(b);
+    if (r === undefined) { r = corpseWallProjection(b).rise; _wallRise.set(b, r); }
+    return r;
+}
+// A building's four face keys, made once (drawBuildingWallBlood asks every frame).
+const _wallFaceKeys = new WeakMap();
+function wallFaceKeys(b) {
+    let k = _wallFaceKeys.get(b);
+    if (!k) { const base = wallBloodKey(b); k = [base + '|X1', base + '|X-1', base + '|Y1', base + '|Y-1']; _wallFaceKeys.set(b, k); }
+    return k;
+}
+function wallFaceKey(b, faceX, faceY) { const k = wallFaceKeys(b); return faceX ? k[faceX > 0 ? 0 : 1] : k[faceY > 0 ? 2 : 3]; }
+function wallFaceFor(b, faceX, faceY, create) {
+    const key = wallFaceKey(b, faceX, faceY);
+    let f = wallFaces.get(key);
+    if (!f && create) {
+        const frame = wallBloodFrame(b), ca = frame.ca, sa = frame.sa;
+        const lx = faceX ? faceX * b.w / 2 : 0, ly = faceY ? faceY * b.h / 2 : 0;
+        f = { key, b, faceX, faceY, span: faceX ? b.h : b.w, rise: Math.max(4, wallBloodRise(b)),
+              x: b.x + lx * ca - ly * sa, y: b.y + lx * sa + ly * ca,
+              nx: faceX * ca - faceY * sa, ny: faceX * sa + faceY * ca,
+              tx: faceY ? ca : -sa, ty: faceY ? sa : ca, tiles: new Map(), live: [] };
+        wallFaces.set(key, f);
     }
+    return f;
+}
+function wallFaceTile(f, idx) {
+    let t = f.tiles.get(idx);
+    if (!t) {
+        const u0 = -f.span / 2 + idx * WALL_TILE, w = Math.max(4, Math.ceil(Math.min(WALL_TILE, f.span / 2 - u0)));
+        t = { pg: newBloodSurface(w, Math.ceil(f.rise)), u0, w, used: frameCount };
+        f.tiles.set(idx, t); _wallTileCount++;
+        trimWallTiles(t);
+    }
+    t.used = frameCount;
+    return t;
+}
+// Past the budget, the strip seen longest ago goes -- in any bank.
+function trimWallTiles(keep) {
+    while (_wallTileCount > WALL_TILE_MAX) {
+        let oldest = null, oldFace = null, oldIdx = 0, oldBank = null;
+        const consider = (faces) => {
+            for (const f of faces.values()) for (const [idx, t] of f.tiles)
+                if (t !== keep && (!oldest || t.used < oldest.used)) { oldest = t; oldFace = f; oldIdx = idx; oldBank = faces; }
+        };
+        consider(wallFaces);
+        for (const id in bloodBanks) if (bloodBanks[id].wallFaces && bloodBanks[id].wallFaces !== wallFaces) consider(bloodBanks[id].wallFaces);
+        if (!oldest) break;
+        releaseBloodSurface(oldest.pg); oldFace.tiles.delete(oldIdx); _wallTileCount--;
+        if (!oldFace.tiles.size && !oldFace.live.length) oldBank.delete(oldFace.key);
+    }
+}
+// Paint into every strip the shape can reach, in the face's frame with the
+// shape's own u at uCentre.
+function paintIntoWallFace(f, uCentre, reach, painter) {
+    const n = Math.max(1, Math.ceil(f.span / WALL_TILE));
+    const i0 = Math.max(0, Math.floor((uCentre - reach + f.span / 2) / WALL_TILE));
+    const i1 = Math.min(n - 1, Math.floor((uCentre + reach + f.span / 2) / WALL_TILE));
+    for (let i = i0; i <= i1; i++) {
+        const t = wallFaceTile(f, i), ctx = t.pg.drawingContext || t.pg;
+        ctx.save();
+        try { ctx.translate(uCentre - t.u0, 0); painter(ctx); } finally { ctx.restore(); }
+    }
+}
+function wallBloodCss(col) {
+    const l = Array.isArray(col) ? col : col && col.levels ? col.levels : [108, 10, 16, 224];
+    return 'rgba(' + (l[0] | 0) + ',' + (l[1] | 0) + ',' + (l[2] | 0) + ',' + ((l[3] === undefined ? 224 : l[3]) / 255).toFixed(3) + ')';
+}
+// A splash on a wall face, at `along` (face u of its centre): blot and spatter
+// baked now; the splash stays live while it drips. Without the Pass 03 wall
+// painter, a legacy mark's blobs bake as they always drew.
+function addWallSplash(b, faceX, faceY, along, splash, col, blobs) {
+    const f = wallFaceFor(b, faceX, faceY, true);
+    const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement;
+    const light = typeof bloodLightContext === 'function' ? bloodLightContext() : null;
+    const reach = splash ? (splash.coreR || 10) * 4.4 + 10 : 80;
+    paintIntoWallFace(f, along, reach, (ctx) => {
+        if (splash && P3R && typeof P3R.paintWallBloodSplash === 'function') P3R.paintWallBloodSplash(ctx, splash, col, f.rise, light);
+        else if (blobs && blobs.length) {
+            ctx.fillStyle = wallBloodCss(col);
+            for (const bl of blobs) { ctx.beginPath(); ctx.ellipse(bl.u, bl.v, Math.max(0.3, bl.w / 2), Math.max(0.3, bl.h / 2), 0, 0, Math.PI * 2); ctx.fill(); }
+        }
+    });
+    if (splash && splash.hasActiveDrips) f.live.push({ splash, along, col });
+    return f;
+}
+// One drip as Player3DRefinement.paintWallBloodSplash draws it: the run, its
+// dark heart, the bulbous head, a glint, and the crease where it pooled.
+function paintWallDrip(ctx, d, pal) {
+    const runLen = d.vStart - d.v;
+    if (runLen <= 0.15) return;
+    const segs = Math.max(3, Math.min(10, Math.ceil(runLen / 2.6)));
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    let prevU = d.u;
+    ctx.moveTo(d.u, d.vStart);
+    for (let s = 1; s <= segs; s++) {
+        const frac = s / segs, curV = d.vStart - runLen * frac;
+        const curU = d.u + Math.sin(curV * d.wobbleFreq + d.wobblePhase) * d.wobbleAmp * Math.min(1, frac * 2.2);
+        ctx.lineTo(curU, curV); prevU = curU;
+    }
+    ctx.strokeStyle = pal.body; ctx.lineWidth = d.w; ctx.stroke();
+    if (d.w > 1.35) { ctx.strokeStyle = pal.deepCore; ctx.lineWidth = d.w * 0.45; ctx.stroke(); }
+    const hr = d.headR * (0.72 + 0.28 * (d.vol / Math.max(0.1, d.initVol)));
+    ctx.beginPath(); ctx.ellipse(prevU, d.v + hr * 0.25, hr * 0.85, hr * 1.12, 0, 0, Math.PI * 2);
+    ctx.fillStyle = pal.deepCore; ctx.fill();
+    if (pal.wetness > 0.18) {
+        ctx.beginPath(); ctx.arc(prevU - hr * 0.24, d.v + hr * 0.42, Math.max(0.42, hr * 0.26), 0, Math.PI * 2);
+        ctx.fillStyle = pal.glint; ctx.fill();
+    }
+    if (d.pooled) {
+        ctx.beginPath(); ctx.ellipse(prevU, 0.9, hr * 2.6, Math.max(0.9, hr * 0.65), 0, 0, Math.PI * 2);
+        ctx.fillStyle = pal.deepCore; ctx.fill();
+    }
+}
+function wallSplashPalette(m) {
+    const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement;
+    if (!P3R || typeof P3R.deriveBloodPalette !== 'function') return null;
+    const ox = Math.max(0, Math.min(0.45, (m.splash.age || 0) * 0.018));
+    return P3R.deriveBloodPalette(m.col, typeof bloodLightContext === 'function' ? bloodLightContext() : null, ox);
+}
+// Drips advance (updateBloodPools); one that has stopped is baked where it
+// stopped, and a splash with nothing left running is let go.
+function stepWallFaces(dtSec) {
+    const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement;
+    if (!P3R || typeof P3R.stepWallBloodDrips !== 'function') return;
+    for (const f of wallFaces.values()) {
+        if (!f.live.length) continue;
+        for (let j = f.live.length - 1; j >= 0; j--) {
+            const m = f.live[j];
+            const deposits = P3R.stepWallBloodDrips(m.splash, dtSec);
+            if (deposits && deposits.length) for (let k = 0; k < deposits.length; k++) {
+                const dep = deposits[k], u = m.along + dep.u;
+                stampWallBaseSeamBlood(f.x + f.tx * u + f.nx * 1.5, f.y + f.ty * u + f.ny * 1.5, f.tx, f.ty, f.nx, f.ny, dep.vol, m.col);
+            }
+            let pal = null;
+            for (const d of m.splash.drips) if (!d.active && !d._baked) {
+                d._baked = true;
+                pal = pal || wallSplashPalette(m);
+                if (pal) paintIntoWallFace(f, m.along, Math.abs(d.u) + 12, (ctx) => paintWallDrip(ctx, d, pal));
+            }
+            if (!m.splash.hasActiveDrips) f.live.splice(j, 1);
+        }
+    }
+}
+// A building's wall blood: each face that faces the camera, its strips, and
+// the drips still running on it.
+function drawBuildingWallBlood(b) {
+    if (!wallFaces.size || !corpseBloodWall(b)) return;
+    const t0 = FrameProf.live ? _profNow() : 0;
+    let projection = null;
+    const keys = wallFaceKeys(b);
+    for (let q = 0; q < 4; q++) {
+        const f = wallFaces.get(keys[q]);
+        if (!f || (!f.tiles.size && !f.live.length)) continue;
+        if (!inView(f.x, f.y, f.span / 2 + 90)) continue;
+        projection = projection || corpseWallProjection(b);
+        const rise = f.rise;
+        // Only the face visible below the roof shows; a hidden one stays
+        // baked and reappears when the camera crosses it.
+        if (projection.projected && f.nx * projection.lx + f.ny * projection.ly >= -0.01) continue;
+        const ux = projection.projected ? projection.lx / rise : -f.nx, uy = projection.projected ? projection.ly / rise : -f.ny;
+        push(); translate(f.x, f.y); applyMatrix(f.tx, f.ty, ux, uy, 0, 0);
+        const ctx = drawingContext;
+        ctx.save();
+        try {
+            ctx.beginPath();
+            const u0 = -f.span / 2 + 0.5, u1 = f.span / 2 - 0.5;
+            if (b.isGovFortress && f.faceY && gateIsOpen(b)) {
+                // The open doorway takes no paint: the face either side of it.
+                const g0 = Math.max(u0, -GATE_DOOR_HALF), g1 = Math.min(u1, GATE_DOOR_HALF);
+                if (g0 > u0) ctx.rect(u0, 0.5, g0 - u0, rise - 1);
+                if (u1 > g1) ctx.rect(g1, 0.5, u1 - g1, rise - 1);
+            } else ctx.rect(u0, 0.5, u1 - u0, rise - 1);
+            ctx.clip();
+            for (const t of f.tiles.values()) { ctx.drawImage(t.pg.canvas || t.pg.elt || t.pg, t.u0, 0, t.w, Math.ceil(rise)); t.used = frameCount; }
+            for (const m of f.live) {
+                const pal = wallSplashPalette(m);
+                if (!pal) continue;
+                ctx.save(); ctx.translate(m.along, 0);
+                for (const d of m.splash.drips) if (!d._baked) paintWallDrip(ctx, d, pal);
+                ctx.restore();
+            }
+        } finally { ctx.restore(); pop(); }
+    }
+    if (t0) profSub('blood.walls', _profNow() - t0);
 }
 
 function sampleBloodFloorSlope(x, y, hint) {
@@ -17550,9 +18713,140 @@ function buildGameVolumetricBlood(x, y, opts = {}) {
     });
 }
 
-function stampVolumetricBloodPool(x, y, poolData, col, progress = 1) {
-    if (!poolData || typeof Player3DRefinement !== 'object' || !Player3DRefinement || typeof Player3DRefinement.paintVolumetricBloodPool !== 'function') return false;
-    const spread = Math.max(24, poolData.spread || 60);
+// Every fluid shade is a pixel read and write on a blood chunk
+// (shadeBloodFluidRect: getImageData, putImageData) -- timed wherever it runs
+// (a pool growing, a bullet's impact, a wall drip landing) as blood.shade.
+if (typeof Player3DRefinement === 'object' && Player3DRefinement &&
+    typeof Player3DRefinement.shadeBloodFluidRect === 'function' && !Player3DRefinement._shadeTimed) {
+  const shade = Player3DRefinement.shadeBloodFluidRect;
+  Player3DRefinement.shadeBloodFluidRect = function () {
+    if (!FrameProf.live) return shade.apply(this, arguments);
+    const t0 = _profNow();
+    try { return shade.apply(this, arguments); } finally { profSub('blood.shade', _profNow() - t0); }
+  };
+  Player3DRefinement._shadeTimed = true;
+}
+const _bloodLightCtxScratch = { contrast: 0.78, sunWeight: 0.75, localWeight: 0.0 };
+function bloodLightContext() {
+    let contrast = 0.78, sunW = 0.75;
+    if (typeof currentLevel === 'number' && currentLevel === 2) {
+        contrast = 0.24; sunW = 0.12;
+    } else if (typeof dayTime === 'number' && Number.isFinite(dayTime)) {
+        const daylight = Math.max(0, Math.sin(dayTime));
+        contrast = 0.20 + daylight * 0.65;
+        sunW = daylight;
+    }
+    _bloodLightCtxScratch.contrast = contrast;
+    _bloodLightCtxScratch.sunWeight = sunW;
+    _bloodLightCtxScratch.localWeight = 0.0;
+    return _bloodLightCtxScratch;
+}
+
+// Analytical O(1) sidewalk curb-edge detector for 90-degree curb bends on the 1200-unit city grid
+const _curbEdgeScratch = { edgeX: 0, edgeY: 0, nx: 0, ny: 0, curbHeight: 7 };
+const _curbLocalScratch = { edgeX: 0, edgeY: 0, nx: 0, ny: 0, curbHeight: 7 };
+function detectCityCurbEdge(x, y, radius) {
+    if (typeof currentLevel !== 'number' || (currentLevel !== 1 && currentLevel !== 2 && currentLevel !== 3)) return null;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const grid = 1200;
+    const bX = Math.floor(x / grid);
+    const bY = Math.floor(y / grid);
+    const lim = currentLevel === 1 ? 3 : 1;
+    if (bX < -lim || bX > lim || bY < -lim || bY > lim) return null;
+    const startX = bX * grid + 120;
+    const startY = bY * grid + 120;
+    const endX = startX + 960;
+    const endY = startY + 960;
+    // Must originate on the elevated block/sidewalk (inside [startX, endX] x [startY, endY])
+    if (x < startX || x > endX || y < startY || y > endY) return null;
+    const r = Math.max(12, Number(radius) || 26);
+    const dN = y - startY;
+    const dS = endY - y;
+    const dW = x - startX;
+    const dE = endX - x;
+    const minD = Math.min(dN, dS, dW, dE);
+    // Sidewalk width is 45; only bend if pool is on the sidewalk ring and can reach the curb lip
+    if (minD > Math.min(45, r + 6)) return null;
+    if (minD === dN) {
+        _curbEdgeScratch.edgeX = x; _curbEdgeScratch.edgeY = startY;
+        _curbEdgeScratch.nx = 0; _curbEdgeScratch.ny = -1;
+    } else if (minD === dS) {
+        _curbEdgeScratch.edgeX = x; _curbEdgeScratch.edgeY = endY;
+        _curbEdgeScratch.nx = 0; _curbEdgeScratch.ny = 1;
+    } else if (minD === dW) {
+        _curbEdgeScratch.edgeX = startX; _curbEdgeScratch.edgeY = y;
+        _curbEdgeScratch.nx = -1; _curbEdgeScratch.ny = 0;
+    } else {
+        _curbEdgeScratch.edgeX = endX; _curbEdgeScratch.edgeY = y;
+        _curbEdgeScratch.nx = 1; _curbEdgeScratch.ny = 0;
+    }
+    _curbEdgeScratch.curbHeight = 7;
+    return _curbEdgeScratch;
+}
+
+function stampWallBaseSeamBlood(x, y, tx, ty, nx, ny, vol, col) {
+    if (typeof Player3DRefinement !== 'object' || !Player3DRefinement ||
+        typeof Player3DRefinement.depositWallBaseSeamPool !== 'function' ||
+        typeof Player3DRefinement.shadeBloodFluidRect !== 'function') return false;
+    const spread = 24;
+    const minCX = Math.floor((x - spread) / CHUNK_SIZE), maxCX = Math.floor((x + spread) / CHUNK_SIZE);
+    const minCY = Math.floor((y - spread) / CHUNK_SIZE), maxCY = Math.floor((y + spread) / CHUNK_SIZE);
+    for (let cx = minCX; cx <= maxCX; cx++) {
+        for (let cy = minCY; cy <= maxCY; cy++) {
+            const relX = x - cx * CHUNK_SIZE, relY = y - cy * CHUNK_SIZE;
+            const e = acquireBloodChunk(bloodKey(cx, cy, false), relX - spread, relY - spread, relX + spread, relY + spread);
+            if (!e.fluid) continue;
+            markFluidDirty(e, Player3DRefinement.depositWallBaseSeamPool(e.fluid, relX - e.bx, relY - e.by, tx, ty, nx, ny, vol, col));
+        }
+    }
+    return true;
+}
+
+function spawnImpactWallBlood(x, y, angle, radius, seed) {
+    if (typeof activeBuildings === 'undefined' || !activeBuildings || !activeBuildings.length) return;
+    if (typeof Player3DRefinement !== 'object' || !Player3DRefinement ||
+        typeof Player3DRefinement.buildWallBloodSplash !== 'function') return;
+    const reach = Math.min(44, Math.max(22, (Number(radius) || 20) * 1.4));
+    const pxW = x + Math.cos(angle || 0) * (reach * 0.55);
+    const pyW = y + Math.sin(angle || 0) * (reach * 0.55);
+    let best = null;
+    for (let i = 0; i < activeBuildings.length; i++) {
+        const b = activeBuildings[i];
+        if (!corpseBloodWall(b)) continue;
+        const frame = wallBloodFrame(b), ca = frame.ca, sa = frame.sa;
+        const px = (pxW - b.x) * ca + (pyW - b.y) * sa;
+        const py = -(pxW - b.x) * sa + (pyW - b.y) * ca;
+        const lx = Math.max(-b.w / 2, Math.min(b.w / 2, px));
+        const ly = Math.max(-b.h / 2, Math.min(b.h / 2, py));
+        const dx = px - lx, dy = py - ly;
+        const d = Math.hypot(dx, dy);
+        if (d > reach || d < 0.01) continue;
+        if (!best || d < best.d) {
+            const faceX = Math.abs(dx) >= Math.abs(dy) ? Math.sign(dx) : 0;
+            const faceY = faceX ? 0 : Math.sign(dy);
+            best = {
+                b, d, faceX, faceY, ca, sa, lx, ly,
+                x: b.x + lx * ca - ly * sa,
+                y: b.y + lx * sa + ly * ca,
+                nx: faceX * ca - faceY * sa,
+                ny: faceX * sa + faceY * ca,
+            };
+        }
+    }
+    if (!best || (best.b.isGovFortress && inOpenGateway(best.b, best.x))) return;
+    const projection = corpseWallProjection(best.b), rise = projection.rise;
+    const col = [108, 10, 16, 224];
+    const splash = Player3DRefinement.buildWallBloodSplash(seed ^ (++_wallBloodSerial), rise, col, { intensity: 0.72 });
+    addWallSplash(best.b, best.faceX, best.faceY, best.faceX ? best.ly : best.lx, splash, col, null);
+}
+
+function stampVolumetricBloodPool(x, y, poolData, col, progress = 1, prevProgress = 0) {
+    if (!poolData || typeof Player3DRefinement !== 'object' || !Player3DRefinement) return false;
+    const useFluid = typeof Player3DRefinement.depositFluidPool === 'function' &&
+        typeof Player3DRefinement.shadeBloodFluidRect === 'function';
+    if (!useFluid && typeof Player3DRefinement.paintVolumetricBloodPool !== 'function') return false;
+    const spread = Math.max(28, (poolData.spread || 60) + 18);
+    const curbWorld = useFluid ? detectCityCurbEdge(x, y, poolData.baseRadius || 24) : null;
     const minCX = Math.floor((x - spread) / CHUNK_SIZE), maxCX = Math.floor((x + spread) / CHUNK_SIZE);
     const minCY = Math.floor((y - spread) / CHUNK_SIZE), maxCY = Math.floor((y + spread) / CHUNK_SIZE);
     for (let cx = minCX; cx <= maxCX; cx++) {
@@ -17561,10 +18855,93 @@ function stampVolumetricBloodPool(x, y, poolData, col, progress = 1) {
             const relX = x - cx * CHUNK_SIZE;
             const relY = y - cy * CHUNK_SIZE;
             const e = acquireBloodChunk(key, relX - spread, relY - spread, relX + spread, relY + spread);
-            Player3DRefinement.paintVolumetricBloodPool(e.pg, relX - e.bx, relY - e.by, poolData, col, progress);
+            if (useFluid && e.fluid) {
+                let curbLocal = null;
+                if (curbWorld) {
+                    _curbLocalScratch.edgeX = curbWorld.edgeX - cx * CHUNK_SIZE - e.bx;
+                    _curbLocalScratch.edgeY = curbWorld.edgeY - cy * CHUNK_SIZE - e.by;
+                    _curbLocalScratch.nx = curbWorld.nx;
+                    _curbLocalScratch.ny = curbWorld.ny;
+                    _curbLocalScratch.curbHeight = curbWorld.curbHeight;
+                    curbLocal = _curbLocalScratch;
+                }
+                markFluidDirty(e, Player3DRefinement.depositFluidPool(
+                    e.fluid, relX - e.bx, relY - e.by, poolData, col, progress, prevProgress, curbLocal
+                ));
+            } else {
+                Player3DRefinement.paintVolumetricBloodPool(e.pg, relX - e.bx, relY - e.by, poolData, col, progress);
+            }
         }
     }
     return true;
+}
+
+// Pre-allocated scratch pool for triangulated multi-hole spray drop points (zero per-frame GC)
+const _triSprayLocalPts = [];
+function stampTriangulatedSprayPool(worldPoints, col, progress = 1, prevProgress = 0, seed = 1) {
+    if (!Array.isArray(worldPoints) || worldPoints.length < 2) return false;
+    if (typeof Player3DRefinement !== 'object' || !Player3DRefinement ||
+        typeof Player3DRefinement.depositTriangulatedSprayPool !== 'function' ||
+        typeof Player3DRefinement.shadeBloodFluidRect !== 'function') return false;
+    let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9, cxSum = 0, cySum = 0, maxR = 10;
+    const n = worldPoints.length;
+    for (let i = 0; i < n; i++) {
+        const pt = worldPoints[i];
+        const r = Math.max(6, Number(pt.r) || 10);
+        if (r > maxR) maxR = r;
+        if (pt.x - r < minX) minX = pt.x - r;
+        if (pt.x + r > maxX) maxX = pt.x + r;
+        if (pt.y - r < minY) minY = pt.y - r;
+        if (pt.y + r > maxY) maxY = pt.y + r;
+        cxSum += pt.x; cySum += pt.y;
+    }
+    const pad = maxR * 0.55 + 14;
+    const centroidX = cxSum / n, centroidY = cySum / n;
+    const curbWorld = detectCityCurbEdge(centroidX, centroidY, Math.max(maxR, Math.hypot(maxX - minX, maxY - minY) * 0.5));
+    const minCX = Math.floor((minX - pad) / CHUNK_SIZE), maxCX = Math.floor((maxX + pad) / CHUNK_SIZE);
+    const minCY = Math.floor((minY - pad) / CHUNK_SIZE), maxCY = Math.floor((maxY + pad) / CHUNK_SIZE);
+    while (_triSprayLocalPts.length < n) _triSprayLocalPts.push({ x: 0, y: 0, r: 10 });
+    _triSprayLocalPts.length = n;
+    for (let cx = minCX; cx <= maxCX; cx++) {
+        for (let cy = minCY; cy <= maxCY; cy++) {
+            const key = bloodKey(cx, cy, false);
+            const relMinX = minX - cx * CHUNK_SIZE, relMaxX = maxX - cx * CHUNK_SIZE;
+            const relMinY = minY - cy * CHUNK_SIZE, relMaxY = maxY - cy * CHUNK_SIZE;
+            const e = acquireBloodChunk(key, relMinX - pad, relMinY - pad, relMaxX + pad, relMaxY + pad);
+            if (!e.fluid) continue;
+            for (let i = 0; i < n; i++) {
+                const pt = worldPoints[i], dst = _triSprayLocalPts[i];
+                dst.x = pt.x - cx * CHUNK_SIZE - e.bx;
+                dst.y = pt.y - cy * CHUNK_SIZE - e.by;
+                dst.r = pt.r || 10;
+            }
+            let curbLocal = null;
+            if (curbWorld) {
+                _curbLocalScratch.edgeX = curbWorld.edgeX - cx * CHUNK_SIZE - e.bx;
+                _curbLocalScratch.edgeY = curbWorld.edgeY - cy * CHUNK_SIZE - e.by;
+                _curbLocalScratch.nx = curbWorld.nx;
+                _curbLocalScratch.ny = curbWorld.ny;
+                _curbLocalScratch.curbHeight = curbWorld.curbHeight;
+                curbLocal = _curbLocalScratch;
+            }
+            markFluidDirty(e, Player3DRefinement.depositTriangulatedSprayPool(
+                e.fluid, _triSprayLocalPts, col, progress, prevProgress, seed, curbLocal
+            ));
+        }
+    }
+    return true;
+}
+
+// Small static droplet mark for landed gibs (never spawns a dynamic growing puddle)
+function stampStaticGibBlood(x, y, col) {
+    const seed = ((Math.imul((x * 16) | 0, 0x9e3779b9) ^ Math.imul((y * 16) | 0, 0x85ebca6b)) >>> 0) || 1;
+    let blobs;
+    if (typeof Player3DRefinement === 'object' && Player3DRefinement && typeof Player3DRefinement.buildOrganicBloodDroplets === 'function') {
+        blobs = Player3DRefinement.buildOrganicBloodDroplets((seed & 63) * 0.1, 7, seed, 3);
+    } else {
+        blobs = [{ ox: 0, oy: 0, sz: 4.5 }, { ox: 3, oy: -2, sz: 2.8 }, { ox: -2.5, oy: 2.5, sz: 2.4 }];
+    }
+    stampGroundBlobs(x, y, blobs, col || color(108, 10, 16, 220), 18, false);
 }
 
 function drawCorpseVolumetricPool(r, c, ox, oy, baseRadius, aspect = 0.72, col = null) {
@@ -17575,7 +18952,7 @@ function drawCorpseVolumetricPool(r, c, ox, oy, baseRadius, aspect = 0.72, col =
             const seed = (typeof Player3DRefinement.ensurePlayerCorpseSeed === 'function' ? Player3DRefinement.ensurePlayerCorpseSeed(c) : 1) ^ 0x71c3a5;
             c._corpseBloodPool = buildGameVolumetricBlood(c.x || 0, c.y || 0, {
                 seed,
-                baseRadius: Math.max(12, baseRadius || 21),
+                baseRadius: Math.min(20, Math.max(10, (baseRadius || 18) * 0.78)),
                 aspect: aspect || 0.72,
                 angle: 0,
                 canyonHint: c._canyonZ,
@@ -17615,7 +18992,7 @@ function spawnSplatter(x, y, t = "HIDDEN", col = null, owner = null, timing = nu
         const hitAng = owner && Number.isFinite(owner.bA) ? owner.bA :
             (owner && owner.fallHit && Number.isFinite(owner.fallHit.angle) ? owner.fallHit.angle : undefined);
         volumetric = buildGameVolumetricBlood(x, y, {
-            baseRadius: blastBlood ? random(24, 34) : random(18, 28),
+            baseRadius: blastBlood ? random(16, 23) : random(12, 18),
             angle: hitAng,
             canyonHint: owner && owner._canyonZ,
         });
@@ -17633,15 +19010,31 @@ function spawnSplatter(x, y, t = "HIDDEN", col = null, owner = null, timing = nu
         return;
     }
     if(t!=="SCORCH"){
-        if (volumetric) {
-            bloodPools.push({x,y,col:finalCol,volumetric,stage:0,hold,poolFrames,age:0,blastBlood});
-        } else {
-            blobs.sort((a,b)=>a.ox*a.ox+a.oy*a.oy-b.ox*b.ox-b.oy*b.oy);
-            for(let i=0;i<blobs.length;i++){
-                blobs[i].delay=hold+Math.floor(i*(poolFrames-hold-blobFrames)/Math.max(1,blobs.length-1));
-                blobs[i].stage=0;
+        // Dynamic growing puddles are restricted to continuous blood spray drop points
+        // (wall spray drip puddles are deposited separately via stepWallBloodDrips).
+        if (timing === 'SPRAY_DROP') {
+            const sprayHold = 4;
+            const sprayFrames = Math.max(96, Math.min(220, poolFrames));
+            if (volumetric) {
+                bloodPools.push({x,y,col:finalCol,volumetric,stage:0,hold:sprayHold,poolFrames:sprayFrames,age:0,blastBlood:false,source:'SPRAY_DROP'});
+            } else {
+                blobs.sort((a,b)=>a.ox*a.ox+a.oy*a.oy-b.ox*b.ox-b.oy*b.oy);
+                for(let i=0;i<blobs.length;i++){
+                    blobs[i].delay=sprayHold+Math.floor(i*(sprayFrames-sprayHold-blobFrames)/Math.max(1,blobs.length-1));
+                    blobs[i].stage=0;
+                }
+                bloodPools.push({x,y,col:finalCol,blobs,age:0,blastBlood:false,source:'SPRAY_DROP'});
             }
-            bloodPools.push({x,y,col:finalCol,blobs,age:0,blastBlood});
+        } else {
+            // Non-spray impacts leave a static organic spatter without spawning a dynamic puddle
+            const seed = ((Math.imul((x * 16) | 0, 0x9e3779b9) ^ Math.imul((y * 16) | 0, 0x85ebca6b) ^ frameCount) >>> 0) || 1;
+            const hitAng = owner && Number.isFinite(owner.bA) ? owner.bA :
+                (owner && owner.fallHit && Number.isFinite(owner.fallHit.angle) ? owner.fallHit.angle : (seed & 63) * 0.1);
+            const staticBlobs = (typeof Player3DRefinement === 'object' && Player3DRefinement &&
+                typeof Player3DRefinement.buildOrganicBloodDroplets === 'function')
+                ? Player3DRefinement.buildOrganicBloodDroplets(hitAng, blastBlood ? 18 : 11, seed, blastBlood ? 7 : 4)
+                : [{ ox: 0, oy: 0, sz: blastBlood ? 9 : 6 }, { ox: 4, oy: -3, sz: 4 }, { ox: -4, oy: 3, sz: 3.5 }];
+            stampGroundBlobs(x, y, staticBlobs, finalCol, blastBlood ? 36 : 24, false);
         }
     }else stampGroundBlobs(x,y,blobs,color(15,15,15,220),maxSpread,true);
 }
@@ -17683,6 +19076,20 @@ function updateBloodPools() {
     for(let i=bloodPools.length-1;i>=0;i--){
         const pool=bloodPools[i];
         pool.age++;
+        if(pool.triPoints&&pool.triPoints.length>=2){
+            const total=pool.poolFrames||160;
+            const hold=Number.isFinite(pool.hold)?pool.hold:4;
+            const prog=Math.max(0,Math.min(1,(pool.age-hold)/Math.max(1,total-hold)));
+            const prevProg=Number.isFinite(pool.bakedProg)?pool.bakedProg:0;
+            if(prog>prevProg+0.045||pool.age>=total){
+                stampTriangulatedSprayPool(pool.triPoints,pool.col,pool.age>=total?1:prog,prevProg,pool.seed||1);
+                pool.bakedProg=pool.age>=total?1:prog;
+            }
+            if(pool.age>=total){
+                bloodPools.splice(i,1);
+            }
+            continue;
+        }
         // Upgrade wildlife or legacy blob pools into organic volumetric pools lazily
         if(!pool.volumetric&&pool.blobs&&pool.blobs.length&&typeof Player3DRefinement==='object'&&Player3DRefinement&&typeof Player3DRefinement.buildVolumetricBloodPool==='function'){
             let maxR=14;
@@ -17696,13 +19103,15 @@ function updateBloodPools() {
             const total=pool.poolFrames||bloodPoolFrames(pool.blastBlood);
             const hold=Number.isFinite(pool.hold)?pool.hold:(pool.blastBlood?BLAST_BLOOD_POOL_HOLD_FRAMES:BLOOD_POOL_HOLD_FRAMES);
             const prog=Math.max(0,Math.min(1,(pool.age-hold)/Math.max(1,total-hold)));
-            const steps=8;
-            const targetStage=prog<=0?0:Math.min(steps,Math.ceil(prog*steps));
-            if(targetStage>(pool.stage||0)){
-                pool.stage=targetStage;
-                stampVolumetricBloodPool(pool.x,pool.y,pool.volumetric,pool.col,targetStage/steps);
+            const prevProg=Number.isFinite(pool.bakedProg)?pool.bakedProg:0;
+            // Telescoping fluid-field coalescence: smoothly advance into chunk height-field every few frames
+            if(prog>prevProg+0.045||pool.age>=total){
+                stampVolumetricBloodPool(pool.x,pool.y,pool.volumetric,pool.col,pool.age>=total?1:prog,prevProg);
+                pool.bakedProg=pool.age>=total?1:prog;
             }
-            if(pool.age>=total)bloodPools.splice(i,1);
+            if(pool.age>=total){
+                bloodPools.splice(i,1);
+            }
             continue;
         }
         const brushes=[],blobFrames=pool.blastBlood?BLAST_BLOOD_POOL_BLOB_FRAMES:BLOOD_POOL_BLOB_FRAMES;
@@ -17713,18 +19122,25 @@ function updateBloodPools() {
         if(brushes.length)stampGroundBlobs(pool.x,pool.y,brushes,pool.col,70);
         if(pool.age>=bloodPoolFrames(pool.blastBlood))bloodPools.splice(i,1);
     }
+    // Wall drips run down the faces, bake where they stop, and pool at the foot
+    // (stepWallFaces); drops that struck a wall in the last few frames splash.
+    if(wallFaces.size){
+        const dtSec=Math.min(0.05,(typeof deltaTime==='number'&&Number.isFinite(deltaTime)?deltaTime:16.67)*0.001);
+        stepWallFaces(dtSec);
+    }
 }
 
 function stampGroundBlobs(x,y,blobs,col,maxSpread,isScorch=false) {
     const minCX=Math.floor((x-maxSpread)/CHUNK_SIZE),maxCX=Math.floor((x+maxSpread)/CHUNK_SIZE);
     const minCY=Math.floor((y-maxSpread)/CHUNK_SIZE),maxCY=Math.floor((y+maxSpread)/CHUNK_SIZE);
-    const useDroplets=!isScorch&&!(blobs&&blobs.length&&blobs[0].isScorch)&&
+    const scorch=isScorch||!!(blobs&&blobs.length&&blobs[0].isScorch);
+    const useDroplets=!scorch&&
         typeof Player3DRefinement==='object'&&Player3DRefinement&&typeof Player3DRefinement.paintBloodDroplets==='function';
     const ldx=typeof LIGHT_DX==='number'?LIGHT_DX:0.60,ldy=typeof LIGHT_DY==='number'?LIGHT_DY:0.80;
     // The same stage crosses each chunk seam, always on the floor layer.
     for (let cx = minCX; cx <= maxCX; cx++) {
         for (let cy = minCY; cy <= maxCY; cy++) {
-            let key = bloodKey(cx, cy, false);      // the floor
+            let key = scorch ? bloodScorchKey(cx, cy) : bloodKey(cx, cy, false);   // the floor, or the char under it
 
             let relX = x - (cx * CHUNK_SIZE);
             let relY = y - (cy * CHUNK_SIZE);
@@ -17732,7 +19148,10 @@ function stampGroundBlobs(x,y,blobs,col,maxSpread,isScorch=false) {
                                              relX + maxSpread, relY + maxSpread);
             const pg = e.pg;
 
-            if (useDroplets) {
+            if (useDroplets && e.fluid && typeof Player3DRefinement.depositFluidDroplets === 'function' &&
+                typeof Player3DRefinement.shadeBloodFluidRect === 'function') {
+                markFluidDirty(e, Player3DRefinement.depositFluidDroplets(e.fluid, relX - e.bx, relY - e.by, blobs, col));
+            } else if (useDroplets) {
                 Player3DRefinement.paintBloodDroplets(pg, relX - e.bx, relY - e.by, blobs, col, ldx, ldy);
             } else {
                 pg.fill(col);
@@ -19766,10 +21185,100 @@ function drawFatalWound(c,r) {
     r.fill(...col);r.ellipse(p.x,p.y,w.sz*p.scale,w.sz*p.scale);
   }r.pop();
 }
+// A fatal spray's drop points: where its stream lands, stopped at a wall face,
+// and the one puddle they make (Gemini blood pass, "Puddles complete").
+function _clampSprayDropToWalls(ox, oy, dx, dy) {
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1 || typeof activeBuildings === 'undefined' || !activeBuildings || !activeBuildings.length) {
+    return { x: ox + dx, y: oy + dy };
+  }
+  // Short 3-step ray sample so a spray drop point stops cleanly at a wall face
+  const steps = 3;
+  let lastX = ox, lastY = oy;
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps;
+    const tx = ox + dx * t, ty = oy + dy * t;
+    let blocked = false;
+    for (let i = 0; i < activeBuildings.length; i++) {
+      const b = activeBuildings[i];
+      if (!b || b.isGrassLot || b.isParkingLot || b.isPond || b.isRiver || b.isDeck || b.isRoad) continue;
+      if (Math.abs(tx - b.x) < b.w * 0.5 && Math.abs(ty - b.y) < b.h * 0.5) { blocked = true; break; }
+    }
+    if (blocked) return { x: lastX, y: lastY };
+    lastX = tx; lastY = ty;
+  }
+  return { x: lastX, y: lastY };
+}
+
+function spawnFatalSprayDropPuddle(c, col) {
+  const s = c.fatalSpray;
+  if (!s || s._dropPoolSpawned) return;
+  s._dropPoolSpawned = true;
+  c._sprayDropPoolSpawned = true;
+  const sites = s.cuts || s.wounds;
+  if (!sites || !sites.length) return;
+  const dropPoints = [];
+  // Matches WOUND_BLOOD geometric flight sum(0.85^k, k=0..15) * avgSpeed (~18..22 world units)
+  const dropDist = sites.length > 1 ? 19 : 21;
+  for (let i = 0; i < sites.length; i++) {
+    const w = sites[i];
+    const p = s.cuts ? swordCutPoint(c, w) : fatalWoundPoint(c, w);
+    if (!p) continue;
+    const baseA = s.cuts ? p.angle
+      : (s.wounds.length > 1 ? p.frameAngle : p.angle) + (s.directions ? s.directions[i] : 0);
+    const landed = _clampSprayDropToWalls(p.x, p.y, Math.cos(baseA) * dropDist, Math.sin(baseA) * dropDist);
+    dropPoints.push({ x: landed.x, y: landed.y, r: sites.length > 1 ? 10.5 : 13.5, angle: baseA });
+  }
+  if (!dropPoints.length) return;
+  if (dropPoints.length >= 2) {
+    // Triangulate multiple continuous blood spray drop points (auto-fire / multi-hole deaths) into ONE unified puddle
+    let cx = 0, cy = 0;
+    for (let i = 0; i < dropPoints.length; i++) { cx += dropPoints[i].x; cy += dropPoints[i].y; }
+    cx /= dropPoints.length; cy /= dropPoints.length;
+    bloodPools.push({
+      x: cx, y: cy, col: col || color(108, 10, 16, 226),
+      triPoints: dropPoints, seed: s.seed || 1,
+      hold: 4, poolFrames: Math.max(115, s.left + 30),
+      age: 0, blastBlood: false, source: 'SPRAY_DROP'
+    });
+  } else {
+    // Single continuous blood spray drop point (e.g. standard pistol headshot #1/#2/#3) -> ONE dynamic puddle
+    const dp = dropPoints[0];
+    const volumetric = buildGameVolumetricBlood(dp.x, dp.y, {
+      baseRadius: dp.r,
+      angle: dp.angle,
+      seed: s.seed || 1,
+      canyonHint: c && c._canyonZ,
+    });
+    if (volumetric) {
+      bloodPools.push({
+        x: dp.x, y: dp.y, col: col || color(108, 10, 16, 226),
+        volumetric, stage: 0, hold: 4, poolFrames: Math.max(105, s.left + 24),
+        age: 0, blastBlood: false, source: 'SPRAY_DROP'
+      });
+    } else {
+      spawnSplatter(dp.x, dp.y, "BLOOD", col, c, "SPRAY_DROP");
+    }
+  }
+}
+
 function advanceFatalSpray(c) {
   const s=c.fatalSpray;if(!s||s.left<=0)return;
   const age=FATAL_SPRAY_FRAMES-s.left;s.left--;
-  if(age%2!==0)return;
+  // The spray's own drop points make the one puddle it leaves, ten frames in.
+  if(age===10&&!s._dropPoolSpawned){
+    const dropCol=c.eT==='BUG'||c.eT==='SNAIL'||c.eT==='SNAIL_HYBRID'?color(200,230,40,226):color(108,10,16,226);
+    spawnFatalSprayDropPuddle(c,dropCol);
+  }
+  // THE HEARTBEAT. The stream comes in spurts, one a beat, from a racing heart
+  // (~140 a minute) slowing to ~60 as it gives out, each spurt weaker than the
+  // last; between beats it only oozes, close to the wound. On the age alone --
+  // no random() (see below).
+  const life=s.left/FATAL_SPRAY_FRAMES,period=26+(1-life)*34;
+  s.beat=(s.beat||0)+1;if(s.beat>=period)s.beat-=period;
+  const pulse=Math.exp(-(s.beat/period)*7),spurt=pulse>.35;
+  if(!spurt&&age%4!==0)return;
+  const strength=spurt?(.75+.65*pulse)*(.45+.55*life):.38*(.5+.5*life);
   // A local sequence keeps this added effect from rerolling existing gore,
   // limb or overkill randomness. The pooled particle shares the blood painter.
   const col=c.eT==='BUG'||c.eT==='SNAIL'||c.eT==='SNAIL_HYBRID'?color(200,230,40):color(90,0,0);
@@ -19780,7 +21289,7 @@ function advanceFatalSpray(c) {
     const u=s.seed/4294967296,p=s.cuts?swordCutPoint(c,w):fatalWoundPoint(c,w);
     if(!p)continue;
     const a=s.cuts?p.angle+(u-.5)*.55:(s.wounds.length>1?p.frameAngle:p.angle)+s.directions[i]+(u-.5)*(s.wounds.length>1?.4:.65);
-    const speed=(2.8+u*1.8)*(.55+.45*s.left/FATAL_SPRAY_FRAMES);
+    const speed=(2.8+u*1.8)*strength;
     particles.push(newParticle(p.x,p.y,col,'WOUND_BLOOD',Math.cos(a)*speed,Math.sin(a)*speed, c));
   }
 }
@@ -21298,14 +22807,15 @@ class Corpse {
     if ((this.dT === 8 || this.dT === 9) && this.bloodTimer > 0) {
         this.bloodTimer--; const head=headWoundPoint(this);let headX=head.x,headY=head.y;
         if (this.bloodTimer % 2 === 0) { let sA = head.angle + random(-0.6, 0.6); emit(headX, headY, 1, bCol, "BLOOD", cos(sA) * random(2, 6), sin(sA) * random(2, 6), this); }
-        if (this.bloodTimer % 20 === 0) { spawnSplatter(headX + random(-15, 15), headY + random(-15, 15), "BLOOD", bCol, this); }
+        // One puddle, where the head's spray lands (it was one every 20 frames, scattered).
+        if (this.bloodTimer === 170 && !this.fatalSpray && !this._sprayDropPoolSpawned) { this._sprayDropPoolSpawned = true; const drop = _clampSprayDropToWalls(headX, headY, cos(head.angle) * 20, sin(head.angle) * 20); spawnSplatter(drop.x, drop.y, "BLOOD", bCol, this, "SPRAY_DROP"); }
     }
     if (this.dT === 5 || this.dT === 9) { 
         for(let b of this.bits) { 
             if (this.stopMotionTimer > 0) { corpsePieceStep(this,b,.93); } else { b.vx = 0; b.vy = 0; b.vr = 0; }
             let isBrainMeat = (this.dT === 9 && b.type === 'meat') || (this.dT === 5 && (b.type === 'heart' || b.type === 'meat' || b.type === 'intestine' || b.type === 'brain'));
             if (frameCount % 3 === 0 && abs(b.vx) > 1 && isBrainMeat && this.stopMotionTimer > 0) emit(this.x + b.x, this.y + b.y, 1, bCol, "BLOOD", 0, 0, this);
-            if (abs(b.vx) < 0.5 && !b.splat) { if (isBrainMeat) spawnSplatter(this.x + b.x, this.y + b.y, "BLOOD", bCol, this); b.splat = true; }
+            if (abs(b.vx) < 0.5 && !b.splat) { if (isBrainMeat) stampStaticGibBlood(this.x + b.x, this.y + b.y, bCol); b.splat = true; }
         } 
         if (this.dT === 5 && this.bloodTimer > 0) {
             this.bloodTimer--; if (this.bloodTimer % 4 === 0 && this.bloodTimer > 100) emit(this.x, this.y, 3, bCol, "GORE", 0, 0, this);
@@ -21330,6 +22840,16 @@ class Corpse {
     
   show(r = window) {
     const depthScale = shovelRenderScale(this);
+    // The corpse atlas pass (player3DPrepareCorpseAtlas) runs only the model
+    // body, in the very frame the real draw uses: no fatal-wound spurt, which
+    // emits particles, and no 2D painter.
+    if (_corpseDryRun) {
+      if (depthScale === 1) { drawPlayer3DCorpse(r, this); return; }
+      r.push();
+      try { r.translate(this.x, this.y); r.scale(depthScale); r.translate(-this.x, -this.y); drawPlayer3DCorpse(r, this); }
+      finally { r.pop(); }
+      return;
+    }
     if (depthScale === 1) { this.paint(r); drawFatalWound(this,r); return; }
     r.push();
     try {
@@ -21673,6 +23193,11 @@ if (this.eT === "COW" || this.eT === "HORSE") {
 
 function stampCorpse(c) {
     if(c.wallSit)return; // retained in the bounded wall bank, above its support
+    // A body is pressed into the ground once. One stamped early (see
+    // CORPSE_EARLY_STAMP) stays in the live list for its blood and smoke, and
+    // every later path that retires corpses -- settling, the stack cull, a
+    // level change -- would otherwise press it in again, twice as dark.
+    if(c._bodyStamped)return;
 
     // The ordinary blood bank is a surface texture. Keep a below-ground
     // corpse in its clipped shaft pass instead of baking it above the hole.
@@ -21711,6 +23236,7 @@ function stampCorpse(c) {
                 // Lighting still samples the true world position while the
                 // body is painted into this chunk's rebased Graphics target.
                 c.show(e.pg);
+                c._bodyStamped = true;
             } finally {
                 c.x = oldX;
                 c.y = oldY;
@@ -21738,6 +23264,52 @@ function corpseSepMax(dT) {
     if (dT === 2 || dT === 3 || dT === 4 || dT === 6 || dT === 8) return 35;
     return 0;
 }
+// THE BODY STOPS BEFORE ITS BLOOD DOES. A body lying still was redrawn in 3D
+// every frame until its spurt, bleed, smoke and fatal spray ran out -- seconds,
+// and the costliest figures in a heavy fight -- though none of those change how
+// the body is drawn: Corpse.update() emits them as particles and splatter. So
+// once the BODY is still (everything below but those four clocks) it is pressed
+// into the ground, drawn no more, and stays in the list, unseen, only so
+// update() keeps emitting until they finish. The pool under a type-7 body is
+// painted with the body, so that one still waits. Lighting on the body is
+// fixed from the moment it is pressed in. ?corpseearly=0 turns this off.
+const CORPSE_EARLY_STAMP = !(typeof location !== 'undefined' && /[?&]corpseearly=0\b/.test(location.search || ''));
+function corpseEffectsPending(c) {
+    return c.bloodTimer > 0 || c.smokeTimer > 0 || !!(c.fatalSpray && c.fatalSpray.left > 0) ||
+        (CORPSE_SPURT_DEATHS.indexOf(c.dT) !== -1 && c.bT > 0);
+}
+// Pieces pinned to a wall are drawn with the wall while the body is listed
+// (drawWallCorpsePieces); such a body keeps the old timing.
+function corpseHasWallPieces(c) {
+    const pinned = (p) => p && corpsePiecePinned(p);
+    if (c.blast) for (const p of c.blast.parts) if (p.wallTorso && pinned(p)) return true;
+    if (pinned(c.separatedTorso)) return true;
+    for (const list of [c.overkillBits, c.aerialBits, c.splitPieces])
+        if (list) for (const p of list) if (p.type === 'torso' && pinned(p)) return true;
+    return false;
+}
+// What keeps a body from being still, or null. The frame report counts these
+// for every body still being redrawn (corpseHold.* subsections).
+function corpseUnstillReason(c) {
+    if(c.particleBeamDeath&&!c.particleBeamDeath.done)return 'beamDeath';
+    if(c.dec&&c.dec._particleBeamHot)return 'beamHot';
+    if(c.blast&&!c.blast.done)return 'blast';
+    if(c.wallSit&&!c.wallSit.done)return 'wallSit';
+    if(corpsePiecesMoving(c))return 'pieces';
+    if(c.sword&&!c.sword.done)return 'sword';
+    if (c.dT === 12 && !c.exploded) return 'kamikaze';
+    if (c.fP < 1) return 'fallProgress';
+    if (c.fall&&!c.fall.done) return 'fall';
+    if (c.fall3D && !c.fall3D.finished) return 'fall3D';
+    if (typeof player3DPieceActive === 'function' && player3DPieceActive(c)) return 'pieces3D';
+    if (c.rag && !c.rag.done) return 'ragdoll';
+    if (c._floorPhys && !c._floorPhys.settled) return 'floorPhys';
+    if(c.dT===7&&c.poolAge<bloodPoolFrames(c.blastBlood))return 'pool';
+    if (!c.sword&&c.sep < corpseSepMax(c.dT)) return 'halves';
+    if (CORPSE_MOVING_BITS.indexOf(c.dT) !== -1 && c.stopMotionTimer > 0) return 'bits';
+    return null;
+}
+function corpseBodyStill(c) { return corpseUnstillReason(c) === null; }
 function corpseSettled(c) {
     if(c.particleBeamDeath&&!c.particleBeamDeath.done)return false;
     if(c.dec&&c.dec._particleBeamHot)return false;
@@ -21773,7 +23345,8 @@ function updateCorpses() {
           // has to run wherever it is, or it never reaches its target and never
           // retires.
           if (inView(c.x, c.y, 800) || (c.dT === 12 && !c.exploded)) {
-              c.update();
+              if (FrameProf.live) { const t0 = _profNow(); c.update(); profSub('corpse.update', _profNow() - t0); }
+              else c.update();
           } else {
               // Off screen, and it still has to finish falling -- otherwise it
               // never satisfies the test below and sits in the live list until
@@ -21808,6 +23381,24 @@ function updateCorpses() {
           // that drops a dozen at once would pay for all of them on the same
           // frame, so they take turns; a body waiting is still the model.
           const modelStamp = c.model3D && !(c.id && c.id.isPlayer);
+          if (FrameProf.live && !c._bodyStamped) {
+              const why = corpseUnstillReason(c);
+              profSub('corpseHold.' + (why || (corpseEffectsPending(c) ? 'effectsOnly' : 'settledWaiting')), 0);
+          }
+          // Pressed in already, waiting only on its blood: gone when that is.
+          if (c._bodyStamped) {
+              if (!corpseEffectsPending(c)) { corpses.splice(i, 1); }
+              continue;
+          }
+          // Still, with blood still running: press the body in now.
+          if (CORPSE_EARLY_STAMP && !c.wallSit && !(c.id && c.id.isPlayer) && corpseEffectsPending(c) &&
+              corpseBodyStill(c) && !shovelBelowGroundActor(c) && !corpseHasWallPieces(c) &&
+              !(modelStamp && modelStampsThisFrame >= MODEL_STAMPS_PER_FRAME)) {
+              if (modelStamp) modelStampsThisFrame++;
+              if (FrameProf.live) { const t0 = _profNow(); stampCorpse(c); profSub('corpse.earlyStamp', _profNow() - t0); }
+              else stampCorpse(c);
+              continue;
+          }
           if (corpseSettled(c) && !(modelStamp && modelStampsThisFrame >= MODEL_STAMPS_PER_FRAME)) {
               if (modelStamp) modelStampsThisFrame++;
               c.isStatic = true;
@@ -21815,7 +23406,8 @@ function updateCorpses() {
                 if(typeof player3DKeepCorpseLive==='function'&&player3DKeepCorpseLive(c)) {
                   c._player3DLightingLive=true;
                 } else {
-                  stampCorpse(c);         // Stamp it permanently to the ground chunk
+                  if (FrameProf.live) { const t0 = _profNow(); stampCorpse(c); profSub('corpse.stamp', _profNow() - t0); }
+                  else stampCorpse(c);    // Stamp it permanently to the ground chunk
                   corpses.splice(i, 1);   // Delete the object to save CPU & GPU
                   continue;               // Skip the rest of the loop
                 }
@@ -21833,15 +23425,27 @@ function updateCorpses() {
   // painted last -- the first man down stayed on top and everyone who fell
   // after him was buried underneath. Forwards is the natural order: whoever
   // dropped most recently is the one lying on the heap.
+  // The bodies' model draws go through the frame atlas first (see
+  // player3DPrepareCorpseAtlas): one copy out of WebGL for all of them.
+  const atlasBodies = PLAYER3D_CORPSE_ATLAS_ON ? player3DPrepareCorpseAtlas(corpses) : null;
   for (let i = 0; i < corpses.length; i++) {
       const c = corpses[i];
+      if (c._bodyStamped) continue;     // pressed into the ground already
       if (!c.wallSit && inView(c.x, c.y, c.blast?blastCorpseReach(c,true):150)) {
+        const t0 = FrameProf.live ? _profNow() : 0;
         if (shovelBelowGroundActor(c)) actorShow(c);
+        else if (atlasBodies && atlasBodies.has(c)) {
+          Player3D.expectAtlas = true;
+          try { canyon3dShowActor(c); } finally { Player3D.expectAtlas = false; }
+        }
         else canyon3dShowActor(c);
+        if (t0) profSub(c.isStatic ? 'corpse.showSettled' : 'corpse.showFalling', _profNow() - t0);
       }
   }
 
+  const tc = FrameProf.live ? _profNow() : 0;
   if (doTick) cullCorpseStacks();
+  if (tc) profSub('corpse.cullStacks', _profNow() - tc);
 }
 
 // Press the buried bodies into the ground.
@@ -25905,7 +27509,11 @@ const ENEMY_COVER_WEAPONS=new Set([WEAPONS.PISTOL,WEAPONS.SMG,WEAPONS.DUAL_SMG,W
   WEAPONS.SHOTGUN,WEAPONS.REVOLVER,WEAPONS.COACH_GUN]),_enemyCoverCars=[];
 // Admit a small firing team before aiming/raycast work. Awareness and movement
 // still run for reserves; weapon cooldowns never create extra firing places.
-const HOSTILE_FRONTLINE={enabled:true,shooters:8,refreshMs:100,leaseMs:1800,retryMs:300};
+// Who shoots is who is CLOSEST. A shooter keeps its place against a newcomer
+// less than keepUnits nearer (no flicker), but a player who runs from his
+// attackers into new ones is shot at by the new ones, and the old ones lose
+// their turn -- the stage director then walks them off screen.
+const HOSTILE_FRONTLINE={enabled:true,shooters:8,refreshMs:100,keepUnits:150,retryMs:300};
 const HOSTILE_RANGED_TYPES=new Set(['ROBOT','ARMORED','AERIAL','AERIAL_PISTOL','SAUCER','SAUCER_RED',
   'MOLOTOV','SNAIL','SNAIL_HYBRID','ALIEN_GATOR']);
 const _hostileFrontline={frame:-1,player:null,level:-1,limited:false,clock:0,nextSelect:0,
@@ -25997,27 +27605,19 @@ function hostileFrontlineFireAllowed(a,target) {
     for(const e of s.allowed)if(!s.eligible.has(e)){s.allowed.delete(e);changed=true;}
     if(s.clock>=s.nextSelect||changed||s.allowed.size<Math.min(cap,s.candidates.length)){
       s.nextSelect=s.clock+HOSTILE_FRONTLINE.refreshMs;
-      const waiting=s.candidates.length>s.allowed.size;
-      for(const e of s.allowed)if(s.allowed.size>cap||waiting&&
-          s.clock-s.records.get(e).grantedAt>=HOSTILE_FRONTLINE.leaseMs&&!hostileFrontlineCommitted(e))s.allowed.delete(e);
-      s.candidates.sort((a,b)=>{
-        const u=s.records.get(a),v=s.records.get(b);
-        return u.sight-v.sight||(u.grantedAt===v.grantedAt?0:u.grantedAt<v.grantedAt?-1:1)||u.distance-v.distance;
-      });
-      // Prefer useful, visible firing lanes, then share waiting turns. Fill
-      // distinct directions within that same visibility class first.
-      let directions=0;
-      for(const e of s.allowed)directions|=1<<Math.min(7,Math.floor((Math.atan2(e.y-player.y,e.x-player.x)+Math.PI)*4/Math.PI));
       const grant=e=>{if(!s.allowed.has(e)){s.allowed.add(e);const r=s.records.get(e);
         r.needsSight=s.limited||!!r.waited;r.waited=false;r.grantedAt=s.clock;r.grantedFrame=frameCount;}};
-      const bestSight=s.candidates.length?s.records.get(s.candidates[0]).sight:0;
-      for(let i=0;i<s.candidates.length&&s.allowed.size<cap;i++) {
-        const e=s.candidates[i],angle=Math.atan2(e.y-player.y,e.x-player.x);
-        if(s.records.get(e).sight!==bestSight)break;
-        const bit=1<<Math.min(7,Math.floor((angle+Math.PI)*4/Math.PI));
-        if(!(directions&bit)){directions|=bit;grant(e);}
-      }
-      for(let i=0;i<s.candidates.length&&s.allowed.size<cap;i++)grant(s.candidates[i]);
+      // Useful, visible firing lanes first; within that, nearest first, with
+      // the current shooters given keepUnits of head start.
+      const key=e=>{const r=s.records.get(e);
+        return r.sight*1e7+Math.sqrt(r.distance)-(s.allowed.has(e)?HOSTILE_FRONTLINE.keepUnits:0);};
+      s.candidates.sort((a,b)=>key(a)-key(b));
+      // A burst already under way finishes; everyone else is re-ranked.
+      const keep=new Set();
+      for(const e of s.allowed)if(hostileFrontlineCommitted(e))keep.add(e);
+      for(let i=0;i<s.candidates.length&&keep.size<cap;i++)keep.add(s.candidates[i]);
+      for(const e of s.allowed)if(!keep.has(e))s.allowed.delete(e);
+      for(const e of keep)grant(e);
       for(const e of s.candidates)if(!s.allowed.has(e))s.records.get(e).waited=true;
     }
   }
@@ -27154,6 +28754,13 @@ function _player3DResetFrameBudget() {
   }
   return f;
 }
+// Whether this figure's model cast its shadows this frame. celFigureCast3D()
+// stamps the figure when it does; reading the stamp asks nothing of the shadow
+// budget, so who casts is decided exactly as before. False for anything the
+// model did not cast for this frame.
+function player3DCastThisFrame(actor) {
+  return !!actor && actor._p3dCastFrame === (typeof frameCount === 'number' ? frameCount : 0);
+}
 function player3DCanCastShadow(actor) {
   if (!actor) return false;
   if (typeof CHAR_AIRBORNE !== 'undefined' && CHAR_AIRBORNE[actor.eType]) return false;
@@ -27161,6 +28768,18 @@ function player3DCanCastShadow(actor) {
   const f = _player3DResetFrameBudget();
   let rec = _player3DCastBudget.get(actor);
   if (rec && rec.frame === f) return rec.allow;
+  // The atlas pass asks the same question ahead of the depth pass: answer it
+  // the way the pass will, without spending the frame's budget or recording
+  // the answer, so the pass still decides who casts exactly as it always did.
+  if (typeof player3DPreparing === 'function' && player3DPreparing()) {
+    let allow = _player3DPrepCasts < PLAYER3D_MAX_CASTS_PER_FRAME;
+    if (allow && typeof player !== 'undefined' && player && Number.isFinite(actor.x) && Number.isFinite(actor.y)) {
+      const dx = actor.x - player.x, dy = actor.y - player.y;
+      if (dx * dx + dy * dy > 780 * 780 && (typeof zoom !== 'number' || zoom < 0.72)) allow = false;
+    }
+    if (allow) _player3DPrepCasts++;
+    return allow;
+  }
   let allow = _player3DFrameCasts < PLAYER3D_MAX_CASTS_PER_FRAME;
   if (allow && typeof player !== 'undefined' && player && Number.isFinite(actor.x) && Number.isFinite(actor.y)) {
     const dx = actor.x - player.x, dy = actor.y - player.y;
@@ -27171,6 +28790,183 @@ function player3DCanCastShadow(actor) {
   else { rec.frame = f; rec.allow = allow; }
   return allow;
 }
+// ###########################################################################
+//  PLAYER3D ATLAS -- the game side
+//  ?p3datlas=1. Right after the depth pass sorts its figures, each figure whose
+//  draw can be predicted is drawn ahead of time, through the very code the
+//  pass will run (same transforms, same pose, same player3DDrawActor), with
+//  the atlas renderer catching every 3D render into a slot of one canvas.
+//  That canvas is copied to the 2D side once. When the pass then meets the
+//  figure, the main renderer finds the identical draw in the atlas and copies
+//  the slot instead of rendering and waiting on the GPU. Nothing the pass
+//  decides is changed: the shadow budget is simulated, not spent; the draw
+//  counter is restored; wall shadows are not queued. A figure the pass draws
+//  any differently just renders as it always did.
+// ###########################################################################
+// On by default: the figures' fingerprints now match between the two passes
+// (see celFigureShadeBoxes), so every predicted figure is copied, not drawn
+// twice. ?p3datlas=0 turns it off.
+const PLAYER3D_ATLAS_ON = typeof location !== 'undefined' && !/[?&]p3datlas=0\b/.test(location.search || '');
+let _player3DAtlas = null, _player3DPrepCasts = 0;
+function player3DAtlasRenderer() {
+  if (!PLAYER3D_ATLAS_ON || typeof createPlayer3D !== 'function' || typeof Player3D === 'undefined' || !Player3D) return null;
+  if (!_player3DAtlas) { _player3DAtlas = createPlayer3D('atlas'); Player3D.linkAtlas(_player3DAtlas); }
+  return _player3DAtlas;
+}
+function player3DPreparing() { return !!(_player3DAtlas && _player3DAtlas.preparingNow); }
+// The figures whose draw in the pass is the plain living-figure path: what
+// Character.show() reaches drawEnemy3DLiving() with, and nothing else. Why a
+// figure was left out is counted (lighting... characters.workload.atlas.skips).
+// (figurePainter() is NOT a reason: it is p5's fast 2D fill path, on in normal
+// play, and has no say in where or how the 3D figure is drawn.)
+const _player3DAtlasSkips = Object.create(null);
+let _player3DAtlasPredicted = 0, _player3DAtlasFrame = -1, _player3DAtlasLastSkip = null, _player3DAtlasShift = 0;
+const _player3DAtlasThisFrame = new Set();
+function player3DAtlasSkipReason(a) {
+  if (!a) return 'none';
+  if (a.isPlayer) return 'player';
+  if (a.dead || !(a.hp > 0)) return 'dead';
+  if (a.skeletonTimer > 0) return 'skeleton';
+  if (a.stunTimer > 0) return 'stun';
+  if (a.legInjury) return 'legInjury';
+  if (typeof canyon3dLive === 'function' && canyon3dLive()) return 'canyon';
+  if (typeof shovelBelowGroundActor === 'function' && shovelBelowGroundActor(a)) return 'underground';
+  if (typeof boxingActive === 'function' && boxingActive(a)) return 'boxing';
+  // Crouched and prone figures are drawn by drawCombatStanceFigure() through
+  // the same drawEnemy3DLiving() call as a standing one, from the same pose,
+  // so they are predicted like one. Cover poses are not checked yet.
+  if (stanceCoverPoseActive(a)) return 'cover';
+  if (typeof npc3DLivingEligible === 'function' && npc3DLivingEligible(a)) return 'npc';
+  if (!(typeof enemy3DLivingEligible === 'function' && enemy3DLivingEligible(a))) return 'not3D';
+  return null;
+}
+// The pass still draws some of the figures the atlas leaves out through
+// player3DDrawActor(), and each one moves the crowd count behind the
+// resolution step (player3DCrowdResolutionScale) for every figure after it.
+// The atlas pass counts them in the same place. Otherwise the figures just
+// past the 12th and 24th render at one size ahead and another in the pass.
+function player3DAtlasCountsAhead(a, why) {
+  if (why === 'npc') return true;
+  if (why === 'stun' || why === 'legInjury' || why === 'boxing' || why === 'skeleton' || why === 'cover')
+    return typeof humanoid3DActorEligible === 'function' && !!humanoid3DActorEligible(a, true);
+  return false;
+}
+function player3DAtlasPredictable(a) {
+  const why = player3DAtlasSkipReason(a);
+  _player3DAtlasLastSkip = why;
+  if (why) { _player3DAtlasSkips[why] = (_player3DAtlasSkips[why] || 0) + 1; return false; }
+  _player3DAtlasPredicted++;
+  const f = typeof frameCount === 'number' ? frameCount : 0;
+  if (f !== _player3DAtlasFrame) { _player3DAtlasFrame = f; _player3DAtlasThisFrame.clear(); }
+  _player3DAtlasThisFrame.add(a);
+  return true;
+}
+function player3DPrepareAtlas(actors) {
+  const A = player3DAtlasRenderer();
+  if (!A || !Player3D.ready) return;
+  const t0 = FrameProf.live ? _profNow() : 0;
+  if (!A.atlasBegin()) return;
+  _player3DResetFrameBudget();
+  const savedDraws = _player3DFrameDraws;
+  _player3DPrepCasts = _player3DFrameCasts;
+  A.preparingNow = true;
+  try {
+    for (let i = 0; i < actors.length; i++) {
+      const a = actors[i];
+      if (!player3DAtlasPredictable(a)) {
+        if (player3DAtlasCountsAhead(a, _player3DAtlasLastSkip)) _player3DFrameDraws++;
+        continue;
+      }
+      push();
+      try {
+        // Character.show()'s frame, then drawEnemy3DLiving()'s first steps.
+        translate(a.x, a.y);
+        const ez = elevRenderScale(a.x, a.y, a._canyonZ) * shovelRenderScale(a);
+        if (ez !== 1) scale(ez);
+        if (a.isMilitary && explosiveArmorUnlocked && a.eType !== 'NM0_GREY_FATIGUE' && a.eType !== 'ARMORED_STANDARD') {
+          if (!_armorSuitShirt) { _armorSuitShirt = color(60, 100, 40); _armorSuitPants = color(139, 115, 85); }
+          a.shirtCol = _armorSuitShirt; a.pantsCol = _armorSuitPants;
+        }
+        // The crowd count it is drawn at here; the pass compares (countShift).
+        a._atlasPrepDraws = _player3DFrameDraws;
+        // The depth pass draws the figure from this same pose (see
+        // drawEnemy3DLiving): built twice in one frame it is bit-identical,
+        // so it is built once.
+        const pose = player3DPose(a);
+        a._atlasPose = pose; a._atlasPoseFrame = typeof frameCount === 'number' ? frameCount : 0;
+        player3DDrawActor(a, window, { mode: 'NORMAL', enemy: true, snapshot: pose });
+      } catch (_) {
+      } finally { pop(); }
+    }
+  } finally {
+    A.preparingNow = false;
+    _player3DFrameDraws = savedDraws;
+  }
+  A.atlasEnd(typeof frameCount === 'number' ? frameCount : 0);
+  if (t0) profSub('atlas.prepare', _profNow() - t0);
+}
+
+
+// THE CORPSES THROUGH THE ATLAS. A body on the ground is drawn part by part,
+// in several model draws (body, head, hat, pieces), and each one copied out
+// of WebGL made the CPU wait for the GPU: a dozen waits a frame in a fight.
+// Here every body about to be drawn runs its own model draw once, ahead, in
+// the frame the real draw will use, with the main canvas's 2D drawing
+// switched off and every model draw caught into an atlas slot. The real draw
+// then finds each one there. Whatever state a body is in -- falling, cut,
+// headless, blown apart -- it runs its own code, so it keeps its own look. A
+// draw that differs renders as it always did. ?p3dcorpseatlas=0 turns it off.
+const PLAYER3D_CORPSE_ATLAS_ON = PLAYER3D_ATLAS_ON && !(typeof location !== 'undefined' && /[?&]p3dcorpseatlas=0\b/.test(location.search || ''));
+let _corpseDryRun = false;
+function corpseDryRunActive() { return _corpseDryRun; }
+const _CORPSE_DRY_SILENT = ['fill', 'stroke', 'fillRect', 'strokeRect', 'clearRect', 'drawImage', 'fillText', 'strokeText', 'putImageData', 'clip'];
+const _corpseDryNoop = function () {};
+const _corpseAtlasSet = new Set();
+function player3DPrepareCorpseAtlas(list) {
+  _corpseAtlasSet.clear();
+  if (typeof _corpsePoseMemo !== 'undefined') _corpsePoseMemo.clear();
+  const A = player3DAtlasRenderer();
+  if (!A || !Player3D.ready || typeof drawPlayer3DCorpse !== 'function') return null;
+  const ctx = typeof drawingContext !== 'undefined' ? drawingContext : null;
+  if (!ctx) return null;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    if (!c || c._bodyStamped || c.wallSit || !inView(c.x, c.y, c.blast ? blastCorpseReach(c, true) : 150)) continue;
+    if (shovelBelowGroundActor(c) || !player3DCorpseReady(window, c)) continue;
+    _corpseAtlasSet.add(c);
+  }
+  if (!_corpseAtlasSet.size) return null;
+  const t0 = FrameProf.live ? _profNow() : 0;
+  if (!A.atlasBegin()) { _corpseAtlasSet.clear(); return null; }
+  // The shadow budget is answered as the draw will answer it, not spent
+  // (player3DCanCastShadow), from where this frame's count stands now.
+  _player3DResetFrameBudget();
+  _player3DPrepCasts = _player3DFrameCasts;
+  const saved = [], liveProf = FrameProf.live;
+  // Canvas state a painter may leave set for the 2D painting that follows it,
+  // which the dry run does not reach: put back as it was.
+  const alpha = ctx.globalAlpha, op = ctx.globalCompositeOperation;
+  for (const k of _CORPSE_DRY_SILENT) {
+    saved.push([k, Object.prototype.hasOwnProperty.call(ctx, k), ctx[k]]);
+    try { ctx[k] = _corpseDryNoop; } catch (_) {}
+  }
+  _corpseDryRun = true; A.preparingNow = true; FrameProf.live = false;
+  push();
+  try {
+    for (const c of _corpseAtlasSet) { try { canyon3dShowActor(c); } catch (_) {} }
+  } finally {
+    pop();
+    if (ctx.globalAlpha !== alpha) ctx.globalAlpha = alpha;
+    if (ctx.globalCompositeOperation !== op) ctx.globalCompositeOperation = op;
+    FrameProf.live = liveProf; A.preparingNow = false; _corpseDryRun = false;
+    for (const [k, own, v] of saved) { try { if (own) ctx[k] = v; else delete ctx[k]; } catch (_) {} }
+  }
+  const ok = A.atlasEnd(typeof frameCount === 'number' ? frameCount : 0);
+  if (t0) profSub('atlas.corpses', _profNow() - t0);
+  if (!ok) { _corpseAtlasSet.clear(); return null; }
+  return _corpseAtlasSet;
+}
+
 function player3DCrowdResolutionScale(actor, options) {
   if (options && Number.isFinite(options.resolutionScale)) return options.resolutionScale;
   if (!actor || actor.isPlayer) return undefined;
@@ -27189,7 +28985,12 @@ function player3DDrawActor(actor, g = window, options = {}) {
   if (!target || typeof target.drawImage !== 'function') return false;
   try {
     _player3DResetFrameBudget();
+    // Whose draw this is, for the atlas miss diagnosis.
+    if (typeof window !== 'undefined') window.__p3dKeyActor = actor;
+    const _pf = FrameProf.live && !options.includeParts;
+    let _t = _pf ? _profNow() : 0;
     const snapshot = options.snapshot || player3DPose(actor, options);
+    if (_pf) { const t = _profNow(); profSub('actor.pose', t - _t); _t = t; }
     const view=options.view!==false&&options.mode!=='QUICKDRAW'&&target===window.drawingContext;
     if(!snapshot)return false;
     const stance=actorStancePose(actor);
@@ -27203,11 +29004,14 @@ function player3DDrawActor(actor, g = window, options = {}) {
     // shadow shades the model. Both come back from one call so they agree.
     const shade=target===window.drawingContext&&options.mode!=='BOXING'&&options.mode!=='QUICKDRAW'&&
       !options.skeleton&&typeof celFigureCast3D==='function'?celFigureCast3D(actor,snapshot,target,options):null;
+    if (_pf) { const t = _profNow(); profSub('actor.shadow', t - _t); _t = t; }
     const lodScale = player3DCrowdResolutionScale(actor, options);
     const drawOpts = shade ? { ...options, view, shade } : { ...options, view };
     if (actor.isPlayer && drawOpts.resolutionScale === undefined) drawOpts.resolutionScale = 1.5;
     else if (lodScale !== undefined) drawOpts.resolutionScale = lodScale;
-    if(Player3D.draw(snapshot,target,drawOpts)!==true)return false;
+    const _drew = Player3D.draw(snapshot,target,drawOpts);
+    if (_pf) profSub('actor.draw', _profNow() - _t);
+    if(_drew!==true)return false;
     if(!actor.isPlayer&&!options.includeParts)_player3DFrameDraws++;
     if(!options.includeParts)_player3DLiveSnapshots.set(actor,snapshot);
     return true;
@@ -27437,17 +29241,31 @@ function drawNPC3DLiving(c) {
   return true;
 }
 
+let _armorSuitShirt=null,_armorSuitPants=null;
 function drawEnemy3DLiving(c, stance = false) {
   if(!enemy3DLivingEligible(c))return false;
   // NM0 roles keep their own uniform when the player equips an armor suit.
   // Other military actors retain their native display assignment.
   if(c.isMilitary&&explosiveArmorUnlocked&&c.eType!=='NM0_GREY_FATIGUE'&&c.eType!=='ARMORED_STANDARD'){
-    c.shirtCol=color(60,100,40);c.pantsCol=color(139,115,85);
+    // The same two colours every frame: made once, not per soldier per frame.
+    if(!_armorSuitShirt){_armorSuitShirt=color(60,100,40);_armorSuitPants=color(139,115,85);}
+    c.shirtCol=_armorSuitShirt;c.pantsCol=_armorSuitPants;
   }
   let snapshot;
-  try { snapshot=player3DPose(c); } catch(_) { return false; }
-  if(!player3DDrawActor(c,window,{mode:'NORMAL',enemy:true,snapshot}))return false;
+  const _pf=FrameProf.live;let _t=_pf?_profNow():0;
+  const expect=PLAYER3D_ATLAS_ON&&_player3DAtlasFrame===frameCount&&_player3DAtlasThisFrame.has(c);
+  // A figure the atlas pass predicted keeps the pose it was built from there.
+  if(expect&&c._atlasPose&&c._atlasPoseFrame===frameCount)snapshot=c._atlasPose;
+  else { try { snapshot=player3DPose(c); } catch(_) { c._atlasPose=null; return false; } }
+  c._atlasPose=null;
+  if(_pf){const t=_profNow();profSub('actor.pose',t-_t);_t=t;}
+  if(expect){Player3D.expectAtlas=true;if(c._atlasPrepDraws!==_player3DFrameDraws)_player3DAtlasShift++;}
+  let drew;
+  try{drew=player3DDrawActor(c,window,{mode:'NORMAL',enemy:true,snapshot});}finally{Player3D.expectAtlas=false;}
+  if(!drew)return false;
+  if(_pf)_t=_profNow();
   drawPlayer3DHairOverlay(c, window, snapshot);
+  if(_pf){const t=_profNow();profSub('actor.hair',t-_t);_t=t;}
   // Aerial jetpack thruster exhaust glow
   if (c.eType === 'AERIAL' || c.eType === 'AERIAL_BOMBER' || c.eType === 'AERIAL_TANK') {
     const chest = snapshot.parts.find(p => p.part === 'jetpack' || p.part === 'chest');
@@ -27496,9 +29314,15 @@ function drawEnemy3DLiving(c, stance = false) {
     const point=player3DOverlayPoint(snapshot,wick);
     push();translate(point.x,point.y);rotate(player3DOverlayHeading(snapshot,wick,snapshot.pose.chestHeading||c.aimAngle||0));
     noStroke();fill(255,150,0);rect(-2,-2,4,4);fill(255,228,109);ellipse(0,-.5,1.8,2.5);pop();
-  } else drawPlayer3DWeaponEffects(c,stance);
+  } else {
+    if(_pf)_t=_profNow();
+    drawPlayer3DWeaponEffects(c,stance);
+    if(_pf)profSub('actor.weaponFx',_profNow()-_t);
+  }
   if(!stance && !c.mounted && !ENEMY3D_NONHUMAN_TYPES.has(c.eType) && c.eType !== 'AERIAL' && c.eType !== 'AERIAL_BOMBER' && c.eType !== 'AERIAL_TANK') {
+    if(_pf)_t=_profNow();
     drawPlayer3DWading(c);
+    if(_pf)profSub('actor.wading',_profNow()-_t);
   }
   return true;
 }
@@ -27997,7 +29821,7 @@ this.skeletonTimer = 0;
       if (!stanceProbe) frontierCanyonActorZ(this);
       if (frontierCanyonBlocksMove(this.x, this.y, nx, ny, 15, this)) return true;
     }
-    if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain &&
+    if (BIOME_ACTIVE && currentBiome !== 1 && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain &&
         !(this.jetpack && this.jetpackFuel > 0 && this.jetpackHeight > 8) &&
         (Math.abs(nx - this.x) > 0.01 || Math.abs(ny - this.y) > 0.01)) {
       const mv = ElevatedTerrain.resolveTerrainMovement(
@@ -28169,7 +29993,7 @@ this.skeletonTimer = 0;
     //    they are rarely in contact long enough for it to read as a slide.
     if (!this.checkCol(this.x + vx, this.y)) { this.x += vx; finalDx = vx; }
     if (!this.checkCol(this.x, this.y + vy)) { this.y += vy; finalDy = vy; }
-    if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && shovelPlayerDepth(this) <= 0.5) {
+    if (BIOME_ACTIVE && currentBiome !== 1 && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && shovelPlayerDepth(this) <= 0.5) {
       const ec = _elevTerrainEnvCtx();
       if (finalDx === 0 && finalDy === 0 && (Math.abs(vx) > 0.05 || Math.abs(vy) > 0.05)) {
         const mv = ElevatedTerrain.resolveTerrainMovement(
@@ -29106,8 +30930,13 @@ if (this.eType === "COW") {
     }
     let aDx = 0, aDy = 0;
     
+    const preX=this.x,preY=this.y;
     const mesa=stealthPerceptionActor(this)?stealthUpdateEnemy(this,spd):null;
-    if(mesa&&mesa.handled)return;
+    if(mesa&&mesa.handled){
+      // A searcher past the stage's cast: its senses ran, the director moves it.
+      if(_stage.active&&this.state!=='CHASE'&&_stage.wings.has(this)){this.x=preX;this.y=preY;stageHoldHostile(this,spd);}
+      return;
+    }
 
     if (this.eType === "AERIAL" || this.eType === "AERIAL_PISTOL" || this.eType === "SAUCER" || this.eType === "SAUCER_RED") { emit(this.x, this.y, 1, color(0, 200, 255), "THRUST", -cos(this.aimAngle) * 5, -sin(this.aimAngle) * 5, this); emit(this.x, this.y, 1, color(255, 100, 0), "THRUST", -cos(this.aimAngle) * 5, -sin(this.aimAngle) * 5, this); }
 
@@ -29136,6 +30965,11 @@ if (this.eType === "COW") {
         // ###################################################################
         if (this.allyTick === undefined || frameCount % 10 === this.aiOffset) {
             this.allyTick = frameCount;
+            if (ALLY_SQUAD_ON) {
+                const foe = allyChooseFoe(this);
+                if (foe !== this.allyFoe) { this.allyRangeScale = 1; this.allyBlindMs = 0; this.allyEngage = null; }
+                this.allyFoe = foe;
+            } else {
             // Nearest hostile. Ranked by the SQUARE -- the same ranking, and
             // the one threshold that reads it is squared to match.
             let best = null, bestD2 = Infinity;
@@ -29148,6 +30982,7 @@ if (this.eType === "COW") {
                 }
             }
             this.allyFoe = best;
+            }
         }
 
         // Revalidated EVERY frame, because a target can die between slices and
@@ -29164,7 +30999,8 @@ if (this.eType === "COW") {
             // range is the one thing the latency must not cause.
             const fx = closeE.x - this.x, fy = closeE.y - this.y;
             const fd2 = fx * fx + fy * fy;
-            if (fd2 < 600 * 600) { trg = closeE; isFighting = true; distToTarget = Math.sqrt(fd2); }
+            if (fd2 < 600 * 600 && (this.nm0Post === undefined || nm0PostFight(this, closeE, fd2)) &&
+                (!_stage.active || (this.outrider ? stageOutriderFight(this, closeE, fd2) : !this.squadMember || stageSquadFight(this, closeE, fd2)))) { trg = closeE; isFighting = true; distToTarget = Math.sqrt(fd2); }
         }
         if (distToTarget === undefined) {
             const px = trg.x - this.x, py = trg.y - this.y;
@@ -29173,6 +31009,11 @@ if (this.eType === "COW") {
         let angToTarget = atan2(trg.y - this.y, trg.x - this.x);
         let shouldMove = false;
         let moveTargetX = this.x, moveTargetY = this.y;
+        if (ALLY_SQUAD_ON && isFighting && (this.allyTick === frameCount || this.allyEngageOf !== trg)) {
+            // Sight from the last slice: the fresh test is made further down,
+            // and planning one slice behind it costs nothing you can see.
+            allyPlanEngagement(this, trg, this.allySeeOf === trg ? !!this.allySee : true);
+        } else if (!isFighting) { this.allyEngage = null; this.allyEngageOf = null; }
 
         if (this.baseState === "HOLD_PERIMETER") {
             if (isFighting && dist(this.holdPos.x, this.holdPos.y, trg.x, trg.y) < 300) {
@@ -29192,7 +31033,8 @@ if (this.eType === "COW") {
         else if (this.baseState === "SEARCH_DIRECTION") {
             if (isFighting) {
                 this.aimAngle = angToTarget;
-                if (distToTarget > 200) { moveTargetX = trg.x; moveTargetY = trg.y; shouldMove = true; }
+                if (ALLY_SQUAD_ON) { const ep = this.allyEngage; if (ep && dist(this.x, this.y, ep.x, ep.y) > ALLY_HOLD_SLACK) { moveTargetX = ep.x; moveTargetY = ep.y; shouldMove = true; } }
+                else if (distToTarget > 200) { moveTargetX = trg.x; moveTargetY = trg.y; shouldMove = true; }
             } else {
                 let moveSpeed = ALLY_COMMAND_SPEED * spd;
                 let vx = 0, vy = 0;
@@ -29205,10 +31047,55 @@ if (this.eType === "COW") {
                 this.aimAngle = atan2(vy || 0.01, vx || 0.01);
             }
         }
-        else { 
+        else if (this.nm0Post !== undefined && nm0Fronts && nm0Fronts[this.nm0Post]) {
+            // A fire team on one of Stick City's fronts: fight from there, and
+            // hold the line across the street while nothing is in range.
             if (isFighting) {
                 this.aimAngle = angToTarget;
-                if (distToTarget > 200) { moveTargetX = trg.x; moveTargetY = trg.y; shouldMove = true; }
+                if (ALLY_SQUAD_ON) { const ep = this.allyEngage; if (ep && dist(this.x, this.y, ep.x, ep.y) > ALLY_HOLD_SLACK) { moveTargetX = ep.x; moveTargetY = ep.y; shouldMove = true; } }
+                else if (distToTarget > 200) { moveTargetX = trg.x; moveTargetY = trg.y; shouldMove = true; }
+            } else {
+                const p = nm0AllyStand(this), dd = dist(this.x, this.y, p.x, p.y);
+                if (dd > 40) {
+                    // Out along the streets, corner to corner.
+                    let w = dd > 150 ? nm0StreetStep(this.x, this.y, p.x, p.y) : p;
+                    if (dist(this.x, this.y, w.x, w.y) < 8) w = p;
+                    moveTargetX = w.x; moveTargetY = w.y; shouldMove = true;
+                    this.aimAngle = atan2(moveTargetY - this.y, moveTargetX - this.x);
+                } else {
+                    let dAng = atan2(p.f.uy, p.f.ux) - this.aimAngle;   // up the street
+                    while (dAng < -PI) dAng += TWO_PI;
+                    while (dAng > PI) dAng -= TWO_PI;
+                    this.aimAngle += dAng * 0.1;
+                }
+            }
+        }
+        else if (this.outrider && stageOutriderStand(this)) {
+            // Past the squad: an outrider in the cordon just off screen, where
+            // the hostiles are. See THE STAGE DIRECTOR.
+            if (isFighting) {
+                this.aimAngle = angToTarget;
+                if (ALLY_SQUAD_ON) { const ep = this.allyEngage; if (ep && dist(this.x, this.y, ep.x, ep.y) > ALLY_HOLD_SLACK) { moveTargetX = ep.x; moveTargetY = ep.y; shouldMove = true; } }
+                else if (distToTarget > 200) { moveTargetX = trg.x; moveTargetY = trg.y; shouldMove = true; }
+            } else {
+                const p = stageOutriderStand(this), dd = dist(this.x, this.y, p.x, p.y);
+                if (dd > 40) {
+                    const w = stageWaypoint(this, p.x, p.y);
+                    moveTargetX = w.x; moveTargetY = w.y; shouldMove = true;
+                    this.aimAngle = atan2(moveTargetY - this.y, moveTargetX - this.x);
+                } else {
+                    let dAng = p.face - this.aimAngle;   // facing out, toward the fight
+                    while (dAng < -PI) dAng += TWO_PI;
+                    while (dAng > PI) dAng -= TWO_PI;
+                    this.aimAngle += dAng * 0.1;
+                }
+            }
+        }
+        else {
+            if (isFighting) {
+                this.aimAngle = angToTarget;
+                if (ALLY_SQUAD_ON) { const ep = this.allyEngage; if (ep && dist(this.x, this.y, ep.x, ep.y) > ALLY_HOLD_SLACK) { moveTargetX = ep.x; moveTargetY = ep.y; shouldMove = true; } }
+                else if (distToTarget > 200) { moveTargetX = trg.x; moveTargetY = trg.y; shouldMove = true; }
             } else {
                 // Stamped for the whole column once a frame by updateEntities().
                 // This was enemiesList.filter(...).indexOf(this) -- an array of
@@ -29279,6 +31166,13 @@ if (this.eType === "COW") {
         return; 
     }
 
+    // Stick City's spread ambush: a body holding one of the fronts stays out
+    // on it until it is sent in, sees the player, hears fighting nearby (then
+    // it is off investigating), or has someone to fight.
+    if (this.nm0Front !== undefined && !this.nm0Press && !this.nm0Heard && this.isAmbush && nm0HoldUpdate(this, spd)) return;
+    // Past the director's cast: wait just off screen. See THE STAGE DIRECTOR.
+    if (stageHoldHostile(this, spd)) return;
+
         let trg = player;
     
     // --- MOVED OUTSIDE THROTTLE: Determine target every frame so they don't snap back ---
@@ -29298,7 +31192,9 @@ if (this.eType === "COW") {
         // cannot pull the pursuit away from the player's current position.
         if (trg!==player && (!gateBattleActor(trg) || (trg.x-this.x)**2+(trg.y-this.y)**2>700*700)) trg=player;
         this.state="CHASE"; this.loseSightTimer=1200;
-        this.lastKnownX=trg.x; this.lastKnownY=trg.y;
+        // Out on Stick City's fronts a soldier knows only what he has seen
+        // or heard; nobody feeds him the player's position. See nm0FrontTick.
+        if (!nm0Fronts) { this.lastKnownX=trg.x; this.lastKnownY=trg.y; }
     }
 
     // Reject distant/out-of-cone human candidates before tunnel or solid
@@ -29336,7 +31232,7 @@ if (this.eType === "COW") {
             this.lastKnownY = trg.y;
         }
 
-        if (nm0AmbushActive && !this.isFriendly && layerVisible) {
+        if (nm0AmbushActive && !nm0Fronts && !this.isFriendly && layerVisible) {
             this.lastKnownX = trg.x;
             this.lastKnownY = trg.y;
             this.loseSightTimer = 1200; // Permanently lock the timer
@@ -29551,8 +31447,11 @@ if (this.eType === "COW") {
         } else { this.aimAngle += 0.05; }
     }
     else if (this.state === "CHASE") {
-        let targetX = (canSee || (nm0AmbushActive&&layerVisible)) ? trg.x : (Number.isFinite(this.lastKnownX) ? this.lastKnownX : this.x);
-        let targetY = (canSee || (nm0AmbushActive&&layerVisible)) ? trg.y : (Number.isFinite(this.lastKnownY) ? this.lastKnownY : this.y);
+        // An ambush otherwise always knows where the player is; Stick City's
+        // spread fight walks to what it last saw or heard instead.
+        const tracked = canSee || (nm0AmbushActive && !nm0Fronts && !mesa && layerVisible);
+        let targetX = tracked ? trg.x : (Number.isFinite(this.lastKnownX) ? this.lastKnownX : this.x);
+        let targetY = tracked ? trg.y : (Number.isFinite(this.lastKnownY) ? this.lastKnownY : this.y);
         let distToTarget = dist(this.x, this.y, targetX, targetY);
         
         iA = atan2(targetY - this.y, targetX - this.x); 
@@ -29882,12 +31781,17 @@ if (this.eType === "COW") {
     }
     this.ammo = Math.max(0, this.ammo - cost); if (this.eType !== "SAUCER_RED" && this.eType !== "ALIEN_GATOR") this.fireTimer = cd; this.muzzleFlash = this.currentWeapon === WEAPONS.BOW ? 0 : 3; this.weaponKick = this.currentWeapon === WEAPONS.BOW ? 0 : 6;
     if(this.isPlayer)stealthShotNoise(this);
+    // Stick City's spread fight: NM-0 finds the player and his allies by the
+    // sound of their guns. A bow makes none; a taser hardly any.
+    if (nm0Fronts && (this.isPlayer || this.isFriendly) && this.currentWeapon !== WEAPONS.BOW)
+        nm0BattleNoise(this.x, this.y, this.currentWeapon === WEAPONS.TASER ? 110 : NM0_HEAR_SHOT, this.isPlayer);
     if (this.ammo <= 0) { if (this.isPlayer || this.isFriendly) { this.triggerReload(); } else { this.reloadTimer = 90; } }
   }
 
 
 
   show() {
+    const _pfShow=FrameProf.live?_profNow():0;
     try {
     const paint=figurePainter();
     const fill=paint?paint.fill:window.fill,ellipse=paint?paint.ellipse:window.ellipse;
@@ -30258,6 +32162,7 @@ if(this.stunTimer>0&&this.skeletonTimer<=0){drawStunnedFigure(this);pop();return
     // shift the visible head or fists away from the combat hurt/contact boxes.
     if(paintBoxingFigure(this)){pop();return;}
 
+    if(_pfShow)profSub('actor.prelude',_profNow()-_pfShow);
     if(this.isPlayer&&drawPlayer3DLiving(this)){pop();return;}
     if(!this.isPlayer&&drawNPC3DLiving(this)){pop();return;}
     if(!this.isPlayer&&drawEnemy3DLiving(this)){pop();return;}
@@ -32123,12 +34028,753 @@ function updateWorldBoxingOpponents() {
     if (e.isMoving) e.walkCycle += gaitPose(.4).cadence;
   }
 }
+// ###########################################################################
+//  ALLY SQUAD TACTICS
+//  The escort used to fight as one animal: every ally picked the NEAREST
+//  visible hostile -- the same one or two for the whole column -- and ran
+//  straight at it until it was 200 units away. The squad piled into the same
+//  corner, shot at the same man, and the rest of the fight went unanswered.
+//
+//  Now, on the same one-frame-in-ten slice an ally already thinks on:
+//   - TARGETS ARE SHARED OUT. Distance is the base score; a hostile already
+//     taken by ALLY_FOCUS_FREE allies costs more for every extra one, a
+//     hostile shooting at this ally or the player costs less, and an ally
+//     keeps its current target unless another is clearly better.
+//   - ALLIES TAKE A FIRING POSITION, NOT THE ENEMY'S POSITION: a point at the
+//     weapon's preferred range, on a bearing fanned out by squad slot so the
+//     men on one target spread round it, skipping points inside a solid or
+//     within ALLY_SPACING of another ally's point.
+//   - AN ALLY THAT CANNOT SEE ITS TARGET FROM THERE CLOSES IN, a step at a
+//     time, until it can -- nobody stands behind a wall all fight.
+//  ?squad=0 restores the old behaviour for comparison.
+// ###########################################################################
+const ALLY_SQUAD_ON = !(typeof location !== 'undefined' && /[?&]squad=0\b/.test(location.search || ''));
+const ALLY_FOCUS_FREE = 2;          // allies on one hostile before it costs extra
+const ALLY_FOCUS_PENALTY = 0.45;    // per ally beyond that
+const ALLY_STICKY = 0.8;            // current target's score is scaled by this
+const ALLY_THREAT_BONUS = 0.7;      // hostile aggroed on this ally or the player
+const ALLY_SPACING = 70;            // minimum gap between firing positions
+const ALLY_HOLD_SLACK = 30;         // close enough to the firing position to stop
+const ALLY_FAN = [0, 0.55, -0.55, 1.05, -1.05, 1.5, -1.5, 2.0, -2.0];
+
+// How many allies are on each hostile this frame. Two cheap passes over the
+// list, once a frame, so target scoring reads a number instead of counting.
+function allyTallyPressure() {
+  for (let i = 0; i < enemiesList.length; i++) { const e = enemiesList[i]; if (e) e._allyPressure = 0; }
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (e && e.isFriendly && !e.dead && e.hp > 0 && e.allyFoe && !e.allyFoe.dead) e.allyFoe._allyPressure++;
+  }
+}
+
+function allyPreferredRange(a) {
+  const n = (a.currentWeapon && a.currentWeapon.name) || '';
+  if (/SHOTGUN|COACH/.test(n)) return 170;
+  if (/SMG|MACHINE/.test(n)) return 240;
+  if (/PISTOL|REVOLVER|MAGNUM|TASER/.test(n)) return 260;
+  if (/ROCKET/.test(n)) return 420;
+  if (/RIFLE|BOW|BEAM|SNIPER/.test(n)) return 380;
+  return 300;
+}
+
+// Which hostile this ally should fight. Same candidates and the same sight
+// test as before; only the ranking changed.
+function allyChooseFoe(a) {
+  let best = null, bestS = Infinity;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || e.isFriendly || e.dead || !(e.hp > 0) || !shovelActorsVisible(a, e)) continue;
+    const ex = a.x - e.x, ey = a.y - e.y;
+    let score = Math.sqrt(ex * ex + ey * ey);
+    let load = e._allyPressure || 0;
+    if (a.allyFoe === e) load--;                       // do not count yourself
+    if (load >= ALLY_FOCUS_FREE) score *= 1 + ALLY_FOCUS_PENALTY * (load - ALLY_FOCUS_FREE + 1);
+    if (e.aggroTarget === a || e.aggroTarget === player) score *= ALLY_THREAT_BONUS;
+    if (a.allyFoe === e) score *= ALLY_STICKY;
+    if (score < bestS) { bestS = score; best = e; }
+  }
+  return best;
+}
+
+// Whether a firing position is taken: another ally's chosen point, or another
+// ally standing there.
+function allySpotCrowded(a, x, y) {
+  const r2 = ALLY_SPACING * ALLY_SPACING;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const o = enemiesList[i];
+    if (!o || o === a || !o.isFriendly || o.dead || !(o.hp > 0)) continue;
+    const ep = o.allyEngage;
+    if (ep) { const dx = ep.x - x, dy = ep.y - y; if (dx * dx + dy * dy < r2) return true; }
+    const dx = o.x - x, dy = o.y - y;
+    if (dx * dx + dy * dy < r2) return true;
+  }
+  return false;
+}
+
+// A firing position on `foe` for ally `a`: preferred range (shrunk while the
+// ally could not see from its last one), on the ally's own side of the foe,
+// fanned by squad slot so the men on one target spread round it.
+function allyEngagePoint(a, foe) {
+  const R = allyPreferredRange(a) * (a.allyRangeScale || 1);
+  const base = Math.atan2(a.y - foe.y, a.x - foe.x);
+  const start = (a.allySlot || 0) % ALLY_FAN.length;
+  let fallback = null;
+  for (let k = 0; k < ALLY_FAN.length; k++) {
+    const ang = base + ALLY_FAN[(start + k) % ALLY_FAN.length];
+    const x = foe.x + Math.cos(ang) * R, y = foe.y + Math.sin(ang) * R;
+    if (typeof a.checkCol === 'function' && a.checkCol(x, y)) continue;
+    if (!fallback) fallback = { x, y };
+    if (!allySpotCrowded(a, x, y)) return { x, y };
+  }
+  return fallback || { x: foe.x + Math.cos(base) * R, y: foe.y + Math.sin(base) * R };
+}
+
+// Once per slice while fighting: refresh the firing position, and close in
+// while the target cannot be seen from where the ally is.
+function allyPlanEngagement(a, foe, canSee) {
+  if (canSee) a.allyBlindMs = 0;
+  else a.allyBlindMs = (a.allyBlindMs || 0) + 167;   // one slice is ten frames
+  if (a.allyBlindMs > 1500) { a.allyRangeScale = Math.max(0.35, (a.allyRangeScale || 1) * 0.75); a.allyBlindMs = 0; }
+  else if (canSee && (a.allyRangeScale || 1) < 1) a.allyRangeScale = Math.min(1, a.allyRangeScale + 0.05);
+  a.allyEngage = allyEngagePoint(a, foe);
+  a.allyEngageOf = foe;
+}
+
+// ###########################################################################
+//  BATTLE-SIZE BUDGET -- ALLY RESERVE
+//  Every figure on the field costs frame time, and a seventy-strong escort was
+//  most of the field. At most ALLY_ACTIVE_CAP military allies fight at once;
+//  the rest wait in reserve and come in, one every ALLY_RESERVE_EVERY frames,
+//  as the active squad falls below the cap -- walking in from just outside the
+//  view, behind the player.
+//  A reserve is still on the roster (enemiesList), so every count, save and
+//  journey that reads it is unchanged; it is flagged _reserve, parked far off
+//  the map with the player, and skipped by the update/draw loop, separation and
+//  formation slots. Off-screen allies go to reserve first, then the farthest;
+//  allies holding a perimeter never do. ?allycap=N sets the cap, 0 turns it off.
+// ###########################################################################
+const ALLY_ACTIVE_CAP = (() => {
+  const m = typeof location !== 'undefined' && /[?&]allycap=(\d+)\b/.exec(location.search || '');
+  return m ? +m[1] : 24;
+})();
+const ALLY_RESERVE_EVERY = 20, ALLY_RESERVE_PARK = 60000;
+let allyReserveCount = 0, _allyReserveArrivals = 0;
+// Any armed ally fighting alongside the player: escorts, recruits, freed
+// survivors. Not townsfolk, not the unarmed, not a fort's own garrison, and
+// never an ally told to hold a perimeter.
+function allyReserveEligible(e) {
+  return !!e && e.isFriendly && !e.isNeutral && !e.isPlayer && !e.dead && e.hp > 0 &&
+    // (isArmed is whether the gun is out right now; carrying one is what counts.)
+    !e.isCityCivilian && !e.cityPersonKey && !e.isUnarmed && !!e.currentWeapon &&
+    !e.isOutpostGarrison && !(typeof frontierCivilianType === 'function' && frontierCivilianType(e.eType)) &&
+    e.baseState !== 'HOLD_PERIMETER';
+}
+function allyParkReserve(e) {
+  e._reserve = true;
+  e.x = player.x + ALLY_RESERVE_PARK; e.y = player.y + ALLY_RESERVE_PARK;
+  e.allyFoe = null; e.allyEngage = null; e.allyEngageOf = null;
+  e.isMoving = false;
+}
+// Just outside the view, behind the player, on open ground.
+function allyReserveEntry(i) {
+  const halfW = (width / zoom) / 2, halfH = (height / zoom) / 2;
+  const reach = Math.hypot(halfW, halfH) + 80;
+  // Fanned by arrival, so a run of reinforcements does not arrive stacked.
+  const back = (Number.isFinite(player.aimAngle) ? player.aimAngle : 0) + Math.PI + ((i % 7) - 3) * 0.16;
+  for (let k = 0; k < 8; k++) {
+    const a = back + ((i + k) % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.35;
+    const x = player.x + Math.cos(a) * reach, y = player.y + Math.sin(a) * reach;
+    if (typeof player.checkCol !== 'function' || !player.checkCol(x, y)) return { x, y };
+  }
+  return { x: player.x + Math.cos(back) * reach, y: player.y + Math.sin(back) * reach };
+}
+function allyReserveTick() {
+  if (!ALLY_ACTIVE_CAP || !player || frameCount % ALLY_RESERVE_EVERY !== 0) {
+    if (player && allyReserveCount) for (const e of enemiesList) if (e && e._reserve) {
+      e.x = player.x + ALLY_RESERVE_PARK; e.y = player.y + ALLY_RESERVE_PARK;
+    }
+    return;
+  }
+  const active = [], reserve = [];
+  for (const e of enemiesList) {
+    if (!allyReserveEligible(e)) {
+      // A reserve that no longer belongs there -- ordered to hold a perimeter,
+      // say -- comes back onto the field rather than staying parked forever.
+      if (e && e._reserve) {
+        e._reserve = false;
+        if (e.hp > 0) { const p = allyReserveEntry(0); e.x = p.x; e.y = p.y; }
+      }
+      continue;
+    }
+    (e._reserve ? reserve : active).push(e);
+  }
+  if (active.length > ALLY_ACTIVE_CAP) {
+    // Off-screen first, then the farthest.
+    const key = (e) => (inView(e.x, e.y, 60) ? 1e12 : 0) - ((e.x - player.x) ** 2 + (e.y - player.y) ** 2);
+    active.sort((a, b) => key(a) - key(b));
+    for (let i = 0; i < active.length - ALLY_ACTIVE_CAP; i++) { allyParkReserve(active[i]); reserve.push(active[i]); }
+  } else if (active.length < ALLY_ACTIVE_CAP && reserve.length) {
+    // While Stick City fights on its fronts, a reserve joins a fire team out
+    // there once the escort is full.
+    const e = reserve.pop(), p = nm0ReserveEntry(e) || allyReserveEntry(_allyReserveArrivals++);
+    e._reserve = false; e.x = p.x; e.y = p.y;
+    e.baseState = e.baseState === 'SEARCH_DIRECTION' ? e.baseState : 'FOLLOW';
+  }
+  allyReserveCount = 0;
+  for (const e of enemiesList) if (e && e._reserve) { allyReserveCount++; e.x = player.x + ALLY_RESERVE_PARK; e.y = player.y + ALLY_RESERVE_PARK; }
+}
+
+// ###########################################################################
+// THE STAGE DIRECTOR
+//
+// The screen is a stage with a fixed cast. Every encounter in the game -- an
+// ambush, a fort's waves, a gate swarm, a posse, a town turning -- used to pour
+// every body it had straight at the player, so the fight drew as one crowd on
+// one screen. The director caps how many hostiles fight ON SCREEN at once and
+// keeps the rest of the battle going just past its edges:
+//
+//   - STAGE PASSES. At most STAGE_CAP hostiles chasing the player hold a pass.
+//     A pass holder is ordinary AI, untouched. A body already on screen gets a
+//     free pass first (nobody retreats while a pass is open); an off-screen one
+//     is let in one at a time, preferring a bearing nobody is coming from yet,
+//     so the fight keeps arriving from new directions. A pass not used within
+//     STAGE_ARRIVE_MS goes to somebody else. Big set pieces always get one.
+//
+//   - THE WINGS. Everyone else chasing the player waits on a ring just outside
+//     the screen, spread along it at STAGE_GAP, walking around the outside of
+//     the view rather than across it. A wing does not shoot the player; it
+//     fights whatever allies come at it, which is where the off-screen battle
+//     comes from. When a pass frees up, the longest-waiting wing comes in.
+//
+//   - SPAWN STAGING. A hostile that appears on screen while the stage is full
+//     is moved, before it is ever drawn, to the ring at the same bearing --
+//     along a clear line, so it stays on the same side of any wall.
+//
+//   - THE SQUAD. The player leads playerSquadCap allies (4 to start, raised
+//     with raisePlayerSquadCap, saved). The rest are OUTRIDERS: a cordon just
+//     inside the wings, massed where the hostiles are, fighting them off
+//     screen. Squad orders go to the squad only.
+//
+// ?stage=0 turns all of it off, ?stagecap=N sets the cast, ?squad=N the squad.
+// ###########################################################################
+const STAGE_SEARCH = typeof location !== 'undefined' ? (location.search || '') : '';
+function stageUrlInt(key, dflt, lo, hi) {
+  const m = new RegExp('[?&]' + key + '=(\\d+)\\b').exec(STAGE_SEARCH);
+  return m ? Math.max(lo, Math.min(hi, +m[1])) : dflt;
+}
+const STAGE_ON = !/[?&]stage=0\b/.test(STAGE_SEARCH);
+const STAGE_CAP = stageUrlInt('stagecap', 6, 1, 60);
+const STAGE_WING_OUT = 230;      // past the screen edge, where wings wait
+const STAGE_OUTRIDER_OUT = 90;   // past the screen edge, where outriders stand
+const STAGE_ROW = 110;           // depth between rows of waiting bodies
+const STAGE_GAP = 140;           // spacing between bodies along the ring
+const STAGE_TICK = 10;           // replan cadence, frames
+const STAGE_ARRIVE_MS = 12000;   // an unused pass goes to someone else
+const STAGE_ENTRANCE_MS = 650;   // at most one off-screen entrance this often
+const STAGE_NEAR = 2600;         // farther than this from the view: not directed
+const STAGE_SETTLE = 90;         // a level's first frames place its own cast
+const STAGE_STARS = new Set(['ROBOT', 'SNAIL_HYBRID', 'ALIEN_GATOR']);
+const STAGE_CONTACT = 250;       // past the edge, still "run into"
+const STAGE_KEEP = 200;          // how much nearer a newcomer must be to take a pass
+const STAGE_SWAP_HOLD_MS = 1500; // a new pass is not swapped away sooner
+const STAGE_SWAPS = 3;           // passes changing hands per plan, at most
+const STAGE_SQUAD_MAX = 200;
+const STAGE_SQUAD_URL = /[?&]squad=\d+/.test(STAGE_SEARCH);
+let playerSquadCap = stageUrlInt('squad', 4, 0, STAGE_SQUAD_MAX);
+const _stage = {
+  level: -1, player: null, startFrame: 0, clock: 0, lastEntrance: -1e9, active: false, planFrame: -1,
+  seen: new WeakSet(), passes: new Map(), wings: new Map(), lanes: new Map(),
+  rect: { l: 0, r: 0, t: 0, b: 0, cx: 0, cy: 0, hw: 1, hh: 1 },
+  stats: { combatants: 0, onStage: 0, passes: 0, wings: 0, relocated: 0, entrances: 0, swaps: 0, squad: 0, outriders: 0 }
+};
+
+function stageReset() {
+  const s = _stage;
+  s.seen = new WeakSet(); s.passes.clear(); s.wings.clear(); s.lanes.clear();
+  s.clock = 0; s.lastEntrance = -1e9; s.planFrame = -1; s.startFrame = frameCount;
+  s.stats.relocated = s.stats.entrances = s.stats.swaps = 0;
+}
+function stageContext() {
+  if (!STAGE_ON || !player || player.dead || !(player.hp > 0) || currentLevel === 0) return false;
+  if (typeof frontierSaloonIsInside === 'function' && frontierSaloonIsInside()) return false;
+  if (typeof inLvl4Cutscene !== 'undefined' && inLvl4Cutscene) return false;
+  if (typeof inFarmCutscene !== 'undefined' && inFarmCutscene) return false;
+  if (typeof boxingActive === 'function' && boxingActive(player)) return false;
+  return true;
+}
+function stageRect() {
+  const R = _stage.rect;
+  let l = viewLeft, r = viewRight, t = viewTop, b = viewBottom;
+  const ok = r - l > 50 && b - t > 50 && player.x > l - 400 && player.x < r + 400 && player.y > t - 400 && player.y < b + 400;
+  if (!ok) {
+    const z = zoom > 0 ? zoom : 1, hw = (width || 800) / z / 2, hh = (height || 600) / z / 2;
+    l = player.x - hw; r = player.x + hw; t = player.y - hh; b = player.y + hh;
+  }
+  R.l = l; R.r = r; R.t = t; R.b = b; R.cx = (l + r) / 2; R.cy = (t + b) / 2; R.hw = (r - l) / 2; R.hh = (b - t) / 2;
+  return R;
+}
+function stageOnScreen(x, y, pad = 0) {
+  const R = _stage.rect;
+  return x > R.l - pad && x < R.r + pad && y > R.t - pad && y < R.b + pad;
+}
+// Distance from the view's centre to its edge along bearing a.
+function stageEdge(a) {
+  const R = _stage.rect, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
+  return Math.min(c > 1e-4 ? R.hw / c : Infinity, s > 1e-4 ? R.hh / s : Infinity);
+}
+function stageRingPoint(a, out) {
+  const R = _stage.rect, r = stageEdge(a) + out;
+  return { x: R.cx + Math.cos(a) * r, y: R.cy + Math.sin(a) * r };
+}
+function stageBearing(x, y) { return Math.atan2(y - _stage.rect.cy, x - _stage.rect.cx); }
+function stageWrap(a) { while (a <= -Math.PI) a += Math.PI * 2; while (a > Math.PI) a -= Math.PI * 2; return a; }
+function stageGround(e, x, y) {
+  if (sealedSector && !insideSector(x, y, 100)) return false;
+  return typeof e.checkCol !== 'function' || !e.checkCol(x, y);
+}
+// A clear spot on the ring near bearing a; null if none close by.
+// `taken`: marks already handed out this plan, kept STAGE_GAP * .6 clear of.
+function stageClearNear(e, a, out, budget, taken) {
+  const steps = [0, 1, -1, 2, -2, 3, -3], room = (STAGE_GAP * .6) ** 2;
+  for (const extra of [0, STAGE_ROW * .7, STAGE_ROW * 1.4]) for (const k of steps) {
+    if (budget && budget.n-- <= 0) return null;
+    const p = stageRingPoint(a + k * .11, out + extra);
+    if (taken && taken.some(q => (q.x - p.x) ** 2 + (q.y - p.y) ** 2 < room)) continue;
+    if (stageGround(e, p.x, p.y)) { p.da = k * .11; p.dr = extra; if (taken) taken.push(p); return p; }
+  }
+  return null;
+}
+// The next point on the way to (gx, gy) that does not cross the screen: a
+// body inside the view goes straight out; one outside walks around the edge.
+function stageWaypoint(e, gx, gy) {
+  if (stageOnScreen(e.x, e.y, 30)) {
+    const a = stageBearing(e.x, e.y), p = stageRingPoint(a, STAGE_OUTRIDER_OUT * .5);
+    return stageOnScreen(gx, gy, 30) ? { x: gx, y: gy } : p;
+  }
+  let crosses = false;
+  for (let i = 1; i < 6 && !crosses; i++) {
+    const t = i / 6;
+    crosses = stageOnScreen(e.x + (gx - e.x) * t, e.y + (gy - e.y) * t, 30);
+  }
+  if (!crosses) return { x: gx, y: gy };
+  const R = _stage.rect, phi = stageBearing(e.x, e.y), psi = stageBearing(gx, gy);
+  const d = Math.max(-.4, Math.min(.4, stageWrap(psi - phi))), a = phi + d;
+  const out = Math.max(STAGE_OUTRIDER_OUT, Math.hypot(e.x - R.cx, e.y - R.cy) - stageEdge(phi));
+  return stageRingPoint(a, out);
+}
+function stageFlies(e) { return e.eType === 'AERIAL' || e.eType === 'AERIAL_PISTOL' || e.eType === 'SAUCER' || e.eType === 'SAUCER_RED'; }
+function stageStep(e, w, speed) {
+  const dx = w.x - e.x, dy = w.y - e.y, d = Math.hypot(dx, dy);
+  if (d < 1) return { x: 0, y: 0 };
+  const v = Math.min(speed, d), a = Math.atan2(dy, dx);
+  let vx = Math.cos(a) * v, vy = Math.sin(a) * v;
+  if (stageFlies(e)) { e.x += vx; e.y += vy; return { x: vx, y: vy }; }
+  if (typeof steerAvoid === 'function') {
+    const b = steerAvoid(e, a, v, (x, y) => e.checkCol(x, y));
+    vx = Math.cos(b) * v; vy = Math.sin(b) * v;
+  }
+  return e.attemptMove(vx, vy);
+}
+
+// --- who the director handles ---------------------------------------------
+function stageHostile(e) {
+  return !!e && !e.isPlayer && !e.isFriendly && !e.isNeutral && !e.dead && e.hp > 0 && !e._reserve &&
+    !e.isNM0Scientist && !e.knockedOut && !e.isCityCivilian && !e.isCoward && !e.legInjury && !e.mounted &&
+    e.eType !== 'DAD' && e.eType !== 'SIA' && e.eType !== 'HORSE' && e.eType !== 'COW' &&
+    !(typeof isOccultActor === 'function' && isOccultActor(e)) &&
+    !(typeof unarmedCivilian === 'function' && unarmedCivilian(e)) &&
+    !e._boxingWorldManaged && shovelPlayerDepth(e) < .5 && !(e.shovelDepthTarget > 0);
+}
+// A guard with the stealth senses who has lost the player goes to look where
+// he last was -- usually the middle of the screen. That is joining the fight
+// too, and it takes a place on the stage like anybody else.
+function stageSearcher(e) {
+  const p = e.stealthPerception;
+  // (Or one searching in view already, or one the director has sent to look
+  // round the edge.)
+  return !!p && (p.phase === 'INVESTIGATE' || p.phase === 'SEARCH') && Number.isFinite(p.goalX) &&
+    stealthPerceptionActor(e) && (stageOnScreen(p.goalX, p.goalY, 40) || stageOnScreen(e.x, e.y, 40) ||
+      e._stageRingGoal === p.goalX);
+}
+function stageCombatant(e) {
+  if (!stageHostile(e)) return false;
+  if (e.state !== 'CHASE') {
+    if (!stageSearcher(e)) return false;
+    const R = _stage.rect;
+    return (e.x - R.cx) ** 2 + (e.y - R.cy) ** 2 < STAGE_NEAR * STAGE_NEAR;
+  }
+  // After the player, or after somebody in the fight on screen with him.
+  const t = hostileFrontlineTarget(e);
+  if (t !== player && !(t && stageOnScreen(t.x, t.y, 0))) return false;
+  // Stick City's front holders are already out of sight on their own fronts.
+  if (e.isAmbush && e.nm0Front !== undefined && !e.nm0Press && !e.nm0Heard) return false;
+  const R = _stage.rect, dx = e.x - R.cx, dy = e.y - R.cy;
+  return dx * dx + dy * dy < STAGE_NEAR * STAGE_NEAR;
+}
+function stageSquadEligible(e) {
+  return allyReserveEligible(e) && !e._reserve && e.nm0Post === undefined;
+}
+
+// --- spawn staging ----------------------------------------------------------
+function stageCountOnScreen() {
+  let n = 0;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (stageHostile(e) && _stage.seen.has(e) && stageOnScreen(e.x, e.y, 40)) n++;
+  }
+  return n;
+}
+function stageRelocate(e) {
+  const a = stageBearing(e.x, e.y), budget = { n: 24 };
+  for (const da of [0, .25, -.25, .5, -.5]) {
+    const p = stageClearNear(e, a + da, STAGE_WING_OUT, budget);
+    if (!p) continue;
+    // Along a clear line, so it stays on the same side of every wall.
+    let clear = true;
+    const len = Math.hypot(p.x - e.x, p.y - e.y), n = Math.ceil(len / 50);
+    for (let i = 1; i < n && clear; i++) clear = stageGround(e, e.x + (p.x - e.x) * i / n, e.y + (p.y - e.y) * i / n);
+    if (!clear) continue;
+    e.x = p.x; e.y = p.y;
+    if (Number.isFinite(e.prevX)) { e.prevX = p.x; e.prevY = p.y; }
+    _stage.stats.relocated++;
+    return true;
+  }
+  return false;
+}
+// Newcomers since the last look. Cheap: a WeakSet test per body. Run at the
+// top and bottom of the entity update so nothing spawned mid-update is drawn
+// on screen first.
+function stageNewcomers() {
+  const s = _stage;
+  if (!s.active) return;
+  const settled = frameCount - s.startFrame > STAGE_SETTLE;
+  let on = -1;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || s.seen.has(e)) continue;
+    s.seen.add(e);
+    if (!settled || !stageHostile(e) || STAGE_STARS.has(e.eType) || !stageOnScreen(e.x, e.y, 60)) continue;
+    if (on < 0) on = stageCountOnScreen() - 1;   // the others on screen
+    if (on >= STAGE_CAP && stageRelocate(e)) continue;
+    on++;
+  }
+}
+
+// --- the plan ---------------------------------------------------------------
+const _stageBuf = { all: [], wait: [] };
+function stagePlan() {
+  const s = _stage, st = s.stats, all = _stageBuf.all, wait = _stageBuf.wait;
+  all.length = 0; wait.length = 0;
+  for (let i = 0; i < enemiesList.length; i++) { const e = enemiesList[i]; if (stageCombatant(e)) all.push(e); }
+  const live = new Set(all);
+  for (const e of s.passes.keys()) if (!live.has(e)) s.passes.delete(e);
+  for (const e of s.wings.keys()) if (!live.has(e)) {
+    s.wings.delete(e);
+    // Out of the fight and back to its post: the long way round the screen.
+    const p = e.stealthPerception;
+    if (e.hp > 0 && !e.dead && p && Number.isFinite(p.homeX) && e.state !== 'CHASE') e._stageReturn = { x: p.homeX, y: p.homeY };
+  }
+  let onStage = 0;
+  for (const e of all) {
+    const on = stageOnScreen(e.x, e.y, 40), p = s.passes.get(e);
+    if (on) onStage++;
+    if (p) {
+      // Unused for too long, or in and back out for a while with a queue
+      // waiting: the pass is the next man's.
+      if (on) { p.entered = true; p.outAt = undefined; }
+      else if (!p.entered) { if (s.clock - p.at > STAGE_ARRIVE_MS) { s.passes.delete(e); e._stageWaitFrom = s.clock; } }
+      else if (p.outAt === undefined) p.outAt = s.clock;
+      else if (s.clock - p.outAt > 5000 && all.length > STAGE_CAP) { s.passes.delete(e); e._stageWaitFrom = s.clock; }
+    }
+    if (STAGE_STARS.has(e.eType) && !s.passes.has(e)) s.passes.set(e, { at: s.clock, entered: on });
+  }
+  for (const e of all) {
+    if (!s.passes.has(e)) { if (!Number.isFinite(e._stageWaitFrom)) e._stageWaitFrom = s.clock; wait.push(e); }
+  }
+  // PROXIMITY. The cast is whoever the player is closest to. A body he has
+  // come into contact with -- in view, or just past the edge where he is
+  // headed -- takes a free pass at once, or else the pass of the farthest
+  // holder if it is STAGE_KEEP nearer than him. That holder is a wing now and
+  // walks off screen: run from your attackers into new ones and the new ones
+  // are your attackers. (A new pass is kept STAGE_SWAP_HOLD_MS, and a burst
+  // under way finishes, so a player standing between two groups is not
+  // flickered between them.)
+  const dP = e => Math.hypot(e.x - player.x, e.y - player.y);
+  const contact = [];
+  for (const e of wait) {
+    const R = s.rect, b = stageBearing(e.x, e.y);
+    if (stageOnScreen(e.x, e.y, 40) || Math.hypot(e.x - R.cx, e.y - R.cy) < stageEdge(b) + STAGE_CONTACT) contact.push(e);
+  }
+  contact.sort((u, v) => dP(u) - dP(v));
+  let swaps = 0;
+  for (const e of contact) {
+    if (s.passes.size >= STAGE_CAP) {
+      if (swaps >= STAGE_SWAPS) break;
+      let worst = null, wd = -1;
+      for (const [h, p] of s.passes) {
+        if (STAGE_STARS.has(h.eType) || s.clock - p.at < STAGE_SWAP_HOLD_MS || hostileFrontlineCommitted(h)) continue;
+        const d = dP(h); if (d > wd) { wd = d; worst = h; }
+      }
+      // Sorted nearest first: if this one is not near enough, nobody after it is.
+      if (!worst || dP(e) + STAGE_KEEP >= wd) break;
+      s.passes.delete(worst); worst._stageWaitFrom = s.clock; wait.push(worst);
+      swaps++; st.swaps++;
+    }
+    s.passes.set(e, { at: s.clock, entered: stageOnScreen(e.x, e.y, 40) }); e._stageWaitFrom = undefined;
+  }
+  // From off screen: one entrance at a time, from a bearing not yet in use.
+  if (s.passes.size < STAGE_CAP && s.clock - s.lastEntrance >= STAGE_ENTRANCE_MS) {
+    let used = 0;
+    for (const e of s.passes.keys()) used |= 1 << (Math.floor((stageBearing(e.x, e.y) + Math.PI) * 4 / Math.PI) & 7);
+    let best = null, bestKey = Infinity;
+    for (const e of wait) {
+      if (s.passes.has(e)) continue;
+      const bit = 1 << (Math.floor((stageBearing(e.x, e.y) + Math.PI) * 4 / Math.PI) & 7);
+      const key = (used & bit ? 1e9 : 0) + e._stageWaitFrom * 10 + Math.hypot(e.x - player.x, e.y - player.y) * .001;
+      if (key < bestKey) { bestKey = key; best = e; }
+    }
+    if (best) { s.passes.set(best, { at: s.clock, entered: false }); best._stageWaitFrom = undefined; s.lastEntrance = s.clock; st.entrances++; }
+  }
+  // Everyone else waits on the ring, spread along it.
+  const wings = [];
+  for (const e of wait) if (!s.passes.has(e)) wings.push(e);
+  stageSpread(wings, STAGE_WING_OUT, s.wings, e => stageBearing(e.x, e.y) + (e._stageBias || 0));
+  for (const e of s.wings.keys()) if (s.passes.has(e)) s.wings.delete(e);
+  // A searcher with no place on the stage looks round its edge instead, and
+  // the director walks it there (stealth search stands still after a while).
+  for (const [e, w] of s.wings) if (e.state !== 'CHASE' && stageSearcher(e)) {
+    const p = stageRingPoint(w.a, w.out), sp = e.stealthPerception;
+    sp.goalX = e.lastKnownX = e._stageRingGoal = p.x; sp.goalY = e.lastKnownY = p.y;
+  }
+  st.combatants = all.length; st.onStage = onStage; st.passes = s.passes.size; st.wings = s.wings.size;
+  stageSquadPlan(wings);
+}
+// Lay `bodies` out along the ring at STAGE_GAP, as near their wanted bearings
+// as the spacing allows, in rows when one ring is not enough. Writes
+// {a, out} marks into `marks`, keeping a mark that is still clear.
+function stageSpread(bodies, out, marks, wantFn) {
+  if (!bodies.length) return;
+  const R = _stage.rect, circ = 2 * Math.PI * (Math.hypot(R.hw, R.hh) + out) * .82;
+  const perRow = Math.max(4, Math.floor(circ / STAGE_GAP)), rows = Math.ceil(bodies.length / perRow);
+  const list = bodies.map(e => ({ e, a: stageWrap(wantFn(e)) })).sort((u, v) => u.a - v.a);
+  const budget = { n: 240 }, taken = [];
+  for (let row = 0; row < rows; row++) {
+    const ring = list.filter((_, i) => i % rows === row), n = ring.length;
+    const rowOut = out + row * STAGE_ROW;
+    stagePack(ring, Math.min(STAGE_GAP / (Math.hypot(R.hw, R.hh) * .9 + rowOut), Math.PI * 2 * .95 / n));
+    for (const it of ring) {
+      const old = marks.get(it.e), a = stageWrap(it.a);
+      if (old && Math.abs(stageWrap(old.want - a)) < .06 && old.row === row) {
+        const q = stageRingPoint(old.a, old.out);
+        if (!taken.some(t => (t.x - q.x) ** 2 + (t.y - q.y) ** 2 < (STAGE_GAP * .6) ** 2)) { taken.push(q); continue; }
+      }
+      const p = stageClearNear(it.e, a, rowOut, budget, taken);
+      marks.set(it.e, { a: a + (p ? p.da : 0), out: rowOut + (p ? p.dr : 0), want: a, row });
+    }
+  }
+}
+
+// The nearest ally off screen within r of a wing.
+function stageFoeNear(e, r) {
+  let best = null, bestD = r * r;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const o = enemiesList[i];
+    if (!o || !o.isFriendly || o.isNeutral || o._reserve || o.dead || !(o.hp > 0) ||
+        o.isCityCivilian || o.cityPersonKey || o.isUnarmed) continue;
+    const dx = o.x - e.x, dy = o.y - e.y, d = dx * dx + dy * dy;
+    if (d < bestD && !stageOnScreen(o.x, o.y, 0) && shovelActorsVisible(e, o)) { bestD = d; best = o; }
+  }
+  return best;
+}
+// Space `ring` (sorted by .a) at least `gap` apart round the circle, moving
+// each as little as it can (least squares): cut the circle at its widest
+// gap, then pool-adjacent-violators on a - i*gap.
+function stagePack(ring, gap) {
+  const n = ring.length;
+  if (n < 2) return;
+  let cut = 0, widest = -1;
+  for (let i = 0; i < n; i++) {
+    const d = i === n - 1 ? ring[0].a + Math.PI * 2 - ring[i].a : ring[i + 1].a - ring[i].a;
+    if (d > widest) { widest = d; cut = (i + 1) % n; }
+  }
+  const seq = [];
+  for (let k = 0; k < n; k++) {
+    const it = ring[(cut + k) % n];
+    let a = it.a;
+    if (k && a < seq[k - 1].a) a += Math.PI * 2;
+    seq.push({ it, a });
+  }
+  const val = [], wt = [];
+  for (let k = 0; k < n; k++) {
+    val.push(seq[k].a - k * gap); wt.push(1);
+    while (val.length > 1 && val[val.length - 2] > val[val.length - 1]) {
+      const w2 = wt.pop(), v2 = val.pop(), w1 = wt[wt.length - 1];
+      val[val.length - 1] = (val[val.length - 1] * w1 + v2 * w2) / (w1 + w2); wt[wt.length - 1] = w1 + w2;
+    }
+  }
+  let k = 0;
+  for (let b = 0; b < val.length; b++) for (let j = 0; j < wt[b]; j++, k++) seq[k].it.a = val[b] + k * gap;
+}
+// --- a wing, each frame -----------------------------------------------------
+// True when the director moved it; false hands it to the ordinary AI.
+function stageHoldHostile(e, spd) {
+  const s = _stage;
+  if (!s.active) return false;
+  if (e._stageReturn && !s.wings.has(e)) return stageReturnHome(e, spd);
+  const w = s.wings.get(e);
+  if (!w || frameCount - s.planFrame > STAGE_TICK * 3) return false;
+  const t = e.aggroTarget;
+  if (t && t.hp > 0 && !t.dead && !stageOnScreen(t.x, t.y, 0)) { s.wings.delete(e); return false; }
+  if (frameCount % 10 === e.aiOffset) {
+    // Somebody to fight out here: that is the off-screen battle.
+    const foe = stageFoeNear(e, 520);
+    if (foe && shovelActorLOS(e, foe)) { e.aggroTarget = foe; e.aggroTimer = 240; s.wings.delete(e); return false; }
+  }
+  // Waiting is not seeing: an ordinary chase still runs out of memory.
+  if (!e.isAmbush && !stealthPerceptionActor(e) && --e.loseSightTimer <= 0) {
+    clearLostSightTactical(e, false);
+    e.state = 'PATROL'; e.targetBuilding = getPatrolBuilding(); e.patrolTimer = 360; e.patrolCorner = floor(random(4));
+    e.lastKnownX = e.lastKnownY = undefined; s.wings.delete(e); return false;
+  }
+  if (e.fireTimer > 0) e.fireTimer--;
+  if (e.muzzleFlash > 0) e.muzzleFlash--;
+  const p = stageRingPoint(w.a, w.out), d = Math.hypot(p.x - e.x, p.y - e.y);
+  let m = { x: 0, y: 0 };
+  if (d > 26) {
+    const wp = stageWaypoint(e, p.x, p.y);
+    m = stageStep(e, wp, (d > 200 ? 2.45 : 1.5) * spd);
+    if (m.x || m.y) e.aimAngle = Math.atan2(m.y, m.x);
+    // Stuck behind something: try a little further round next plan.
+    e._stageStuck = (m.x || m.y) ? 0 : (e._stageStuck || 0) + 1;
+    if (e._stageStuck > 90) { e._stageStuck = 0; e._stageBias = ((e._stageBias || 0) + .35) % 1.4; }
+  } else {
+    const R = s.rect;
+    let dA = Math.atan2(R.cy - e.y, R.cx - e.x) - e.aimAngle;
+    while (dA < -Math.PI) dA += Math.PI * 2; while (dA > Math.PI) dA -= Math.PI * 2;
+    e.aimAngle += dA * .08;
+  }
+  if (m.x || m.y) { e.isMoving = true; e.walkCycle += .2 * spd; e.moveAngle = Math.atan2(m.y, m.x); }
+  else e.isMoving = false;
+  e.armDrag = lerp(e.armDrag, e.isMoving ? 1 : 0, .15);
+  return true;
+}
+
+// A guard the fight has let go walks back to its post round the outside of
+// the screen. Anything new -- a sighting, a sound -- and it is the AI's again.
+function stageReturnHome(e, spd) {
+  const h = e._stageReturn, p = e.stealthPerception;
+  if (e.state === 'CHASE' || !p || p.phase !== 'PATROL' || Math.hypot(h.x - e.x, h.y - e.y) < 60) { e._stageReturn = null; return false; }
+  const wp = stageWaypoint(e, h.x, h.y), m = stageStep(e, wp, 1.4 * spd);
+  if (m.x || m.y) { e.isMoving = true; e.walkCycle += .2 * spd; e.moveAngle = e.aimAngle = Math.atan2(m.y, m.x); e._stageStuck = 0; }
+  else { e.isMoving = false; if (++e._stageStuck > 180) e._stageReturn = null; }
+  e.armDrag = lerp(e.armDrag, e.isMoving ? 1 : 0, .15);
+  return true;
+}
+// --- the squad and the outriders ---------------------------------------------
+function stageSquadPlan(wings) {
+  const s = _stage, st = s.stats, members = [], others = [];
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || !e.isFriendly) continue;
+    if (!stageSquadEligible(e)) { if (e.outrider) e.outrider = false; s.lanes.delete(e); continue; }
+    (e.squadMember ? members : others).push(e);
+  }
+  const d2 = e => (e.x - player.x) ** 2 + (e.y - player.y) ** 2;
+  if (members.length > playerSquadCap) {
+    members.sort((a, b) => d2(a) - d2(b));
+    for (const e of members.splice(playerSquadCap)) { e.squadMember = false; others.push(e); }
+  } else if (members.length < playerSquadCap && others.length) {
+    others.sort((a, b) => (stageOnScreen(b.x, b.y) - stageOnScreen(a.x, a.y)) || d2(a) - d2(b));
+    while (members.length < playerSquadCap && others.length) {
+      const e = others.shift(); e.squadMember = true; e.outrider = false; members.push(e);
+    }
+  }
+  for (const e of members) s.lanes.delete(e);
+  for (const e of others) {
+    if (!e.outrider) { e.outrider = true; if (e.baseState === 'SEARCH_DIRECTION') e.baseState = 'FOLLOW'; }
+  }
+  for (const e of s.lanes.keys()) if (!e.outrider || e.dead || !(e.hp > 0)) s.lanes.delete(e);
+  st.squad = members.length; st.outriders = others.length;
+  if (!others.length) return;
+  // Mass where the enemy is: each outrider takes a hostile's bearing in turn;
+  // with nobody about, an even cordon round the player.
+  const foes = [];
+  for (const e of wings) foes.push(stageBearing(e.x, e.y));
+  for (let i = 0; i < enemiesList.length && foes.length < 64; i++) {
+    const e = enemiesList[i];
+    if (stageHostile(e) && !s.wings.has(e) && !stageOnScreen(e.x, e.y, 80) &&
+        Math.hypot(e.x - s.rect.cx, e.y - s.rect.cy) < STAGE_NEAR) foes.push(stageBearing(e.x, e.y));
+  }
+  foes.sort((a, b) => a - b);
+  const byBearing = others.slice().sort((a, b) => stageBearing(a.x, a.y) - stageBearing(b.x, b.y));
+  const phase = stageBearing(byBearing[0].x, byBearing[0].y);
+  const want = new Map();
+  byBearing.forEach((e, i) => want.set(e, foes.length ? foes[Math.floor(i * foes.length / byBearing.length)] :
+    phase + i * Math.PI * 2 / byBearing.length));
+  stageSpread(byBearing, STAGE_OUTRIDER_OUT, s.lanes, e => want.get(e));
+}
+// An outrider fights what is off screen, or what comes at the man himself.
+function stageOutriderFight(a, foe, fd2) {
+  return fd2 < 260 * 260 || !stageOnScreen(foe.x, foe.y, 0);
+}
+// The squad fights the fight on screen, or what comes at the man himself; it
+// is not drawn off after the wings.
+function stageSquadFight(a, foe, fd2) {
+  return fd2 < 300 * 300 || stageOnScreen(foe.x, foe.y, 0);
+}
+function stageOutriderStand(e) {
+  const s = _stage, l = s.active && e.outrider && s.lanes.get(e);
+  if (!l || frameCount - s.planFrame > STAGE_TICK * 3) return null;
+  const p = stageRingPoint(l.a, l.out);
+  p.face = l.a;
+  return p;
+}
+// Squad orders go to the squad: the director's members if it is running.
+function stageSquadOf(allies) {
+  if (!_stage.active) return allies;
+  stageSquadPlan([]);
+  const squad = allies.filter(e => e.squadMember);
+  return squad.length ? squad : allies;
+}
+function raisePlayerSquadCap(n = 1) {
+  playerSquadCap = Math.max(0, Math.min(STAGE_SQUAD_MAX, playerSquadCap + n));
+  if (typeof streakMsgText !== 'undefined') { streakMsgText = 'SQUAD: LEAD ' + playerSquadCap; streakMsgTimer = 120; }
+  return playerSquadCap;
+}
+
+// Once a frame, before anybody moves.
+function stageTick() {
+  const s = _stage;
+  if (s.level !== currentLevel || s.player !== player) { s.level = currentLevel; s.player = player; stageReset(); }
+  if (!stageContext()) {
+    if (s.active) {
+      s.passes.clear(); s.wings.clear(); s.lanes.clear();
+      for (const e of enemiesList) if (e && e.outrider) e.outrider = false;
+    }
+    s.active = false; return;
+  }
+  s.active = true;
+  s.clock += Math.min(100, Math.max(0, Number(deltaTime) || 16.67));
+  stageRect();
+  stageNewcomers();
+  if (s.planFrame < 0 || frameCount - s.planFrame >= STAGE_TICK) { s.planFrame = frameCount; stagePlan(); }
+}
+function stageStats() {
+  const st = _stage.stats;
+  return { active: _stage.active, cap: STAGE_CAP, squadCap: playerSquadCap, combatants: st.combatants, onStage: st.onStage,
+    passes: st.passes, wings: st.wings, relocated: st.relocated, entrances: st.entrances, swaps: st.swaps, squad: st.squad, outriders: st.outriders };
+}
+
 function updateEntities() {
   if (gateAmbushIsolated()) suspendGateOverworld();
   else resumeGateOverworld();
   if (comboTimer > 0) { comboTimer--; if (comboTimer <= 0) consecutiveKills = 0; }
 
   if (doTick) {
+      allyReserveTick();
+      nm0FrontTick();
+      stageTick();
+      if (ALLY_SQUAD_ON) allyTallyPressure();
       // Sound ages and running displacement advances even with no listeners.
       // Individual guards reuse this frame-stamped queue rather than owning it.
       stealthUpdateNoise(deltaTime);
@@ -32158,7 +34804,8 @@ function updateEntities() {
       // The filter and the order are exactly the ones the old
       // .filter(isFriendly && !dead).indexOf(this) produced, including the 0 it
       // fell back to for an ally already down.
-      let allyN = 0;
+      // Fire teams out on Stick City's fronts take no place in the column.
+      let allyN = 0, postN = 0;
       for (let n = 0; n < enemiesList.length; n++) {
           const e = enemiesList[n];
           if (!e) continue;
@@ -32170,7 +34817,8 @@ function updateEntities() {
               ((!cityCivilianBattleSafe(e.x,e.y)&&!streetThugCombatProtected(e)) || !cityCivilianAllowed(e.x,e.y))) {
               bankCityPerson(e);enemiesList.splice(n--,1);continue;
           }
-          if (e.isFriendly && !e.isCityCivilian) e.allySlot = e.dead ? 0 : allyN++;
+          if (e._reserve) continue;          // in reserve: off the field
+          if (e.isFriendly && !e.isCityCivilian) e.allySlot = e.dead ? 0 : e.nm0Post !== undefined || e.outrider ? postN++ : allyN++;
           if (e.hp <= 0 || e.dead) continue;
           if (e.eType === "AERIAL" || e.eType === "AERIAL_PISTOL" ||
               e.eType === "SAUCER" || e.eType === "SAUCER_RED") { aerials.push(e); continue; }
@@ -32284,9 +34932,12 @@ function updateEntities() {
           }
       }
   }
+    profLap('ent.separation');
 
+    const _profAI = FrameProf.live;
     for (let i = enemiesList.length - 1; i >= 0; i--) { 
       let e = enemiesList[i]; 
+      if (e && e._reserve) continue;     // in reserve: off the field
       
       if (!isDead && !isWin && doTick) {
           // Squared, not rooted. This is a threshold test and nothing reads the
@@ -32295,8 +34946,12 @@ function updateEntities() {
           // cost of a plain sqrt it did not need either.
           let cullDist = currentLevel===9?2400:((nm0AmbushActive || currentLevel === 4) && !e.isFriendly) ? 6000 : 1450;
           const cdx = player.x - e.x, cdy = player.y - e.y;
-          if ((e.isFriendly && e.isMilitary) || (gateAmbushIsolated() && e.isAmbush) || cdx * cdx + cdy * cdy < cullDist * cullDist) {
-              e.updateEnemy();
+          if ((e.isFriendly && e.isMilitary) || e.nm0Post !== undefined || (gateAmbushIsolated() && e.isAmbush) || cdx * cdx + cdy * cdy < cullDist * cullDist) {
+              if (_profAI) {
+                  const _t0 = _profNow();
+                  e.updateEnemy();
+                  profAI(e.eType || '?', _profNow() - _t0);
+              } else e.updateEnemy();
           }
       }
 
@@ -32304,6 +34959,7 @@ function updateEntities() {
       if (e.hp>0 && !e.dead && inShadowView(e.x, e.y, actorRenderCullPad(e), actorShadowReach())) actorShow(e);
       if (e.hp <= 0 && !e.dead) { e.dead = true; processKill(e.x, e.y, false, e.eType, e.isFriendly, e); enemiesList.splice(i, 1); if (totalKills < MAX_KILLS) setTimeout(spawnSingleEnemy, 100); }
   }
+  profLap('ent.ai+queue');
 
   checkAmbushCleared();
   checkFarmSwarmAlive();
@@ -32315,6 +34971,8 @@ function updateEntities() {
   maintainOutpostGarrison();
   maintainOutpostMuster();
   checkOutpostCaptured();
+  // Anything spawned during the update is staged before it is drawn.
+  stageNewcomers();
 }
 
 // The wilderness half of the loop. spawnSingleEnemy() is otherwise only called
@@ -32991,30 +35649,36 @@ function updateBullets() {
                 b.x=b.prevX+(b.x-b.prevX)*t;b.y=b.prevY+(b.y-b.prevY)*t;
                 b._coverImpactSolid=block.solid;b._coverImpactCar=block.car;
             }
-            if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+            if (BIOME_ACTIVE && currentBiome !== 1 && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
                 const segDx = b.x - b.prevX, segDy = b.y - b.prevY;
                 const segLen = Math.hypot(segDx, segDy);
                 if (segLen > 0.5) {
                     const ec = _elevTerrainEnvCtx();
                     if (b._elevBulletZ === undefined) {
-                        const d0 = ElevatedTerrain.sampleDifferential(currentBiome, b.prevX, b.prevY, ec);
-                        const launchGrade = (d0.gx * segDx + d0.gy * segDy) / segLen;
-                        b._elevBulletZ = d0.z + 18;
-                        b._elevBulletGrade = Math.max(-0.45, Math.min(0.55, launchGrade));
+                        // Launch at horizontal gun-barrel height; never pitch downward into the floor!
+                        const z0 = ElevatedTerrain.sampleHeight(currentBiome, b.prevX, b.prevY, ec);
+                        b._elevBulletZ = z0 + 34;
                     }
-                    const z1 = b._elevBulletZ;
-                    const z2 = z1 + (b._elevBulletGrade || 0) * segLen;
-                    const tHit = ElevatedTerrain.raycastTerrain3D(currentBiome, b.prevX, b.prevY, z1, b.x, b.y, z2, ec);
-                    b._elevBulletZ = z2;
-                    if (tHit.blocked) {
-                        b.x = tHit.hitX; b.y = tHit.hitY;
-                        if (b.isRocket && typeof triggerRocketExplosion === 'function') {
-                            triggerRocketExplosion(b.x, b.y, b.isP, null, b.shooter || (b.isP ? player : null));
-                        } else if (inView(b.x, b.y, 90)) {
-                            emit(b.x, b.y, 3, color(194, 176, 146), "SPARK", tHit.normalX * 1.8, tHit.normalY * 1.8);
+                    const dEnd = ElevatedTerrain.sampleDifferential(currentBiome, b.x, b.y, ec);
+                    // Only genuine sheer unwalkable procedural cliff walls rising above gun height block shots.
+                    // Walkable hills, ramps, stairs, and downhill overlooks never eat bullets.
+                    if (dEnd.clearanceMask > 0.15 && dEnd.isScarp && dEnd.z > b._elevBulletZ + 6) {
+                        const tHit = ElevatedTerrain.raycastTerrain3D(
+                            currentBiome, b.prevX, b.prevY, b._elevBulletZ, b.x, b.y, b._elevBulletZ, ec
+                        );
+                        if (tHit.blocked) {
+                            b.x = tHit.hitX; b.y = tHit.hitY;
+                            if (b.isRocket && typeof triggerRocketExplosion === 'function') {
+                                triggerRocketExplosion(b.x, b.y, b.isP, null, b.shooter || (b.isP ? player : null));
+                            } else if (inView(b.x, b.y, 90)) {
+                                emit(b.x, b.y, 3, color(194, 176, 146), "SPARK", tHit.normalX * 1.8, tHit.normalY * 1.8);
+                            }
+                            b.active = false; b.l = 0;
+                            continue;
                         }
-                        b.active = false; b.l = 0;
-                        continue;
+                    } else if (!dEnd.isScarp && dEnd.z + 24 > b._elevBulletZ) {
+                        // Smoothly climb walkable hills/ramps so uphill shots never clip the ground
+                        b._elevBulletZ = dEnd.z + 24;
                     }
                 }
             }
@@ -33305,6 +35969,8 @@ function updateBullets() {
                 
                 if (t.hp <= 0) { 
                     t.dead = true; sfx.deathGrunt(t.x, t.y, t.eType); let dT = 0, hA = (b.a - t.aimAngle + TWO_PI) % TWO_PI; 
+                    // The death's blood explodes from where this bullet struck, along its flight.
+                    registerBloodCone(t, b.x, b.y, Math.atan2(b.vy, b.vx), CEL_FIGURE_H * (impactZone === "HEAD" ? 0.88 : 0.62), 0.42, 1);
                     if (t.eType === "ROBOT") {
                         // Comes apart where it stood: a hard shower of sparks, a
                         // burst of oil driven out along the shot that finished it
@@ -33335,7 +36001,7 @@ function updateBullets() {
                         corpses.push(new Corpse(t.x, t.y, t.moveAngle, t.aimAngle, t.shirtCol, t.pantsCol, dT, hA, t.decals, t.currentWeapon, b.a, t.eType, t.bodyW, t.bodyH, t));
                         retargetHeadHitSpray(corpses[corpses.length-1],fallHit,b);
                         if (dT === 11) { spawnSplatter(t.x, t.y, "BLOOD", color(90, 0, 0), t); }
-                        else if (dT === 5 || dT === 10) { emit(t.x, t.y, 40, color(255, 100, 0), "EXPLOSION", 0, 0, t); sfx.explosion(t.x, t.y); spawnSplatter(t.x, t.y, "BLOOD", color(90, 0, 0), t); spawnSplatter(t.x, t.y, "SCORCH", null, t); if (dT === 10) { emit(b.x, b.y, 30, color(220, 200, 200), "BONE", b.vx, b.vy, t); emit(t.x, t.y, 120, color(90, 0, 0), "GORE", 0, 0, t); } }
+                        else if (dT === 5 || dT === 10) { spawnBloodBurst(t, Math.atan2(b.vy, b.vx), bloodBurstColor(t), 0.8); emit(t.x, t.y, 40, color(255, 100, 0), "EXPLOSION", 0, 0, t); sfx.explosion(t.x, t.y); spawnSplatter(t.x, t.y, "BLOOD", color(90, 0, 0), t); spawnSplatter(t.x, t.y, "SCORCH", null, t); if (dT === 10) { emit(b.x, b.y, 30, color(220, 200, 200), "BONE", b.vx, b.vy, t); emit(t.x, t.y, 120, color(90, 0, 0), "GORE", 0, 0, t); } }
                     } else { 
                         const beamDeath=b.isParticleBeam?particleBeamDeathType(t,t.particleBeamHit):null;
                         if (beamDeath !== null) {
@@ -34519,12 +37185,546 @@ function particlePaint(c, opacity) {
     let paint = _particlePaintCache.get(key);
     if (!paint) {
         paint = color(c[0], c[1], c[2], a);
+        // p5 1.9's fill()/stroke() rebuild this colour's 'rgba(...)' string on
+        // every call. These paints never change, so the string is made once:
+        // fill() hands the canvas the very same text.
+        const css = paint.toString(), base = Object.getPrototypeOf(paint).toString;
+        paint.toString = function (format) { return format === undefined ? css : base.call(this, format); };
         if (_particlePaintCache.size >= PARTICLE_PAINT_MAX)
             _particlePaintCache.delete(_particlePaintCache.keys().next().value);
         _particlePaintCache.set(key, paint);
     }
     return paint;
 }
+// ###########################################################################
+//  BALLISTIC BLOOD -- the Blood FX sandbox's droplets (tools/blood-sandbox,
+//  bloodEngine.ts), as the same blood as the impact sprays. BLOOD, WOUND_BLOOD
+//  (a death spray's stream), GORE and robot OIL used to be flat circles that
+//  slid, slowed and faded and left nothing behind.
+//
+//  A drop leaves the wound at the wound's height -- chest height on someone
+//  standing, lower as a body falls -- and flies a real arc under gravity. It
+//  IS an impact-spray droplet: its size, stretch and neck are drawn from the
+//  impact spray's own law (Player3DRefinement.buildOrganicBloodDroplets:
+//  power-law sizes times the tuned size variance, elongation 1.15-2.6, width
+//  0.28-0.52), in the same palette, as the same pinched shape -- pointed along
+//  its motion in the air, rounder at the top of its arc, with its shadow on
+//  the ground thrown along the light.
+//
+//  Nothing disappears. Where a drop lands that shape is baked into the floor
+//  blood (the blood chunks, like every other floor decal), stretched by how it
+//  hit (stepBloodSimulation): a fast, low drop a long streak with satellites
+//  thrown ahead, steep rain a round burst with a small crown. Gore tumbles,
+//  lands, slides to a stop and bakes as a chunk with its smear. A death
+//  spray's stream lands where its puddle forms, so it feeds it. Only water
+//  (the wet-skin drips) leaves no mark.
+//
+//  Explosion deaths throw a bucket of it (spawnBloodBurst): over a hundred
+//  drops flung high, mostly away from the blast, raining down over a second
+//  and splattering the moment each one lands, its travel deciding its shape.
+//
+//  Nothing here draws from p5's random(): the wildlife and fatal-spray
+//  emitters rely on their particle init leaving the shared sequence alone.
+//  The drops in view are drawn together, a few canvas calls a frame however
+//  many there are, and a frame's marks are baked into each chunk at once.
+//  ?blooddrops=0 brings back the circles.
+// ###########################################################################
+const BLOOD_DROPS_ON = !(typeof location !== 'undefined' && /[?&]blooddrops=0\b/.test(location.search || ''));
+const BLOOD_DROP_G = 0.12;            // world units / frame^2: ~0.4 s from chest height
+const BLOOD_DROP_LANDINGS_MAX = 420;  // marks baked a frame; the rest wait for the next
+const BLOOD_BURST_DROPS = 210;        // an explosion death's bucket
+const BLOOD_PARTICLES_MAX = 1100;     // a burst never pushes the particle list past this
+const BLOOD_DROP_MERGE_DEPTH = 60;    // fluid depth (0-255) a landing drop simply joins
+let _bloodDropSerial = 0;
+const _bloodDropDraw = [], _bloodLandings = [], _bloodDropRuns = [];
+const _bloodDropPalettes = new Map();
+function bloodDropKind(t) { return t === 'BLOOD' || t === 'WOUND_BLOOD' || t === 'GORE' || t === 'OIL'; }
+// THE KILLSHOT CONE. A death's blood does not spray evenly round the body: it
+// explodes from where the killing shot struck, out along the way the shot was
+// going (a blast: from the side facing it, away from it). registerBloodCone()
+// marks that point and direction for one body for the frame; every drop of
+// blood, piece of gore and chip of bone thrown for that body this frame --
+// the same amounts as ever, before or after the cone is set -- leaves from it
+// inside the cone, each with its own angle, speed, loft and size.
+const _bloodCones = [];
+function bloodConeFor(owner) {
+    if (!owner || !_bloodCones.length) return null;
+    for (let i = _bloodCones.length - 1; i >= 0; i--) {
+        const c = _bloodCones[i];
+        if (c.owner === owner && c.frame === frameCount) return c;
+    }
+    return null;
+}
+function bloodConeShape(p, cone) {
+    if (p.coned) return;
+    p.coned = true;
+    const k = (p.fxSeed || ++_bloodDropSerial) * 5 + 101;
+    const h1 = comicHitHash(k), h2 = comicHitHash(k + 1), h3 = comicHitHash(k + 2), h4 = comicHitHash(k + 3), h5 = comicHitHash(k + 4);
+    const gore = p.t === 'GORE', bone = p.t === 'BONE';
+    // Narrow at the wound, widening downrange: blood the tightest and longest
+    // (~30-100 units), gore a little wider and shorter, bone between.
+    const half = cone.half * (gore ? 1.1 : bone ? 1.0 : 0.85);
+    const a = cone.angle + (h1 + h2 - 1) * half;
+    // A wide spread of speeds strings the pieces out along the cone -- the slow
+    // ones drop near the wound, the fast ones fly the length of it.
+    const sp = (gore ? 0.8 + h3 * 5.0 : bone ? 2.0 + h3 * 4.0 : 1.5 + Math.pow(h3, 0.9) * 6.0) * cone.power;
+    p.x = cone.x + (h4 - 0.5) * 2; p.y = cone.y + (h5 - 0.5) * 2;
+    p.vx = Math.cos(a) * sp; p.vy = Math.sin(a) * sp;
+    if (p.drop) {
+        p.z = Math.max(1.5, cone.z + (h4 - 0.5) * 2);
+        p.vz = gore ? 0.9 + h5 * 1.6 : 0.3 + h5 * 1.4;
+        p.dragH = gore ? 0.92 : 0.94;
+    }
+}
+function registerBloodCone(owner, x, y, angle, z, half = 0.42, power = 1) {
+    if (!BLOOD_DROPS_ON || !owner || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(angle)) return null;
+    const f = frameCount;
+    for (let i = _bloodCones.length - 1; i >= 0; i--)
+        if (_bloodCones[i].frame !== f || _bloodCones[i].owner === owner) _bloodCones.splice(i, 1);
+    const cone = { owner, frame: f, x, y, angle, z, half, power };
+    _bloodCones.push(cone);
+    // What this death already threw this frame goes the same way.
+    for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        if (p.bornFrame !== f) break;
+        if (p.bloodOwner === owner && (p.drop || p.t === 'BONE')) bloodConeShape(p, cone);
+    }
+    return cone;
+}
+function bloodDropSizeVariance() {
+    const d = typeof Player3DRefinement === 'object' && Player3DRefinement && Player3DRefinement.BLOOD_P3_DEFAULTS;
+    return d && Number.isFinite(d.sizeVariance) ? d.sizeVariance : 1.65;
+}
+// Water and anything else not blood, ichor or oil flies the same arc but
+// leaves no mark.
+function bloodDropStains(c) {
+    const l = c && c.levels; if (!l) return false;
+    return !(l[2] > l[0] * 1.2 && l[2] > l[1]);
+}
+// The impact spray's droplet law, from this drop's own hashes.
+function bloodDropShape(p, scale) {
+    const k = p.fxSeed;
+    p.ms = (0.9 + Math.pow(comicHitHash(k * 7 + 11), 2.1) * 4.4) * bloodDropSizeVariance() * scale;
+    p.me = 1.15 + Math.pow(comicHitHash(k * 7 + 12), 0.8) * 1.45;
+    p.mw = 0.28 + comicHitHash(k * 7 + 13) * 0.24;
+    p.mn = 0.28 + comicHitHash(k * 7 + 14) * 0.26;
+    p.r = p.ms * 0.32;
+}
+function bloodDropInit(p, owner) {
+    if (!BLOOD_DROPS_ON) return;
+    const k = ++_bloodDropSerial;
+    const h1 = comicHitHash(k * 7 + 1), h2 = comicHitHash(k * 7 + 2), h3 = comicHitHash(k * 7 + 3);
+    p.drop = true; p.landed = false; p.fxSeed = k; p.fxAge = 0; p.slide = 0;
+    // Crimson is the impact sprays' red (impactBloodColor), whatever red the
+    // emitter passed; ichor, oil, water and the hive's pink keep their own.
+    const cl = p.c && p.c.levels;
+    if (cl && cl[0] >= cl[1] * 1.6 && cl[2] <= 60 && cl[0] > 40) p.c = impactBloodColor();
+    if (p.t === 'GORE') { p.r = p.sz * 0.5; p.spin = (h2 - 0.5) * 0.5; p.fxAngle = h1 * Math.PI * 2; }
+    else bloodDropShape(p, p.t === 'WOUND_BLOOD' ? 0.5 : 0.62);   // a stream is finer than a hit's spray
+    // The wound's height: chest height on the living, lower as a body falls.
+    const fallen = owner && owner.isCorpse ? Math.max(0, Math.min(1, Number(owner.fP) || 1)) : (owner ? 0 : 0.3);
+    p.z = Math.max(1.5, CEL_FIGURE_H * 0.66 * (1 - fallen * 0.8) + (h2 - 0.5) * 3);
+    if (p.t === 'WOUND_BLOOD') {
+        // Lands ~16 frames out, where its own puddle forms.
+        const T = 14 + h3 * 4;
+        p.vz = (0.5 * BLOOD_DROP_G * T * T - p.z) / T; p.dragH = 0.85;
+    } else if (p.t === 'GORE') { p.vz = 1.0 + h3 * 2.2; p.dragH = 0.9; }
+    else { p.vz = 0.3 + h3 * 1.3; p.dragH = 0.9; }
+}
+function bloodDropUpdate(p) {
+    p.x += p.vx; p.y += p.vy;
+    if (!p.landed) {
+        p.vx *= p.dragH; p.vy *= p.dragH;
+        p.vz -= BLOOD_DROP_G; p.z += p.vz;
+        if (p.t === 'GORE') p.fxAngle += p.spin;
+        // Into a wall below its top: blood goes onto the wall (bloodWallHit);
+        // gore leaves its smear there, is knocked back off, and falls at its foot.
+        if (p.z > 0.3 && bloodDropHitsWall(p)) {
+            if (p.t !== 'GORE') { p.a = 0; return; }
+            p.x -= p.vx; p.y -= p.vy; p.vx *= -0.25; p.vy *= -0.25;
+        }
+        if (p.z <= 0 || ++p.fxAge > 240) { p.z = 0; bloodDropLand(p); }
+        return;
+    }
+    // Landed gore slides to a stop, then bakes where it came to rest.
+    p.vx *= 0.6; p.vy *= 0.6;
+    if (++p.slide >= 8 || Math.hypot(p.vx, p.vy) < 0.05) { bloodGoreBake(p); p.a = 0; }
+}
+function bloodDropLand(p) {
+    if (p.t === 'GORE') { p.landed = true; p.vz = 0; p.spin = 0; p.landX = p.x; p.landY = p.y; return; }
+    p.a = 0;
+    if (!bloodDropStains(p.c)) return;
+    const hs = Math.hypot(p.vx, p.vy), ratio = hs / Math.max(0.42, Math.abs(p.vz));
+    const ang = hs > 0.02 ? Math.atan2(p.vy, p.vx) : comicHitHash(p.fxSeed * 7 + 15) * Math.PI * 2;
+    // Fast and low: the full stretch. Steep: shorter and rounder.
+    const steep = Math.max(0.15, Math.min(1.3, ratio / 1.2));
+    const len = p.ms * (1.05 + (p.me - 1.05) * steep);
+    const wid = p.ms * p.mw * (1 + (1 - Math.min(1, ratio)) * 0.35);
+    bloodLandingPush(p.x, p.y, p.c, ang, len, wid, Math.max(0.25, Math.min(0.65, p.mn + ratio * 0.12)), 0, p.ms, p.pools);
+    const s = p.fxSeed * 13;
+    if (ratio > 0.65 && p.ms > 2.6) {
+        // Satellites thrown ahead of a fast, heavy drop.
+        const n = 1 + ((comicHitHash(s) * 3) | 0);
+        for (let i = 0; i < n; i++) {
+            const a = comicHitHash(s + i * 3 + 1), b = comicHitHash(s + i * 3 + 2), c = comicHitHash(s + i * 3 + 3);
+            const dist = len * (0.9 + a * 1.1), sa = ang + (b - 0.5) * 0.44;
+            const sr = Math.max(0.45, Math.min(1.8, wid * (0.24 + c * 0.24)));
+            bloodLandingPush(p.x + Math.cos(sa) * dist, p.y + Math.sin(sa) * dist * 0.82, p.c, sa, sr * (1.15 + c * 0.9), sr * 0.72, 0.5, 0);
+        }
+    } else if (ratio < 0.35 && p.ms > 3.2) {
+        // Steep rain: a small crown thrown out all round.
+        const n = 2 + ((comicHitHash(s + 20) * 3) | 0);
+        for (let i = 0; i < n; i++) {
+            const a = comicHitHash(s + i * 3 + 21), c = comicHitHash(s + i * 3 + 22);
+            const sa = (i + a * 0.6) / n * Math.PI * 2, dist = p.ms * (0.8 + c * 0.7);
+            const sr = Math.max(0.4, Math.min(1.4, p.ms * (0.08 + c * 0.08)));
+            bloodLandingPush(p.x + Math.cos(sa) * dist, p.y + Math.sin(sa) * dist * 0.82, p.c, sa, sr * 1.5, sr * 0.8, 0.5, 0);
+        }
+    }
+}
+// Gore at rest: a chunk where it stopped and, if it slid, the smear behind it.
+function bloodGoreBake(p) {
+    if (!bloodDropStains(p.c)) return;
+    const dx = p.x - (Number.isFinite(p.landX) ? p.landX : p.x), dy = p.y - (Number.isFinite(p.landY) ? p.landY : p.y);
+    const d = Math.hypot(dx, dy), ang = d > 0.3 ? Math.atan2(dy, dx) : p.fxAngle;
+    if (d > 0.8) bloodLandingPush(p.x - dx * 0.5, p.y - dy * 0.5, p.c, ang, d * 0.62 + p.sz * 0.3, p.sz * 0.22, 0.45, 0);
+    bloodLandingPush(p.x, p.y, p.c, p.fxAngle, p.sz, p.sz, 0, p.fxSeed);
+}
+// goreSeed 0: a pinched mark (sz, the drop's size, sets how deep it pools);
+// otherwise a gore chunk with its own seed, which lies in the body layer --
+// drawn over the floor blood, so a puddle spreading under it never covers it.
+function bloodLandingPush(x, y, col, ang, len, wid, neck, goreSeed, sz, pool = false) {
+    const cx = Math.floor(x / CHUNK_SIZE), cy = Math.floor(y / CHUNK_SIZE), l = col.levels;
+    _bloodLandings.push({ cx, cy, ck: ((cx + 32768) * 65536 + (cy + 32768)) * 2 + (goreSeed ? 1 : 0),
+        colKey: (l[0] << 16) | (l[1] << 8) | l[2], col, goreSeed, pool,
+        rx: x - cx * CHUNK_SIZE, ry: y - cy * CHUNK_SIZE, reach: Math.max(len, wid) + 3,
+        blob: { ox: 0, oy: 0, sz: sz || wid * 1.6, ang, len, wid, neckRatio: neck } });
+}
+// DROPS THAT REACH A WALL. A drop inside a wall's footprint and below its top
+// struck it, through the face it was outside of a frame ago. A spray's first
+// hits on a face (WALL_HIT_FIRST frames of them) make one splash there
+// (addWallSplash: baked, its drips running down to pool at the foot): as big
+// as the blood that struck, at the height it struck, each drop's own streak
+// where it hit, stretched the way it was moving across the wall. The rest of
+// that spray only adds its streaks to the face (addWallSpatters) until hits
+// stop for WALL_HIT_QUIET frames -- one splash, one set of drips and pools, a
+// spray, not one every few frames of it. An open gateway takes nothing; a drop
+// over a wall's top lands beyond it.
+const WALL_HIT_FIRST = 4, WALL_HIT_QUIET = 12;
+const _wallHitsPending = new Map();
+function bloodDropHitsWall(p) {
+    if (!colGrid) return false;                 // no index: never a scan of every building per drop
+    const list = colNear(p.x, p.y);
+    if (!list || !list.length) return false;
+    for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        if (!b || !(b.w > 0) || !(b.h > 0)) continue;
+        const reach = (b.w + b.h) * 0.5;               // covers the footprint at any angle
+        if (Math.abs(p.x - b.x) > reach || Math.abs(p.y - b.y) > reach) continue;
+        const frame = wallBloodFrame(b), ca = frame.ca, sa = frame.sa;
+        const dx = p.x - b.x, dy = p.y - b.y, px = dx * ca + dy * sa, py = -dx * sa + dy * ca;
+        if (Math.abs(px) > b.w / 2 || Math.abs(py) > b.h / 2) continue;
+        if (!corpseBloodWall(b) || p.z >= wallBloodRise(b)) continue;
+        const lvx = p.vx * ca + p.vy * sa, lvy = -p.vx * sa + p.vy * ca;
+        const qx = px - lvx, qy = py - lvy;
+        let faceX = 0, faceY = 0;
+        if (Math.abs(qx) - b.w / 2 >= Math.abs(qy) - b.h / 2) faceX = Math.sign(qx) || 1; else faceY = Math.sign(qy) || 1;
+        const along = faceX ? Math.max(-b.h / 2, Math.min(b.h / 2, qy)) : Math.max(-b.w / 2, Math.min(b.w / 2, qx));
+        if (b.isGovFortress) {
+            const lx = faceX ? faceX * b.w / 2 : along, ly = faceX ? along : faceY * b.h / 2;
+            if (inOpenGateway(b, b.x + lx * ca - ly * sa)) continue;
+        }
+        const du = faceX ? lvy : lvx, vn = Math.max(0.05, faceX ? -faceX * lvx : -faceY * lvy);
+        const key = wallFaceKey(b, faceX, faceY);
+        let g = _wallHitsPending.get(key);
+        if (!g) { g = { b, faceX, faceY, frame: frameCount, last: frameCount, painted: 0, col: p.c, hits: [], splash: null }; _wallHitsPending.set(key, g); }
+        g.last = frameCount;
+        g.hits.push({ along, v: p.z, ms: p.t === 'GORE' ? p.sz * 0.5 : (p.ms || 1.5), du, dv: p.vz, vn, gore: p.t === 'GORE', seed: p.fxSeed });
+        return true;
+    }
+    return false;
+}
+function flushWallHits(force) {
+    if (!_wallHitsPending.size) return;
+    const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement;
+    for (const [key, g] of _wallHitsPending) {
+        if (g.hits.length) {
+            if (g.splash) { if (force || frameCount - g.painted >= 3) addWallSpatters(g, P3R); }
+            else if (force || frameCount - g.frame >= WALL_HIT_FIRST || g.hits.length >= 40) startWallSplash(g, P3R);
+        }
+        if (force || frameCount - g.last >= WALL_HIT_QUIET) _wallHitsPending.delete(key);
+    }
+}
+// One hit's streak on the face, centred on the splash at `along`.
+function wallHitSpatter(h, along, rise) {
+    const sp = Math.hypot(h.du, h.dv), glance = Math.min(2, sp / Math.max(0.3, h.vn));
+    return { u: h.along - along, v: Math.max(1, Math.min(rise - 1, h.v)),
+        ang: sp > 0.02 ? Math.atan2(h.dv, h.du) : 0,
+        len: h.ms * (h.gore ? 0.9 : 1.1 + glance * 0.7), wid: h.ms * (h.gore ? 0.7 : 0.42), neckRatio: h.gore ? 0.6 : 0.38 };
+}
+function startWallSplash(g, P3R) {
+    const hits = g.hits;
+    g.splash = false; g.painted = frameCount;
+    if (!P3R || typeof P3R.buildWallBloodSplash !== 'function' || !bloodDropStains(g.col)) { hits.length = 0; return; }
+    const rise = Math.max(4, wallBloodRise(g.b));
+    let su = 0, sv = 0, vol = 0;
+    for (const h of hits) { su += h.along; sv += h.v; vol += h.ms; }
+    const n = hits.length, along = su / n, v = Math.max(3, Math.min(rise - 2, sv / n));
+    const l = g.col.levels, col = l ? [l[0], l[1], l[2], 224] : g.col;
+    const splash = P3R.buildWallBloodSplash(Math.imul(hits[0].seed | 0, 2654435761) >>> 0 || 1, rise, col,
+        { impactV: v, intensity: Math.max(0.45, Math.min(1.8, 0.4 + vol / 14)) });
+    for (let i = 0; i < n; i++) splash.spatters.push(wallHitSpatter(hits[i], along, rise));
+    addWallSplash(g.b, g.faceX, g.faceY, along, splash, col, null);
+    g.splash = splash; g.along = along; g.rise = rise; g.wcol = col;
+    hits.length = 0;
+}
+// The rest of a spray on a face it has already splashed: its streaks, painted
+// in as the splash's own are.
+function addWallSpatters(g, P3R) {
+    const hits = g.hits;
+    g.painted = frameCount;
+    if (!g.splash || !P3R || typeof P3R.deriveBloodPalette !== 'function') { hits.length = 0; return; }
+    const f = wallFaceFor(g.b, g.faceX, g.faceY, true);
+    const pal = P3R.deriveBloodPalette(g.wcol, bloodLightContext(), 0);
+    let reach = 0;
+    const sps = hits.map((h) => { const s = wallHitSpatter(h, g.along, g.rise); reach = Math.max(reach, Math.abs(s.u) + s.len); return s; });
+    paintIntoWallFace(f, g.along, reach + 4, (ctx) => {
+        for (let i = 0; i < sps.length; i++) {
+            const d = sps[i];
+            ctx.beginPath(); _bloodPinch(ctx, d.u, d.v, d.ang, d.len, d.wid, d.neckRatio);
+            ctx.fillStyle = i % 3 === 0 ? pal.deepCore : pal.body; ctx.fill();
+        }
+    });
+    hits.length = 0;
+}
+// A gore chunk's outline (the shape it tumbled in), into the current path.
+function bloodGoreOutline(ctx, x, y, size, angle, seed, k, dx, dy) {
+    const s = size * 0.5 * k, sd = seed * 11;
+    for (let i = 0; i < 5; i++) {
+        const a = angle + i * 1.2566 + (comicHitHash(sd + i) - 0.5) * 0.5, r = s * (0.62 + 0.45 * comicHitHash(sd + i + 7));
+        const px = x + dx + Math.cos(a) * r, py = y + dy + Math.sin(a) * r * 0.86;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+}
+// The frame's marks, baked in: each chunk's surface taken once, each colour in
+// one go. A drop's mark goes down exactly as an impact spray's droplets do
+// (depositSmallBlood -> stampGroundBlobs): into the chunk's fluid field
+// (depositFluidDroplets), then one shade of what changed, so it merges with
+// the puddles and takes their wet depth. Gore chunks lie in the body layer.
+const _bloodLandingOrder = (a, b) => a.ck - b.ck || a.colKey - b.colKey;
+function flushBloodLandings() {
+    const L = _bloodLandings;
+    if (!L.length) return;
+    const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement &&
+        typeof Player3DRefinement.paintBloodDroplets === 'function' ? Player3DRefinement : null;
+    if (!P3R) { L.length = 0; return; }
+    const fluidOK = typeof P3R.depositFluidDroplets === 'function' && typeof P3R.shadeBloodFluidRect === 'function';
+    // Over the frame's budget the rest wait, in order, for the next frame.
+    const n = Math.min(L.length, BLOOD_DROP_LANDINGS_MAX);
+    const batch = n < L.length ? L.splice(0, n) : L;
+    const ldx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.60, ldy = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.80;
+    batch.sort(_bloodLandingOrder);
+    for (let i = 0; i < n;) {
+        let j = i, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+        while (j < n && batch[j].ck === batch[i].ck) {
+            const m = batch[j];
+            if (m.rx - m.reach < x0) x0 = m.rx - m.reach; if (m.rx + m.reach > x1) x1 = m.rx + m.reach;
+            if (m.ry - m.reach < y0) y0 = m.ry - m.reach; if (m.ry + m.reach > y1) y1 = m.ry + m.reach;
+            j++;
+        }
+        const gore = !!batch[i].goreSeed;
+        const e = acquireBloodChunk(bloodKey(batch[i].cx, batch[i].cy, gore), x0, y0, x1, y1);
+        for (let k = i; k < j;) {
+            let m = k;
+            while (m < j && batch[m].colKey === batch[k].colKey) m++;
+            if (gore) {
+                const ctx = e.pg.drawingContext || e.pg, pal = bloodDropPalette(batch[k].col);
+                ctx.save();
+                try {
+                    ctx.translate(-e.bx, -e.by);
+                    ctx.beginPath();
+                    for (let q = k; q < m; q++) bloodGoreOutline(ctx, batch[q].rx, batch[q].ry, batch[q].blob.len, batch[q].blob.ang, batch[q].goreSeed, 1, 0, 0);
+                    ctx.fillStyle = pal.body; ctx.fill();
+                    ctx.beginPath();
+                    for (let q = k; q < m; q++) { const b = batch[q].blob; bloodGoreOutline(ctx, batch[q].rx, batch[q].ry, b.len, b.ang, batch[q].goreSeed, 0.52, b.len * 0.08, b.len * 0.1); }
+                    ctx.fillStyle = pal.core; ctx.fill();
+                } finally { ctx.restore(); }
+            } else {
+                _bloodDropRuns.length = 0;
+                const f = fluidOK ? e.fluid : null;
+                for (let q = k; q < m; q++) {
+                    const b = batch[q].blob; b.ox = batch[q].rx; b.oy = batch[q].ry;
+                    // A drop that falls into standing liquid joins it: no
+                    // mark of its own (the stream landing in its puddle would
+                    // otherwise pile up into dark clots on top of it).
+                    if (f) {
+                        const fx = (b.ox - e.bx) | 0, fy = (b.oy - e.by) | 0;
+                        if (fx >= 0 && fy >= 0 && fx < f.w && fy < f.h && f.height[fy * f.w + fx] > BLOOD_DROP_MERGE_DEPTH) {
+                            if (!batch[q].pool) continue;
+                            // An explosion's rain falling in its own blood: the puddle deepens and
+                            // spreads by the drop's own mark, a little broader.
+                            b.peak = 100; b.wid *= 1.25;
+                        }
+                    }
+                    _bloodDropRuns.push(b);
+                }
+                if (!_bloodDropRuns.length) { k = m; continue; }
+                if (fluidOK && e.fluid) markFluidDirty(e, P3R.depositFluidDroplets(e.fluid, -e.bx, -e.by, _bloodDropRuns, batch[k].col));
+                else P3R.paintBloodDroplets(e.pg, -e.bx, -e.by, _bloodDropRuns, batch[k].col, ldx, ldy);
+            }
+            k = m;
+        }
+        i = j;
+    }
+    if (batch === L) L.length = 0;
+    _bloodDropRuns.length = 0;
+}
+function bloodDropPalette(c) {
+    const l = c.levels, key = (l[0] << 16) | (l[1] << 8) | l[2];
+    let pal = _bloodDropPalettes.get(key);
+    if (!pal) {
+        const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement &&
+            typeof Player3DRefinement.deriveBloodPalette === 'function' ? Player3DRefinement : null;
+        // The palette the impact spray's marks are painted in (paintBloodDroplets).
+        const d = P3R ? P3R.deriveBloodPalette([l[0], l[1], l[2], 235], null, 0.08) : null;
+        const flat = 'rgba(' + l[0] + ',' + l[1] + ',' + l[2] + ',0.94)';
+        pal = { key, edge: d ? d.edge : flat, body: d ? d.body : flat, core: d ? d.deepCore : flat,
+            glint: d && d.glint ? d.glint : 'rgba(255,244,236,0.5)' };
+        if (_bloodDropPalettes.size > 64) _bloodDropPalettes.clear();
+        _bloodDropPalettes.set(key, pal);
+    }
+    return pal;
+}
+// The impact spray's pinched droplet (Player3DRefinement.tracePinchedSpatter,
+// point for point) added as a subpath: that one begins a new path, so a batch
+// of drops traced with it kept only the last.
+function _bloodPinch(ctx, ox, oy, ang, len, wid, neckRatio) {
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    const uTail = -len * 0.78, uNeck = -len * 0.12, uHead = len * 0.52, uTip = len * 0.92;
+    const vNeck = wid * neckRatio, vHead = wid * 0.96;
+    const tailX = ox + ca * uTail, tailY = oy + sa * uTail;
+    ctx.moveTo(tailX, tailY);
+    ctx.bezierCurveTo(ox + ca * uNeck + sa * vNeck, oy + sa * uNeck - ca * vNeck,
+        ox + ca * uHead + sa * vHead, oy + sa * uHead - ca * vHead, ox + ca * uTip, oy + sa * uTip);
+    ctx.bezierCurveTo(ox + ca * uHead - sa * vHead, oy + sa * uHead + ca * vHead,
+        ox + ca * uNeck - sa * vNeck, oy + sa * uNeck + ca * vNeck, tailX, tailY);
+    ctx.closePath();
+}
+// One drop's shapes, into the current paths. part 1: the droplet itself (the
+// impact spray's pinched shape, along its motion on screen, stretched as it
+// flies fast and rounder at the top of its arc) or a gore chunk; part 3: a
+// chunk's darker core or a heavy drop's darker heart; part 2: a pin of light.
+function bloodDropTrace(ctx, p, part) {
+    const sx = p.x, sy = p.y - p.z * 0.85;
+    if (p.t === 'GORE') {
+        if (part === 1) bloodGoreOutline(ctx, sx, sy, p.sz, p.fxAngle, p.fxSeed, 1, 0, 0);
+        else if (part === 3) bloodGoreOutline(ctx, sx, sy, p.sz, p.fxAngle, p.fxSeed, 0.52, p.sz * 0.08, p.sz * 0.1);
+        return;
+    }
+    const vx = p.vx, vy = p.vy - p.vz * 0.85, sp = Math.hypot(vx, vy);
+    const ang = sp > 0.02 ? Math.atan2(vy, vx) : 0;
+    const stretch = 0.55 + 0.45 * Math.min(1, sp / 2.2);
+    const len = Math.max(0.9, p.ms * p.me * stretch), wid = Math.max(0.6, p.ms * p.mw);
+    if (part === 1) {
+        _bloodPinch(ctx, sx, sy, ang, len, wid, p.mn);
+    } else if (part === 3 && p.ms > 4) {
+        _bloodPinch(ctx, sx + Math.cos(ang) * len * 0.2, sy + Math.sin(ang) * len * 0.2, ang, len * 0.5, wid * 0.55, 0.5);
+    } else if (part === 2 && p.ms > 3.6) {
+        const lx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.6, ly = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.8;
+        const ll = Math.hypot(lx, ly) || 1, g = Math.max(0.35, wid * 0.22);
+        const hx = sx + Math.cos(ang) * len * 0.45 - lx / ll * wid * 0.5, hy = sy + Math.sin(ang) * len * 0.45 - ly / ll * wid * 0.5;
+        ctx.moveTo(hx + g, hy); ctx.arc(hx, hy, g, 0, Math.PI * 2);
+    }
+}
+function bloodDropShadow(ctx, p) {
+    if (p.landed || p.z < 0.3) return;
+    const lx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.6, ly = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.8;
+    const ll = Math.hypot(lx, ly) || 1, k = p.z * 0.45 / ll;
+    const rx = Math.max(0.8, p.t === 'GORE' ? p.sz * 0.26 : p.ms * 0.36), ry = rx * 0.64;
+    const x = p.x + lx * k, y = p.y + ly * k;
+    ctx.moveTo(x + rx, y); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+}
+// A drop drawn on its own: in a canyon's projection, or under the shovel's
+// depth effect.
+function drawBloodDrop(p) {
+    const ctx = drawingContext, pal = bloodDropPalette(p.c);
+    ctx.save();
+    try {
+        ctx.globalAlpha *= Math.max(0, Math.min(1, p.a / 255));
+        ctx.beginPath(); bloodDropShadow(ctx, p); ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fill();
+        ctx.beginPath(); bloodDropTrace(ctx, p, 1); ctx.fillStyle = pal.body; ctx.fill();
+        ctx.beginPath(); bloodDropTrace(ctx, p, 3); ctx.fillStyle = pal.core; ctx.fill();
+        ctx.beginPath(); bloodDropTrace(ctx, p, 2); ctx.fillStyle = pal.glint; ctx.fill();
+    } finally { ctx.restore(); }
+}
+// Every drop in view this frame: the shadows in one fill, then per colour the
+// droplets, their darker hearts and their glints, each in one fill.
+const _bloodDropOrder = (a, b) => a._pk - b._pk;
+function drawBloodDropBatch() {
+    const D = _bloodDropDraw, n = D.length;
+    if (!n) return;
+    const ctx = drawingContext;
+    ctx.save();
+    try {
+        ctx.beginPath();
+        for (let i = 0; i < n; i++) bloodDropShadow(ctx, D[i]);
+        ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fill();
+        for (let i = 0; i < n; i++) { const l = D[i].c.levels; D[i]._pk = (l[0] << 16) | (l[1] << 8) | l[2]; }
+        D.sort(_bloodDropOrder);
+        for (let i = 0; i < n;) {
+            let j = i; while (j < n && D[j]._pk === D[i]._pk) j++;
+            const pal = bloodDropPalette(D[i].c);
+            ctx.beginPath(); for (let k = i; k < j; k++) bloodDropTrace(ctx, D[k], 1);
+            ctx.fillStyle = pal.body; ctx.fill();
+            ctx.beginPath(); for (let k = i; k < j; k++) bloodDropTrace(ctx, D[k], 3);
+            ctx.fillStyle = pal.core; ctx.fill();
+            ctx.beginPath(); for (let k = i; k < j; k++) bloodDropTrace(ctx, D[k], 2);
+            ctx.fillStyle = pal.glint; ctx.fill();
+            i = j;
+        }
+    } finally { ctx.restore(); D.length = 0; }
+}
+// EXPLOSION DEATHS: a bucket of blood thrown up from the body. Two drops in
+// five go nearly straight up and rain back down round the body -- the central
+// rain, heavier drops that pool where they fall (one landing in blood already
+// there spreads the puddle instead of vanishing into it); the rest are flung
+// away from the blast (angle: from the explosion through the body). It rises up
+// to three figures high and rains down over a second and a half, every drop
+// splattering where it lands. power scales the bucket.
+function spawnBloodBurst(actor, angle, col = null, power = 1) {
+    if (!BLOOD_DROPS_ON || !actor || !Number.isFinite(actor.x) || !Number.isFinite(actor.y)) return;
+    const n = Math.max(0, Math.min(Math.round(BLOOD_BURST_DROPS * power), BLOOD_PARTICLES_MAX - particles.length));
+    const c = col || color(108, 10, 16);
+    // From the killshot cone (registerBloodCone): its point, its direction.
+    const cone = bloodConeFor(actor);
+    const dir0 = cone ? cone.angle : (Number.isFinite(angle) ? angle : 0);
+    const ox = cone ? cone.x : actor.x, oy = cone ? cone.y : actor.y, half = cone ? Math.max(0.5, cone.half) : 0.6;
+    for (let i = 0; i < n; i++) {
+        // The WOUND_BLOOD init draws no random(); retyped after, as the wildlife emitter does.
+        const p = newParticle(ox, oy, c, 'WOUND_BLOOD', 0, 0, null);
+        p.t = 'BLOOD'; p.coned = true; p.pools = true;
+        const k = p.fxSeed * 17;
+        const h2 = comicHitHash(k + 2), h3 = comicHitHash(k + 3);
+        const h4 = comicHitHash(k + 4), h5 = comicHitHash(k + 5), h6 = comicHitHash(k + 6);
+        if (i % 5 < 2) {
+            // The central rain: up, and back down within a body's length or two of it.
+            const dir = h2 * Math.PI * 2, sp = (0.06 + Math.pow(h4, 1.4) * 0.62) * power;
+            p.x = actor.x + (h3 - 0.5) * 6; p.y = actor.y + (h6 - 0.5) * 4;
+            p.vx = Math.cos(dir) * sp; p.vy = Math.sin(dir) * sp * 0.82;
+            p.vz = 2.6 + h5 * 2.6; p.z = 8 + h6 * 8; p.dragH = 0.985;
+            bloodDropShape(p, 1.0);
+        } else {
+            const dir = dir0 + (h2 + h3 - 1) * half;
+            const sp = (0.35 + Math.pow(h4, 0.8) * 1.65) * power;
+            p.vx = Math.cos(dir) * sp; p.vy = Math.sin(dir) * sp * 0.82;
+            p.vz = 2.0 + h5 * 3.2; p.z = 6 + h6 * 8; p.dragH = 0.99;
+            bloodDropShape(p, 0.85);
+        }
+        particles.push(p);
+    }
+}
+
 function newParticle(x, y, c, t, dX, dY, owner = null) {
     if (_particlePool.length) {
         const p = _particlePool.pop();
@@ -34541,6 +37741,8 @@ function Particle(x, y, c, t, dX = 0, dY = 0, owner = null) {
 Particle.prototype.init = function(x, y, c, t, dX = 0, dY = 0, owner = null) {
     this.x = x; this.y = y; this.c = c; this.t = t; this.a = 255;
     this.fxSeed=0;this.fxAge=0;this.fxLife=0;this.fxAngle=0;
+    this.drop=false;this.landed=false;this.z=0;this.vz=0;this.r=0;this.spin=0;this.dragH=0.85;
+    this.coned=false;this.pools=false;this.bornFrame=typeof frameCount==='number'?frameCount:0;this.bloodOwner=owner;
     this.fxMaterial='';this.fxKind=0;this.fxStretch=1;
     shovelBindEffect(this, owner);
     if(t==='PRONE_DUST') {
@@ -34569,7 +37771,7 @@ Particle.prototype.init = function(x, y, c, t, dX = 0, dY = 0, owner = null) {
     }
     // Fatal-wound droplets receive their cone velocity from their own emitter.
     // Avoid global random draws so existing overkill animation stays identical.
-    if(t === "WOUND_BLOOD") { this.sz=2.8;this.vx=dX;this.vy=dY;this.l=16;return; }
+    if(t === "WOUND_BLOOD") { this.sz=2.8;this.vx=dX;this.vy=dY;this.l=16;bloodDropInit(this, owner);return; }
     // Size is rolled ONCE here. It used to be re-rolled inside show() every
     // frame, so every particle strobed between its extremes at 60Hz — smoke
     // swinging 20px to 40px and back. Dash and melee spawn THRUST, SPARK, GORE
@@ -34604,9 +37806,12 @@ Particle.prototype.init = function(x, y, c, t, dX = 0, dY = 0, owner = null) {
     else if (t === "EXPLOSION") { this.vx = random(-12, 12); this.vy = random(-12, 12); this.l = random(15, 30); } 
     else if (t === "SMOKE") { this.vx = dX + random(-1.5, 1.5); this.vy = dY + random(-1.5, 1.5); this.l = random(30, 60); } 
     else { this.vx = random(-4, 4); this.vy = random(-4, 4); this.l = random(10, 20); }
+    if (t === "BLOOD" || t === "GORE" || t === "OIL") bloodDropInit(this, owner);
+    if (_bloodCones.length && (this.drop || t === "BONE")) { const cone = bloodConeFor(owner); if (cone) bloodConeShape(this, cone); }
 };
 
 Particle.prototype.update = function() {
+    if(this.drop&&bloodDropKind(this.t)){bloodDropUpdate(this);return;}
     if(this.t==='PRONE_DUST') {
         this.fxAge++;this.l--;this.x+=this.vx;this.y+=this.vy;this.vx*=.88;this.vy*=.88;
         this.a=Math.round(175*Math.max(0,1-this.fxAge/this.fxLife));return;
@@ -34626,6 +37831,7 @@ Particle.prototype.show = function() {
     shovelPaintDepthEffect(this, () => this.paint());
 };
 Particle.prototype.paint = function() {
+    if(this.drop&&bloodDropKind(this.t)){drawBloodDrop(this);return;}
     const c = this.c.levels;
     noStroke();
     if(this.t==='PRONE_DUST'){drawProneLandingDust(this);return;}
@@ -34852,6 +38058,7 @@ function drawCelExplosion(p) {
 // leaves them in [w, length) in their original relative order, and one
 // copyWithin then slides that run down to the front.
 function updateParticles() {
+    const batchDrops = BLOOD_DROPS_ON && !canyon3dLive();
     let w = particles.length;
     const left = viewLeft - 50, right = viewRight + 50;
     const top = viewTop - 50, bottom = viewBottom + 50;
@@ -34859,11 +38066,18 @@ function updateParticles() {
         const p = particles[i];
         if (doTick) p.update();
         const extra=p.t==='CEL_EXPLOSION'?p.sz*3:0;
-        if (p.x >= left-extra && p.x <= right+extra && p.y >= top-extra && p.y <= bottom+extra) { const _c3 = canyon3dPush(p.x, p.y); try { p.show(); } finally { if (_c3) pop(); } }
+        if (p.x >= left-extra && p.x <= right+extra && p.y >= top-extra && p.y <= bottom+extra) {
+            if (p.drop && batchDrops && p.a >= 255 && bloodDropKind(p.t) && shovelEffectDepth(p) <= 0) _bloodDropDraw.push(p);
+            else { const _c3 = canyon3dPush(p.x, p.y); try { p.show(); } finally { if (_c3) pop(); } }
+        }
         if (p.a > 0) { if (--w !== i) particles[w] = p; }
         else if (_particlePool.length < PARTICLE_POOL_MAX) { p.shovelOwner = null; _particlePool.push(p); }
     }
     if (w > 0) { particles.copyWithin(0, w); particles.length -= w; }
+    const t0 = FrameProf.live ? _profNow() : 0;
+    drawBloodDropBatch();
+    if (doTick) { flushBloodLandings(); flushWallHits(false); }
+    if (t0) profSub('blood.drops', _profNow() - t0);
 }
 
 // Counter membership, not just hostility: the field can also contain the
@@ -38584,6 +41798,7 @@ function saveGame() {
         popTotal, popUnassigned, popFarming, popMilitary, popScience, popArchitecture,
         journalRead, tabletPickedUp, swordPickedUp, swordKillCounter,
         towersDefeated: window.towersDefeated,
+        playerSquadCap,
         // Every overworld fortress the player has met, in every sector: what is
         // left of its gate, its masts and its garrison, and whether it is
         // theirs. The solids are rebuilt from this on entry, so this record IS
@@ -38901,6 +42116,7 @@ function loadGame() {
         jetpackUnlocked = state.jetpackUnlocked; meleeUnlocked = state.meleeUnlocked; jetpackFireExplosion = state.jetpackFireExplosion; 
         jetpackDoubleDash = state.jetpackDoubleDash; meleeComboUnlocked = state.meleeComboUnlocked; window.meleeFinisherUnlocked = state.meleeFinisherUnlocked;
         ninjaSuitUnlocked = state.ninjaSuitUnlocked; explosiveArmorUnlocked = state.explosiveArmorUnlocked; chemistSuitUnlocked = state.chemistSuitUnlocked; 
+        if (!STAGE_SQUAD_URL && Number.isFinite(state.playerSquadCap)) playerSquadCap = Math.max(0, Math.min(STAGE_SQUAD_MAX, state.playerSquadCap));
         window.ninjaOwned = state.ninjaOwned; window.armorOwned = state.armorOwned; window.chemistOwned = state.chemistOwned;
         // The cowboy's exclusive outfit is restored after legacy suit fields.
         restoreFrontierEquipment(state.frontierEquipment);
@@ -39108,9 +42324,11 @@ function loadGame() {
                     c.isAmbush = true;
                     enemiesList.push(c);
                 }
-                
+                // Stick City's own ambush re-forms out in its streets.
+                nm0SpreadOpening(activeToSpawn);
+
                 for (let e of enemiesList) { 
-                    if (!e.isFriendly && !independentCityRookie(e)) { e.state = "CHASE"; e.loseSightTimer = 3500; }
+                    if (!e.isFriendly && !independentCityRookie(e) && (e.isAmbush || !nm0Fronts) && !stealthKeepsPerception(e)) { e.state = "CHASE"; e.loseSightTimer = 3500; }
                 }
             }
 
@@ -39298,7 +42516,8 @@ function restoreOneFortMuster(def) {
     
 
 function issueSquadCommand(cmd, dir = "NORTH") {
-    let allies = enemiesList.filter(e => e.isFriendly && !e.dead && !e.isCityCivilian && !e.cityPersonKey && !frontierCivilianType(e.eType));
+    // The player leads his squad; the outriders fight their own battle.
+    let allies = stageSquadOf(enemiesList.filter(e => e.isFriendly && !e.dead && !e.isCityCivilian && !e.cityPersonKey && !frontierCivilianType(e.eType)));
     
     for (let i = 0; i < allies.length; i++) {
         let ally = allies[i];
@@ -40304,6 +43523,7 @@ const CHUNK_TEX      = 384;
 const CHUNK_BASE     = 200;    // resolution of the per-pixel noise pass only
 const CHUNK_LOAD_R   = 2;      // chunks loaded in each direction -> 5x5 = 25 live
 const CHUNK_KEEP_R   = 3;      // evict beyond this ring
+const CHUNK_ADOPT_NOW_PAD = 200; // past the view, chunks are adopted at once; beyond, one a frame
 // Terrain bakes are amortised across frames so a residency change never costs
 // one long hitch. The old cap was a flat 1 per frame, which meant a full ring
 // took 25 frames to resolve and every one of those frames drew flat fill where
@@ -40311,7 +43531,9 @@ const CHUNK_KEEP_R   = 3;      // evict beyond this ring
 // spends whatever slack the frame has instead, and the visible chunks are
 // exempt from it entirely (see ChunkManager.ensureVisibleBaked).
 const CHUNK_BAKE_CAP = 4;      // max terrain bakes per frame
-const CHUNK_BAKE_MS  = 7;      // ...or until this much of the frame is gone
+const CHUNK_BAKE_MS  = 4;      // ...or until this much of the frame is gone (bakes go a step at a time)
+const CHUNK_BASE_ROWS  = 100;  // base noise rows painted a bake step (stepChunkBase)
+const CHUNK_RIDGE_ROWS = 96;   // forest ridge rows coloured a bake step (stepChunkRidges)
 const CHUNK_TEX_CACHE = 14;    // retired terrain buffers kept for backtracking
 const NOISE_GRID     = 4;      // noise sampled every Nth pixel, then interpolated
 const BIOME_SEED     = 1337;
@@ -49611,9 +52833,17 @@ function bakeForestRidges(g,biome,cx,cy) {
   // Bake material colour and stone strata only. Directional sunlight belongs
   // to the live height rig (or the small cached Canvas light overlay), so a
   // hill cannot retain a bright reference-sun face through the whole day.
-  const layer=createGraphics(CHUNK_TEX,CHUNK_TEX);layer.pixelDensity(1);layer.loadPixels();
-  const h=grid.heights,nx=grid.normalsX,ny=grid.normalsY,stride=grid.stride,p=layer.pixels;
-  for(let py=0;py<CHUNK_TEX;py++)for(let px=0;px<CHUNK_TEX;px++){
+  // Coloured ahead by the chunk streamer (stepChunkRidges) when it could be.
+  const job=_bakeJob;let rgba;
+  if(job&&job.ridgeGrid===grid&&job.cx===cx&&job.cy===cy){while(stepChunkRidges(job)){}rgba=job.ridgePx;}
+  else{rgba=new Uint8ClampedArray(CHUNK_TEX*CHUNK_TEX*4);forestRidgeRows(grid,rgba,0,CHUNK_TEX);}
+  const layer=createGraphics(CHUNK_TEX,CHUNK_TEX);layer.pixelDensity(1);putGraphicsPixels(layer,rgba);
+  g.image(layer,grid.ox,grid.oy,CHUNK_W,CHUNK_W);layer.remove();
+}
+// The ridges' material colour and stone strata, rows y0..y1 of a chunk, into p (RGBA).
+function forestRidgeRows(grid,p,y0,y1){
+  const h=grid.heights,nx=grid.normalsX,ny=grid.normalsY,stride=grid.stride;
+  for(let py=y0;py<y1;py++)for(let px=0;px<CHUNK_TEX;px++){
     const ux=(px+.5)*grid.cells/CHUNK_TEX,uy=(py+.5)*grid.cells/CHUNK_TEX;
     const ix=Math.floor(ux),iy=Math.floor(uy),tx=ux-ix,ty=uy-iy,n=iy*stride+ix;
     const a=h[n],b=h[n+1],c=h[n+stride],d=h[n+stride+1];
@@ -49650,7 +52880,6 @@ function bakeForestRidges(g,biome,cx,cy) {
     p[i+2]=72+stone*52+shade*40-dark*.72-course*10-toe*19;
     p[i+3]=Math.min(210+stone*40,z*8);
   }
-  layer.updatePixels();g.image(layer,grid.ox,grid.oy,CHUNK_W,CHUNK_W);layer.remove();
 }
 // Canvas fallback only: recolour a tiny normal-field overlay when the shared
 // material light changes. Full terrain textures and deterministic content never
@@ -49670,8 +52899,8 @@ function forestRidgeSunTexture(grid, sun) {
   if (entry.light === sun.key) return entry.tex;
   const tex = entry.tex, size = 64, stride = grid.stride;
   const heights = grid.heights, nx = grid.normalsX, ny = grid.normalsY;
-  tex.loadPixels();
-  const pixels = tex.pixels;
+  // Every texel is rewritten, so nothing is read back first.
+  const img = tex.drawingContext.createImageData(size, size), pixels = img.data;
   for (let py = 0; py < size; py++) for (let px = 0; px < size; px++) {
     const x = (px + .5) * grid.cells / size, y = (py + .5) * grid.cells / size;
     const ix = Math.floor(x), iy = Math.floor(y), tx = x - ix, ty = y - iy, n = iy * stride + ix;
@@ -49689,7 +52918,7 @@ function forestRidgeSunTexture(grid, sun) {
     pixels[i + 2] = bright ? 201 : 32;
     pixels[i + 3] = Math.min(80, Math.abs(shade) * 170) * sun.direct * Math.min(1, z * .1);
   }
-  tex.updatePixels(); entry.light = sun.key;
+  tex.drawingContext.putImageData(img, 0, 0); entry.light = sun.key;
   return tex;
 }
 function drawForestRidgeSunlight() {
@@ -49937,12 +53166,30 @@ function bakeChunkTerrain(biome, cx, cy, staticDecor, surfaceSolids) {
   return withBakedSun(() => bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids));
 }
 function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
+  const job = prepareChunkBake(biome, cx, cy);
+  while (stepChunkBase(job)) {}
+  while (stepChunkRidges(job)) {}
+  return finishChunkBake(job, staticDecor, surfaceSolids);
+}
+// A chunk's bake in parts, so the streamer can spread one over frames
+// (ChunkManager.stepBake): prepareChunkBake -- the noise lattice; stepChunkBase
+// -- the base's texels; stepChunkRidges -- a forest chunk's ridge colour, a band
+// of rows a call (all three arithmetic only); finishChunkBake -- the buffers and
+// every draw, in the order they always ran. Back to back they are the one bake
+// they always were.
+// No pixel is read back from a canvas: a read from a GPU canvas stalls the GPU
+// (and a fresh buffer's loadPixels() is a read of nothing).
+function putGraphicsPixels(pg, px) {
+  const ctx = pg.drawingContext, img = ctx.createImageData(pg.width, pg.height);
+  img.data.set(px);
+  ctx.putImageData(img, 0, 0);
+}
+function prepareChunkBake(biome, cx, cy) {
   const def = BIOMES[biome];
   const lay = layoutFor(biome, cx, cy);
   const p   = palFor(biome, cx, cy);
   const ox  = cx * CHUNK_W;
   const oy  = cy * CHUNK_W;
-  const rng = makeRng(chunkHash(biome, cx, cy, 7));
 
   // Two resolutions on purpose.
   //
@@ -49954,11 +53201,7 @@ function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
   // That IS high frequency, and baking it at 200px for a 1200-unit chunk is
   // what made it look either blocky (nearest) or smeared (bilinear). It gets
   // drawn at CHUNK_TEX, over the upscaled base.
-  const base = createGraphics(CHUNK_BASE, CHUNK_BASE);
-  base.pixelDensity(1);
   const wpp = CHUNK_W / CHUNK_BASE;         // world units per base texel
-  const g   = createGraphics(CHUNK_TEX, CHUNK_TEX);
-  g.pixelDensity(1);
 
   // -- Coarse noise lattice -------------------------------------------------
   const gn = Math.ceil(CHUNK_BASE / NOISE_GRID) + 2;
@@ -50015,9 +53258,10 @@ function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
 
   // Level 3 with the 3D ground: no natural base at all (transparent buffer).
   const ground3d = typeof frontierGround3D === 'function' && frontierGround3D(biome);
-  if (!ground3d) {
-  base.loadPixels();
-  const px = base.pixels;
+  // The base's texels -- the noise wash -- rows y0..y1 into px, painted by
+  // steps of their own (stepChunkBase). Every texel is written, alpha too, so
+  // the base starts as plain memory.
+  const paintBase = ground3d ? null : (px, y0, y1) => {
 
   // The three-way material blend is a pure function of the large-scale noise
   // value, so resolve it once into a 256-step ramp and index that per pixel.
@@ -50048,7 +53292,7 @@ function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
     }
   }
 
-  for (let y = 0; y < CHUNK_BASE; y++) {
+  for (let y = y0; y < y1; y++) {
     for (let x = 0; x < CHUNK_BASE; x++) {
       const nA = sample(latA, x, y);
       const nB = sample(latB, x, y);
@@ -50108,7 +53352,43 @@ function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
       px[o + 3] = 255;
     }
   }
-  base.updatePixels();
+  };
+  const job = { biome, cx, cy, def, lay, p, ox, oy, sample, latA, ground3d, paintBase, baseRow: 0,
+                basePx: ground3d ? null : new Uint8ClampedArray(CHUNK_BASE * CHUNK_BASE * 4),
+                ridgeGrid: null, ridgePx: null, ridgeRow: 0 };
+  if (biome === 2) {
+    const grid = forestRidgeGrid(cx, cy);
+    if (grid.maximum) { job.ridgeGrid = grid; job.ridgePx = new Uint8ClampedArray(CHUNK_TEX * CHUNK_TEX * 4); }
+  }
+  return job;
+}
+// The base's texels, `rows` rows a call; false once they are all painted.
+function stepChunkBase(job, rows = CHUNK_BASE) {
+  if (!job.paintBase || job.baseRow >= CHUNK_BASE) return false;
+  const y1 = Math.min(CHUNK_BASE, job.baseRow + rows);
+  job.paintBase(job.basePx, job.baseRow, y1);
+  job.baseRow = y1;
+  return true;
+}
+// A forest chunk's ridge colour, `rows` rows a call; false once there are none left.
+function stepChunkRidges(job, rows = CHUNK_TEX) {
+  if (!job.ridgeGrid || job.ridgeRow >= CHUNK_TEX) return false;
+  const y1 = Math.min(CHUNK_TEX, job.ridgeRow + rows);
+  forestRidgeRows(job.ridgeGrid, job.ridgePx, job.ridgeRow, y1);
+  job.ridgeRow = y1;
+  return true;
+}
+let _bakeJob = null;   // the bake finishChunkBake is drawing; bakeForestRidges takes its ridges
+function finishChunkBake(job, staticDecor, surfaceSolids) {
+  while (stepChunkBase(job)) {}
+  const { biome, cx, cy, def, lay, p, ox, oy, sample, latA, ground3d } = job;
+  const rng = makeRng(chunkHash(biome, cx, cy, 7));
+  const g   = createGraphics(CHUNK_TEX, CHUNK_TEX);
+  g.pixelDensity(1);
+  if (!ground3d) {
+  const base = createGraphics(CHUNK_BASE, CHUNK_BASE);
+  base.pixelDensity(1);
+  putGraphicsPixels(base, job.basePx);
 
   // Upscale the mottling into the working buffer. Smoothed, because soft is
   // exactly what a noise wash should be — it is the vector detail on top that
@@ -50117,9 +53397,12 @@ function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
   // buffer. Set the actual Canvas2D sampling flag without that invalid call.
   g.drawingContext.imageSmoothingEnabled = true;
   g.image(base, 0, 0, CHUNK_TEX, CHUNK_TEX);
-  }
   base.remove();
+  }
   g.noSmooth();
+  const outerJob = _bakeJob;
+  _bakeJob = job;
+  try {
 
   // -- Vector detail pass ---------------------------------------------------
   // Drawn on top of the pixel base, in texture space. All coordinates are
@@ -50164,6 +53447,7 @@ function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
   g.translate(-ox, -oy);
   bakeFortHardstanding(g, biome, ox, oy);
   g.pop();
+  } finally { _bakeJob = outerJob; }
 
   return g;
 }
@@ -52680,6 +55964,7 @@ class ChunkManager {
       decorBake: content.decorBake,   // static — stamped into the terrain buffer
       cars:  content.cars,
       tex:   null,
+      job:   null,                    // a bake under way (stepBake)
       queued: false
     };
     this.chunks.set(k, ch);
@@ -52688,21 +55973,35 @@ class ChunkManager {
     return ch;
   }
 
-  // Bake, or recover the buffer from the retire cache.
+  // Bake, or recover the buffer from the retire cache -- now, from wherever
+  // the queue had got to with it.
   bakeChunk(ch) {
-    if (ch.tex) return ch.tex;
+    while (!this.stepBake(ch)) {}
+    return ch.tex;
+  }
+
+  // One part of a chunk's bake (prepareChunkBake, stepChunkBase, a band of
+  // ridge rows, then finishChunkBake), so the queue spreads a bake over frames
+  // instead of stalling one frame for all of it. True once the chunk has its buffer.
+  stepBake(ch) {
+    if (ch.tex) return true;
     const k = ChunkManager.keyOf(ch.cx, ch.cy);
     const cached = this.texCache.get(k);
     if (cached) {
       this.texCache.delete(k);
-      ch.tex = cached;
+      ch.tex = cached; ch.job = null;
       ch.queued = false;
-      return ch.tex;
+      return true;
     }
-    ch.tex = bakeChunkTerrain(this.biome, ch.cx, ch.cy, ch.decorBake, ch.solid);
+    if (!ch.job) { ch.job = withBakedSun(() => prepareChunkBake(this.biome, ch.cx, ch.cy)); return false; }
+    if (stepChunkBase(ch.job, CHUNK_BASE_ROWS)) return false;
+    if (stepChunkRidges(ch.job, CHUNK_RIDGE_ROWS)) return false;
+    const job = ch.job;
+    ch.tex = withBakedSun(() => finishChunkBake(job, ch.decorBake, ch.solid));
+    ch.job = null;
     ch.queued = false;
     this.stats.baked++;
-    return ch.tex;
+    return true;
   }
 
   // Evicting used to destroy the buffer outright, so backtracking across a
@@ -52730,13 +56029,34 @@ class ChunkManager {
     // Load the ring around the player, and — separately — everything the
     // camera can see plus a chunk of margin, so terrain is always resident and
     // baked before it can scroll into frame.
+    //
+    // What the camera sees and the player's own ring of nine come in at once.
+    // The rest -- the outer ring, the margin past the view -- one chunk a
+    // frame, nearest first: a forest chunk's content is 10-35 ms to generate,
+    // and crossing a border used to bring in a row of five in a single frame.
+    // They are a chunk or more from the view, which takes far longer to cross
+    // than the handful of frames they wait.
+    for (let j = cy - 1; j <= cy + 1; j++) {
+      for (let i = cx - 1; i <= cx + 1; i++) this.adopt(i, j);
+    }
+    const seen = this.visibleRange(CHUNK_ADOPT_NOW_PAD);
+    for (let j = seen.j0; j <= seen.j1; j++) {
+      for (let i = seen.i0; i <= seen.i1; i++) this.adopt(i, j);
+    }
+    let next = null, nextD = Infinity;
+    const consider = (i, j) => {
+      if (this.chunks.has(ChunkManager.keyOf(i, j))) return;
+      const d = Math.max(Math.abs(i - cx), Math.abs(j - cy));
+      if (d < nextD) { nextD = d; next = [i, j]; }
+    };
     for (let j = cy - CHUNK_LOAD_R; j <= cy + CHUNK_LOAD_R; j++) {
-      for (let i = cx - CHUNK_LOAD_R; i <= cx + CHUNK_LOAD_R; i++) this.adopt(i, j);
+      for (let i = cx - CHUNK_LOAD_R; i <= cx + CHUNK_LOAD_R; i++) consider(i, j);
     }
     const vis = this.visibleRange(CHUNK_W);
     for (let j = vis.j0; j <= vis.j1; j++) {
-      for (let i = vis.i0; i <= vis.i1; i++) this.adopt(i, j);
+      for (let i = vis.i0; i <= vis.i1; i++) consider(i, j);
     }
+    if (next) this.adopt(next[0], next[1]);
 
     // Rebuild the bake queue every frame, ordered by what the camera is about
     // to need: on screen first, then outward from the player. Priority is a
@@ -52749,7 +56069,8 @@ class ChunkManager {
       const seen = ch.cx >= onScreen.i0 && ch.cx <= onScreen.i1 &&
                    ch.cy >= onScreen.j0 && ch.cy <= onScreen.j1;
       const d = Math.max(Math.abs(ch.cx - cx), Math.abs(ch.cy - cy));
-      pending.push({ k, d: seen ? -1 : d });
+      // A bake already under way finishes before another starts at its distance.
+      pending.push({ k, d: (seen ? -1 : d) - (ch.job ? 0.5 : 0) });
     }
     pending.sort((a, b) => a.d - b.d);
     this.bakeQ.length = 0;
@@ -52780,11 +56101,9 @@ class ChunkManager {
     const t0 = clock();
     let n = 0;
     while (this.bakeQ.length && n < CHUNK_BAKE_CAP) {
-      const k = this.bakeQ.shift();
-      const ch = this.chunks.get(k);
-      if (!ch || ch.tex) continue;
-      this.bakeChunk(ch);
-      n++;
+      const ch = this.chunks.get(this.bakeQ[0]);
+      if (!ch || ch.tex) { this.bakeQ.shift(); continue; }
+      if (this.stepBake(ch)) { this.bakeQ.shift(); n++; }
       if (clock() - t0 >= CHUNK_BAKE_MS) break;
     }
   }
@@ -57794,7 +61113,11 @@ function celFigureShadeBoxes(actor, T, sW, k, day) {
     d.tops[n] = _celShadeHeight(b) / zs;
     n++;
   }
-  for (let i = n; i < 4; i++) d.tops[i] = -1e6;
+  // An unused slot is off (the shader skips a top at or below zero before
+  // reading its box). Its box is cleared too: the descriptor is shared, and
+  // the last figure's boxes left in it changed the draw's fingerprint -- same
+  // pixels, but the frame atlas could not match it and drew it twice.
+  for (let i = n; i < 4; i++) { d.tops[i] = -1e6; d.boxes[i * 4] = d.boxes[i * 4 + 1] = d.boxes[i * 4 + 2] = d.boxes[i * 4 + 3] = 0; }
   // Toward the sun. Neither ground component may be exactly zero: the shader
   // divides by them.
   const ux = -LIGHT_DX, uy = -LIGHT_DY;
@@ -57837,7 +61160,11 @@ function celFigureShadeTrees(actor, d, sL, zs, k) {
       d.spans[j * 2] = t[o + 4] * zk; d.spans[j * 2 + 1] = t[o + 5] * zk;
     }
   }
-  for (let j = m; j < CEL_SHADE_DISCS; j++) { d.spans[j * 2] = 0; d.spans[j * 2 + 1] = -1e6; }
+  // Unused crowns: off (span at or below zero), and cleared, as the boxes are.
+  for (let j = m; j < CEL_SHADE_DISCS; j++) {
+    d.spans[j * 2] = 0; d.spans[j * 2 + 1] = -1e6;
+    d.discs[j * 4] = d.discs[j * 4 + 1] = d.discs[j * 4 + 2] = d.discs[j * 4 + 3] = 0;
+  }
   d.leaf = CEL_TREE_SHADE;
   return m;
 }
@@ -57946,6 +61273,9 @@ function celFigureCast3D(actor, snapshot, ctx, options) {
   const sW = zoom * (typeof pixelDensity === 'function' ? pixelDensity() : 1);
   if (!(Math.abs(det) > 1e-9) || !(sW > 0)) return null;
   const canCast = typeof player3DCanCastShadow === 'function' ? player3DCanCastShadow(actor) : !(typeof CHAR_AIRBORNE !== 'undefined' && CHAR_AIRBORNE[actor.eType]);
+  // Read by the lighting rig, which then leaves this figure out of its height
+  // field: the model's own sun and lamp shadows replace the disc's.
+  if (canCast && !(typeof player3DPreparing === 'function' && player3DPreparing())) actor._p3dCastFrame = frameCount;
   const zs = CEL_FIGURE_H / PLAYER3D_STAND_Z;
   let shade = null;
   let castSnap = null;
@@ -57968,7 +61298,7 @@ function celFigureCast3D(actor, snapshot, ctx, options) {
       ctx.globalAlpha = ga * A;
       castSnap = celFigureCastSnapshot(snapshot);
       try { Player3D.draw(castSnap, ctx, _celCastOpts); } finally { ctx.globalAlpha = ga; _celCastOpts.shade = null; }
-      if (_depthOn) {
+      if (_depthOn && !(typeof player3DPreparing === 'function' && player3DPreparing())) {
         celFigureWalls(actor, 0, A, k, { snapshot: castSnap, T, include: options.includeParts, exclude: options.excludeParts });
         celFigureWallFlushNow();
       }
@@ -58029,6 +61359,8 @@ function _cfsWallJob(b, wall, plane, q, n, ox, oy, A, k, model) {
   let job = _cfsJobs[_cfsJobN];
   if (!job) job = _cfsJobs[_cfsJobN] = { caps: new Float32Array(8 * 28), quad: new Float32Array(8) };
   _cfsJobN++;
+  // A body's wall shadow is drawn later, outside its own draw: remember.
+  job.noBatch = typeof Player3D !== 'undefined' && Player3D && Player3D.noBatch > 0;
   job.model = model || null;
   if (!model) job.caps.set(_cfsCaps);
   job.n = n; job.ox = ox; job.oy = oy; job.A = A; job.k = k;
@@ -58158,7 +61490,13 @@ function celFigureWallFlush(depth) {
         _celCastOpts.resolutionScale = 0.5;
         { const c = celShadowRGB(job.ox, job.oy); CEL_CAST_COLOR[0] = c[0] / 255; CEL_CAST_COLOR[1] = c[1] / 255; CEL_CAST_COLOR[2] = c[2] / 255; }
         ctx.globalAlpha = job.A;
-        Player3D.draw(job.model.snapshot, ctx, _celCastOpts);
+        if (job.noBatch) Player3D.noBatch++;
+        // Wall shadows are never rendered ahead (the atlas pass skips them),
+        // even when flushed inside a predicted figure's own draw.
+        const expected = Player3D.expectAtlas;
+        Player3D.expectAtlas = false;
+        try { Player3D.draw(job.model.snapshot, ctx, _celCastOpts); }
+        finally { if (job.noBatch) Player3D.noBatch--; Player3D.expectAtlas = expected; }
       }
       job.model = null;
     } else _cfsPaint(ctx, job.caps, job.n, job.ox, job.oy, job.A, job.fine, job.ox, job.oy);
@@ -64757,6 +68095,84 @@ const GLRIG_LIGHTS_MIN = 6;
 // is worth recovering from.
 const GLRIG_SHED_MSG = 'stood down: frame budget';
 
+// STANDING DOWN IS A TRIAL, NOT A VERDICT. The watchdog reads the WHOLE frame,
+// and in a big battle most of that frame is the simulation -- a hundred units'
+// AI, bullets, separation -- which the rig does not cost and switching it off
+// does not buy back. It used to stand down anyway, at its cheapest tier, and
+// the scene lost its lighting for nothing. Now it runs a trial (see
+// GLRIG_TRIAL_PHASE): if the rig was not the problem it comes back on, at its
+// cheapest tier, and is left alone for a while (holdFor, doubling) before it
+// is asked again.
+const _glRigSync = typeof location !== 'undefined' && /[?&]rigsync=1\b/.test(location.search || '');
+// ?rigkeep=1: keep the rig on whatever the frame costs, without rigsync's
+// stalls, so its GPU timers (below) have something to measure.
+const _glRigKeep = typeof location !== 'undefined' && /[?&]rigkeep=1\b/.test(location.search || '');
+
+// GPU TIME PER RIG STAGE. EXT_disjoint_timer_query_webgl2 measures how long
+// the GPU itself spends on each stage -- what neither the CPU timers nor
+// gl.finish() (which did not wait on the device) could show. Results arrive
+// a frame or more later and are reported as gpu.* subsections; a disjoint
+// (clock-changed) batch is thrown away. Absent extension: nothing is timed.
+const _rigGpu = { ext: undefined, cur: null, frame: [], pending: [], free: [] };
+// Measuring must never cost the rig itself: any error here switches the
+// timers off for the session and the frame carries on untimed.
+function rigGpuStart(gl) {
+  try { return rigGpuStartUnsafe(gl); }
+  catch (_) { _rigGpu.ext = null; _rigGpu.cur = null; return false; }
+}
+function rigGpuMark(gl, label, last) {
+  try { rigGpuMarkUnsafe(gl, label, last); }
+  catch (_) { _rigGpu.ext = null; _rigGpu.cur = null; }
+}
+function rigGpuStartUnsafe(gl) {
+  if (_rigGpu.ext === undefined) {
+    try { _rigGpu.ext = gl.getExtension('EXT_disjoint_timer_query_webgl2') || null; } catch (_) { _rigGpu.ext = null; }
+  }
+  const ext = _rigGpu.ext;
+  if (!ext || !FrameProf.live) return false;
+  // A frame that threw part-way left its query open: close it, or the next
+  // beginQuery is an INVALID_OPERATION.
+  if (_rigGpu.cur) {
+    try { gl.endQuery(ext.TIME_ELAPSED_EXT); } catch (_) {}
+    _rigGpu.free.push(_rigGpu.cur); _rigGpu.cur = null; _rigGpu.frame = [];
+  }
+  // Collect finished batches from earlier frames, oldest first.
+  while (_rigGpu.pending.length) {
+    const batch = _rigGpu.pending[0], last = batch[batch.length - 1];
+    if (!gl.getQueryParameter(last.q, gl.QUERY_RESULT_AVAILABLE)) break;
+    _rigGpu.pending.shift();
+    const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT);
+    for (const it of batch) {
+      if (!disjoint) profSub('gpu.' + it.label, gl.getQueryParameter(it.q, gl.QUERY_RESULT) / 1e6);
+      _rigGpu.free.push(it.q);
+    }
+  }
+  if (_rigGpu.pending.length > 6) {
+    for (const it of _rigGpu.pending.shift()) _rigGpu.free.push(it.q);
+  }
+  _rigGpu.frame = [];
+  _rigGpu.cur = _rigGpu.free.pop() || gl.createQuery();
+  gl.beginQuery(ext.TIME_ELAPSED_EXT, _rigGpu.cur);
+  return true;
+}
+function rigGpuMarkUnsafe(gl, label, last) {
+  const ext = _rigGpu.ext;
+  if (!ext || !_rigGpu.cur) return;
+  gl.endQuery(ext.TIME_ELAPSED_EXT);
+  _rigGpu.frame.push({ q: _rigGpu.cur, label });
+  _rigGpu.cur = null;
+  if (last) { _rigGpu.pending.push(_rigGpu.frame); _rigGpu.frame = []; return; }
+  _rigGpu.cur = _rigGpu.free.pop() || gl.createQuery();
+  gl.beginQuery(ext.TIME_ELAPSED_EXT, _rigGpu.cur);
+}
+// The trial alternates off/on/off/on for this many frames each and compares
+// each pair, so a fight that eases or flares while it runs cannot pass for the
+// rig's cost (one before/after comparison could, and turned the lights off on
+// a scene that ran just as fast with them). Stays off only if ON is at least
+// GLRIG_TRIAL_COST times OFF in both pairs.
+const GLRIG_TRIAL_PHASE = 45;
+const GLRIG_TRIAL_COST = 1.2;
+
 // Ray march budget for the directional pass. Steps grow geometrically, so 28
 // steps reach ~270x the first step's length: about 950 world units, which is a
 // tall crown's shadow under the lowest sun SUN_SHADOW_MAX allows. The march
@@ -64872,8 +68288,17 @@ function getGameGraphicsDiagnostics() {
     environment:{userAgent,isSecureContext:typeof isSecureContext==='boolean'?isSecureContext:null,
       url:safe(()=>location.href)||null,
       androidWebViewHint:typeof userAgent==='string'&&/Android/i.test(userAgent)?/\bwv\b|\bVersion\/4\.0.*\b(?:Chrome|Chromium)\//i.test(userAgent):null,verticality:typeof ElevatedTerrain!=='undefined'&&ElevatedTerrain&&typeof ElevatedTerrain.getDiagnostics==='function'?safe(()=>ElevatedTerrain.getDiagnostics(currentBiome,BIOME_ACTIVE&&currentLevel>=1&&currentLevel<=7)):null},
+    frame:FrameProf.report,
     lighting:{enabled:!!GLRig.on,ready:!!GLRig.ok,failure:GLRig.failure||'',
-      context:gameGraphicsContextInfo(GLRig.gl,GLRig.contextState)},
+      sizes:{rig:[GLRig.w|0,GLRig.h|0],light:[GLRig.lw|0,GLRig.lh|0],height:[GLRig.hcw|0,GLRig.hch|0],
+        gpuTimer:_rigGpu.ext===undefined?'not tried':_rigGpu.ext?'available':'unavailable'},
+      watchdog:{ms:+(GLRig.ms||0).toFixed(1),tier:GLRig.tier,lightTier:GLRig.lightTier,
+        lights:GLRig.lights?GLRig.lights.length:0,onTrial:!!GLRig.trial,
+        holdFrames:GLRig.holdOn|0,lastTrial:GLRig.lastTrial||null},
+      context:gameGraphicsContextInfo(GLRig.gl,GLRig.contextState),
+      fx:GLRig.fx?{ready:!!GLRig.fx.ok,enabled:!!(typeof RigFX!=='undefined'&&RigFX&&RigFX.enabled),
+        tier:GLRig.fx.gov?GLRig.fx.gov.tier:null,sheds:GLRig.fx.gov?GLRig.fx.gov.sheds:0,
+        liquids:GLRig.fx.liquids|0,rain:+(GLRig.fx.rain||0).toFixed(2),failure:GLRig.fx.failure||''}:null},
     characters:{enabled:!!(characters&&characters.enabled),ready:!!(characters&&characters.ready),
       failure:characters&&characters.failure||'',
       context:characterDetails&&characterDetails.context||gameGraphicsContextInfo(characters&&characters.gl),
@@ -64884,7 +68309,10 @@ function getGameGraphicsDiagnostics() {
         bufferCreates:characterDetails.bufferCreates,resizes:characterDetails.resizes,
         failures:characterDetails.failures,validationReadbacks:characterDetails.validationReadbacks,
         lastDrawMs:characterDetails.lastDrawMs,lastSubmitMs:characterDetails.lastSubmitMs,
-        lastCopyMs:characterDetails.lastCopyMs,timing:'CPU elapsed time; not GPU execution time'
+        lastCopyMs:characterDetails.lastCopyMs,timing:'CPU elapsed time; not GPU execution time',
+        batch:characterDetails.batch||null,batchedDraws:characterDetails.batchedDraws|0,
+        atlas:characterDetails.atlas?{...characterDetails.atlas,predicted:_player3DAtlasPredicted,countShift:_player3DAtlasShift,skips:{..._player3DAtlasSkips}}:null,
+        unbatchedDraws:characterDetails.unbatchedDraws|0,batchGeometries:characterDetails.batchGeometries|0
       }:null}
   };
 }
@@ -64911,6 +68339,10 @@ const GLRig = {
   lw: 0, lh: 0,       // the light/normal targets, at GLRIG_LIGHT_SCALE of w/h
   slow: 0,            // consecutive frames over budget
   fast: 0,
+  trial: null,        // {msOn, frames}: standing down on trial -- see GLRIG_TRIAL_FRAMES
+  lastTrial: null,    // the last trial's verdict, for the diagnostics report
+  holdOn: 0,          // frames left during which a trial cleared the rig: no stand-down
+  holdFor: 1800,      // the next clearance's length; doubles each time one is given
   resize: false,      // a tier change is pending; applied at the TOP of a frame
   lights: [],
   hgtXf: new Float32Array([1, 1, 0, 0]),   // screen uv -> height-buffer uv (glRigHgtWindow)
@@ -65380,7 +68812,10 @@ function glRigInit() {
       // that was just rendered if the drawing buffer is preserved. It costs a
       // copy the driver would otherwise skip, and it is the difference between
       // a lit frame and a black one on the browsers that clear eagerly.
-      preserveDrawingBuffer: true,
+      // ?rigpdb=0 tries it off: the canvas is never on the page and is read
+      // in the same frame it is drawn, which the spec says is enough, and the
+      // stress profile puts the copy back into the 2D canvas at 18 ms.
+      preserveDrawingBuffer: !(typeof location !== 'undefined' && /[?&]rigpdb=0\b/.test(location.search || '')),
       premultipliedAlpha: false,
       powerPreference: 'high-performance',
       failIfMajorPerformanceCaveat: false
@@ -65404,6 +68839,9 @@ function glRigInit() {
     GLRig.prog.light  = glRigProgram(gl, GLRIG_FS_LIGHT, 'light');
     GLRig.prog.comp   = glRigProgram(gl, GLRIG_FS_COMPOSITE, 'composite');
     for (const k in GLRig.prog) if (!GLRig.prog[k]) return glRigFail();
+    // Optional: reflections / atmosphere / liquids. A failure here leaves the
+    // rig exactly as it was -- see glRigFxInit().
+    glRigFxInit(gl);
 
     // One unit quad, one VAO, reused by every pass.
     GLRig.quad = gl.createBuffer();
@@ -65447,6 +68885,7 @@ function glRigInit() {
       gameGraphicsForgetContext(gl);GLRig.contextState = 'not-created';
       GLRig.ok = false;
       GLRig.prog = {}; GLRig.tex = {}; GLRig.fbo = {};
+      GLRig.fx = null;
       GLRig.w = GLRig.h = 0;
       glRigInit();
     }, false);
@@ -65586,6 +69025,8 @@ function celCityBlock(b) {
 // do when the rig is absent. Still one pass casting the sun, and twenty height
 // samples per pixel the phone no longer pays for. The rig keeps relief
 // shading, specular and every lamp shadow.
+// ?rigfigures=1 puts every figure back into the rig's height field as a disc.
+const GLRIG_FIGURE_DISCS = typeof location !== 'undefined' && /[?&]rigfigures=1\b/.test(location.search || '');
 function glRigOwnsSunShadows() {
   return GLRIG_OWN_SHADOWS && glRigActive() && BIOME_ACTIVE && !celScene();
 }
@@ -65618,6 +69059,7 @@ function glRigResize() {
   GLRig.fbo.normal = glRigTarget(gl, lw, lh);
   GLRig.fbo.light  = glRigTarget(gl, lw, lh);
   if (!GLRig.fbo.normal || !GLRig.fbo.light) { glRigFail(); return; }
+  glRigFxResize(gl, lw, lh);
 
   // The height field is low frequency -- masses, kerbs and benches, nothing
   // with an edge finer than a wall -- so it runs at half the rig's resolution.
@@ -66139,6 +69581,12 @@ function glRigPaintHeightInto(g, k, wet, mL, mT) {
     // their own offset oval instead.
     if (CHAR_AIRBORNE[c.eType]) return;
     if (!inView(c.x, c.y, 60)) return;
+    // Where the figure's own model casts its shadows -- the sun's in the comic
+    // scenes, every lamp's after dark (celFigureCast3D) -- a 17-high disc here
+    // only makes each lamp throw a second, blunt cylinder shadow of the same
+    // person on top of the real one. The disc stays where the rig still owns
+    // the sun shadows, and for any figure the model is not drawing.
+    if (!GLRIG_FIGURE_DISCS && (celScene() || currentLevel === 9) && player3DCastThisFrame(c)) return;
     const fallen=c.stunTimer>0?stunFall(c):0, stance=actorStancePose(c);
     glRigMat(g, CH*(1-fallen)*(1-stance.crouch*.35-stance.prone*.90)+2*fallen+groundElev(c.x,c.y,c._canyonZ),0.18+0.25*wet,
              stanceFacingAngle(c) / (Math.PI * 2));
@@ -66267,6 +69715,38 @@ function glRigClock() {
   // ~30 frames of smoothing. A budget that chatters reads as the lamps flicking
   // on and off, which is worse than simply having fewer of them.
   GLRig.ms += (dt - GLRig.ms) * 0.06;
+  if (GLRig.holdOn > 0) GLRig.holdOn--;
+  const tr = GLRig.trial;
+  if (tr) {
+    // Anything but our own stand-down (a lost context, a compile failure)
+    // ends the trial where it is.
+    if (GLRig.failure && GLRig.failure !== GLRIG_SHED_MSG) { GLRig.trial = null; return; }
+    tr.sums[tr.phase] += dt;
+    if (++tr.frames < GLRIG_TRIAL_PHASE) return;
+    tr.frames = 0; tr.phase++;
+    if (tr.phase < 4) {
+      const on = tr.phase % 2 === 1;            // off, ON, off, ON
+      GLRig.on = on; GLRig.failure = on ? '' : GLRIG_SHED_MSG;
+      return;
+    }
+    GLRig.trial = null;
+    const N = GLRIG_TRIAL_PHASE, r = (v) => +v.toFixed(1);
+    const off1 = tr.sums[0] / N, on1 = tr.sums[1] / N, off2 = tr.sums[2] / N, on2 = tr.sums[3] / N;
+    // The rig is the cost only if it is clearly slower in BOTH pairs: a fight
+    // easing off (or flaring up) during the trial moves one pair, not both.
+    const costly = on1 >= off1 * GLRIG_TRIAL_COST && on2 >= off2 * GLRIG_TRIAL_COST;
+    GLRig.lastTrial = { msOn: r((on1 + on2) / 2), msOff: r((off1 + off2) / 2),
+                        pairs: [[r(off1), r(on1)], [r(off2), r(on2)]],
+                        verdict: costly ? 'rig was the cost: stays off' : 'rig not the cost: back on' };
+    if (costly) { GLRig.on = false; GLRig.failure = GLRIG_SHED_MSG; }
+    else {
+      GLRig.on = true; GLRig.failure = '';
+      GLRig.slow = 0; GLRig.fast = 0;
+      GLRig.holdOn = GLRig.holdFor;
+      GLRig.holdFor = Math.min(GLRig.holdFor * 2, 28800);
+    }
+    return;
+  }
   if (!GLRig.ok || GLRig.on || GLRig.failure !== GLRIG_SHED_MSG) return;
   // It only ever stands down after exhausting every tier, so it is already at
   // the cheapest settings and can come back without reallocating anything.
@@ -66283,6 +69763,9 @@ function glRigClock() {
 }
 
 function glRigWatchdog() {
+  // ?rigsync=1 is a measuring mode that slows every frame on purpose: the rig
+  // must stay on, at whatever tier it is, or there is nothing to measure.
+  if (_glRigSync || _glRigKeep || GLRig.trial) return;   // a trial runs itself
   const dt = (typeof deltaTime === 'number' && deltaTime > 0) ? deltaTime : 16;
   // WEIGHTED BY HOW LONG THE FRAME TOOK, NOT COUNTED. Frames were the wrong
   // unit: at twelve frames a second, ninety "slow frames" is seven and a half
@@ -66304,13 +69787,285 @@ function glRigWatchdog() {
     if (GLRig.lightTier < GLRIG_LIGHT_TIERS.length - 1 &&
         GLRig.lights.length > GLRIG_LIGHTS_MIN) GLRig.lightTier++;
     else if (GLRig.tier < GLRIG_SCALES.length - 1) { GLRig.tier++; GLRig.resize = true; }
-    else { GLRig.on = false; GLRig.failure = GLRIG_SHED_MSG; }
+    // A recent trial found the frame is slow for reasons the rig is not:
+    // switching it off again would only cost the picture.
+    else if (GLRig.holdOn > 0) { /* stay on at the cheapest tier */ }
+    else {
+      GLRig.on = false; GLRig.failure = GLRIG_SHED_MSG;
+      GLRig.trial = { phase: 0, frames: 0, sums: [0, 0, 0, 0] };
+    }
   } else if (GLRig.fast > 600) {
     GLRig.fast = 0;
     // ...and back up in the reverse order, so resolution returns before the
     // last of the lights do.
     if (GLRig.tier > 0) { GLRig.tier--; GLRig.resize = true; }
     else if (GLRig.lightTier > 0) GLRig.lightTier--;
+  }
+}
+
+// --- reflections, atmosphere and liquids (rig-fx.js) -----------------------
+//
+// Everything optional lives on GLRig.fx and nothing in the base rig depends on
+// it: if rig-fx.js is missing, a program fails to compile, or the governor has
+// shed it, glRigFxComposite() returns false and the rig composites exactly as
+// it did before FX existed. See rig-fx.js for the technique.
+const _glFxTerms = {};
+const _glFxWeatherTerms = { golden: 0, night: 0, weather: null, rain: 0, biome: 0 };
+const _glFxEnv = { camX: 0, camY: 0, zoom: 1, k: 1, view: { l: 0, r: 0, t: 0, b: 0 },
+                   rowSize: 1200, buildings: null, bloodLayers: [], pools: [], puddles: [] };
+const _glFxLayerPool = [], _glFxPoolPool = [], _glFxPuddlePool = [];
+
+function glRigFxInit(gl) {
+  GLRig.fx = null;
+  if (typeof RigFX === 'undefined' || !RigFX) return false;
+  // glRigProgram() reports into GLRig.failure, which is the BASE rig's health
+  // line. An FX shader that will not compile must not mark the rig as broken.
+  const keep = GLRig.failure;
+  const fx = { ok: false, failure: '', prog: {}, refl: null, liqTex: null,
+               maskCanvas: null, mask: null, scratchCanvas: null, scratch: null,
+               mw: 0, mh: 0, maskLive: false, liquids: 0, rain: 0, time: 0,
+               errors: 0, retryIn: 0,
+               gov: RigFX.createGovernor(0) };
+  try {
+    fx.prog.refl = glRigProgram(gl, RigFX.FS_REFLECT, 'fx.reflect');
+    fx.prog.comp = glRigProgram(gl, RigFX.FS_COMPOSITE, 'fx.composite');
+    if (!fx.prog.refl || !fx.prog.comp) {
+      fx.failure = GLRig.failure || 'fx: program failed';
+      GLRig.failure = keep;
+      GLRig.fx = fx;
+      return false;
+    }
+    fx.liqTex = glRigTexture(gl, 16, 16);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    fx.ok = true;
+  } catch (err) {
+    fx.failure = 'fx: ' + (err && err.message ? err.message : err);
+    GLRig.failure = keep;
+  }
+  GLRig.fx = fx;
+  return fx.ok;
+}
+
+// The reflection target follows the light buffer's size; the light buffer
+// itself gains a mip chain, which is what the atmosphere reads its blurred
+// in-scatter from.
+function glRigFxResize(gl, lw, lh) {
+  const fx = GLRig.fx;
+  if (!fx || !fx.ok) return;
+  try {
+    if (fx.refl) { gl.deleteFramebuffer(fx.refl.fbo); gl.deleteTexture(fx.refl.tex); fx.refl = null; }
+    fx.refl = glRigTarget(gl, lw, lh);
+    if (!fx.refl) { fx.ok = false; fx.failure = 'fx: reflection target'; GLRig.failure = ''; return; }
+    gl.bindTexture(gl.TEXTURE_2D, GLRig.fbo.light.tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    GLRig.boundTex.length = 0;
+  } catch (err) {
+    fx.ok = false; fx.failure = 'fx: ' + (err && err.message ? err.message : err);
+  }
+}
+
+// Paints the R/G/B liquid mask for this frame. Returns how many liquid
+// features are on screen; 0 means nothing to shade.
+function glRigFxPaintMask(fx) {
+  const ms = RigFX.maskSize(width, height);
+  if (!fx.maskCanvas || fx.mw !== ms.w || fx.mh !== ms.h) {
+    if (!fx.maskCanvas) {
+      fx.maskCanvas = document.createElement('canvas');
+      fx.scratchCanvas = document.createElement('canvas');
+    }
+    fx.maskCanvas.width = fx.scratchCanvas.width = ms.w;
+    fx.maskCanvas.height = fx.scratchCanvas.height = ms.h;
+    fx.mask = fx.maskCanvas.getContext('2d');
+    fx.scratch = fx.scratchCanvas.getContext('2d');
+    fx.mw = ms.w; fx.mh = ms.h;
+    fx.maskLive = true;   // force one upload at the new size
+  }
+  if (!fx.mask || !fx.scratch) return 0;
+
+  const env = _glFxEnv;
+  env.camX = camX; env.camY = camY; env.zoom = zoom; env.k = fx.mw / width;
+  env.view.l = viewLeft; env.view.r = viewRight; env.view.t = viewTop; env.view.b = viewBottom;
+  env.rowSize = typeof CHUNK_W === 'number' ? CHUNK_W : 1200;
+  env.buildings = activeBuildings;
+
+  // Floor and body blood surfaces in view (the same cull drawBloodLayer() uses).
+  const layers = env.bloodLayers; layers.length = 0;
+  if (typeof bloodChunks !== 'undefined' && bloodChunks) {
+    for (const key in bloodChunks) {
+      const e = bloodChunks[key];
+      if (!e || !e.pg || key.charCodeAt(key.length - 1) === 83) continue;   // ',S': char is not liquid
+      const c = key.split(',');
+      const wx = parseInt(c[0]) * CHUNK_SIZE + e.bx, wy = parseInt(c[1]) * CHUNK_SIZE + e.by;
+      const w = e.pg.width, h = e.pg.height;
+      if (wx > viewRight || wx + w < viewLeft || wy > viewBottom || wy + h < viewTop) continue;
+      const img = e.pg.canvas || e.pg.elt;
+      if (!img) continue;
+      const L = _glFxLayerPool[layers.length] || (_glFxLayerPool[layers.length] = {});
+      L.img = img; L.x = wx; L.y = wy; L.w = w; L.h = h;
+      layers.push(L);
+    }
+  }
+  // Pools still spreading under bodies that have not been pressed into the
+  // ground yet -- they are painted live, not into a surface.
+  const pools = env.pools; pools.length = 0;
+  if (typeof corpses !== 'undefined' && corpses) {
+    for (const c of corpses) {
+      if (!c || !Number.isFinite(c.poolAge) || !inView(c.x, c.y, 80)) continue;
+      const pr = bloodPoolProgress(c.poolAge, c.blastBlood);
+      if (pr <= 0.01) continue;
+      const P = _glFxPoolPool[pools.length] || (_glFxPoolPool[pools.length] = {});
+      P.x = c.x; P.y = c.y; P.r = 26 * Math.sqrt(pr); P.a = Math.min(1, pr * 1.2);
+      pools.push(P);
+    }
+  }
+  const puddles = env.puddles; puddles.length = 0;
+  if (typeof waterPuddles !== 'undefined' && waterPuddles) {
+    for (const wp of waterPuddles) {
+      if (!wp || !inView(wp.x, wp.y, wp.r || 100)) continue;
+      const Q = _glFxPuddlePool[puddles.length] || (_glFxPuddlePool[puddles.length] = {});
+      Q.x = wp.x; Q.y = wp.y; Q.blobs = wp.blobs; Q.a = Math.min(1, Math.max(0, wp.life / 60)) * 0.85;
+      puddles.push(Q);
+    }
+  }
+  return RigFX.paintLiquidMask(fx.mask, fx.scratch, fx.mw, fx.mh, env);
+}
+
+function glRigFxComposite(gl, W, H, T) {
+  const fx = GLRig.fx;
+  if (!fx || !fx.ok || typeof RigFX === 'undefined' || !RigFX.enabled) return false;
+  const dt = (typeof deltaTime === 'number' && deltaTime > 0 && deltaTime < 250) ? deltaTime : 16.7;
+  // After a frame that threw, sit out a few seconds on the old composite and
+  // try again -- one bad frame must not cost the liquids for the session.
+  if (fx.retryIn > 0) { fx.retryIn--; return false; }
+  const Q = RigFX.TIERS[RigFX.govern(fx.gov, GLRig.ms, dt)];
+  if (!Q) return false;
+  try {
+    fx.time = (fx.time + dt / 1000) % 3600;
+    const kind = weather ? weather.kind : null;
+    fx.rain = RigFX.easeRain(fx.rain, T.underground ? 0 : RigFX.rainTarget(kind, isRaining), dt);
+    const rain = fx.rain;
+
+    // --- liquid mask --------------------------------------------------------
+    const n = glRigFxPaintMask(fx);
+    fx.liquids = n;
+    if (n > 0 || fx.maskLive) {
+      // An empty mask is uploaded once, so a stale frame of water cannot
+      // linger in the texture the reflection pass reads.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(gl.TEXTURE_2D, fx.liqTex);
+      GLRig.boundTex[7] = fx.liqTex;
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+      glRigUploadCanvas(gl, fx.liqTex, fx.maskCanvas);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      fx.maskLive = n > 0;
+    }
+
+    // Blurred light for in-scatter. The light target is finished by now.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, GLRig.fbo.light.tex);
+    GLRig.boundTex[6] = GLRig.fbo.light.tex;
+    gl.generateMipmap(gl.TEXTURE_2D);
+
+    const def = T.def;
+    const golden = T.underground ? 0 : goldenHour();
+    const skyC = T.underground ? [0.02, 0.02, 0.03] : RigFX.skyReflection(def ? def.sky : null, T.day, golden);
+    const viewW = width / zoom, viewH = height / zoom;
+
+    // --- reflections --------------------------------------------------------
+    let reflOn = 0;
+    if (Q.refl && (n > 0 || rain > 0.01)) {
+      const p = fx.prog.refl;
+      gl.useProgram(p);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fx.refl.fbo);
+      gl.viewport(0, 0, fx.refl.w, fx.refl.h);
+      glRigBindTex(gl, p, 'uDiffuse', 0, GLRig.tex.diffuse);
+      glRigBindHgt(gl, p);
+      glRigBindTex(gl, p, 'uLight', 6, GLRig.fbo.light.tex);
+      glRigBindTex(gl, p, 'uLiq', 7, fx.liqTex);
+      gl.uniform1f(p._u.uHeightMax, T.heightRange);
+      gl.uniform3f(p._u.uLean, MASS_LEAN * zoom / width, MASS_LEAN * zoom / height, MASS_TILT * zoom / height);
+      gl.uniform3f(p._u.uSky, skyC[0], skyC[1], skyC[2]);
+      const cl = RigFX.cloudReflection(skyC, T.day);
+      gl.uniform3f(p._u.uCloud, cl[0], cl[1], cl[2]);
+      const cover = def && def.climate ? Math.min(0.95, (def.climate.cloud || 0) + 0.5 * rain) : 0;
+      gl.uniform1f(p._u.uCloudCover, T.underground ? 0 : cover);
+      gl.uniform1f(p._u.uRain, rain);
+      gl.uniform2f(p._u.uCam, camX, camY);
+      gl.uniform2f(p._u.uView, viewW, viewH);
+      gl.uniform1f(p._u.uTime, fx.time);
+      gl.uniform1f(p._u.uSteps, Q.steps);
+      gl.uniform1f(p._u.uStep0, Q.step0);
+      gl.uniform1f(p._u.uGrow, Q.grow);
+      glRigDraw(gl, p, GLRIG_FULL);
+      reflOn = 1;
+    }
+
+    // --- composite ----------------------------------------------------------
+    const p = fx.prog.comp;
+    gl.useProgram(p);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, W, H);
+    glRigBindTex(gl, p, 'uDiffuse', 0, GLRig.tex.diffuse);
+    glRigBindHgt(gl, p);
+    glRigBindTex(gl, p, 'uLight', 6, GLRig.fbo.light.tex);
+    glRigBindTex(gl, p, 'uLiq', 7, fx.liqTex);
+    glRigBindTex(gl, p, 'uRefl', 8, fx.refl.tex);
+    const fog = T.fog;
+    gl.uniform1f(p._u.uHeightMax, T.heightRange);
+    gl.uniform3f(p._u.uHaze, fog ? fog[0] / 255 : 0, fog ? fog[1] / 255 : 0, fog ? fog[2] / 255 : 0);
+    gl.uniform1f(p._u.uHazeA, T.hazeA);
+    gl.uniform1f(p._u.uVignette, T.vignette);
+    gl.uniform1f(p._u.uLiqOn, n > 0 ? 1 : 0);
+    gl.uniform1f(p._u.uReflOn, reflOn);
+    gl.uniform2f(p._u.uLiqTexel, 1 / fx.mw, 1 / fx.mh);
+    gl.uniform2f(p._u.uCam, camX, camY);
+    gl.uniform2f(p._u.uView, viewW, viewH);
+    gl.uniform1f(p._u.uTime, fx.time);
+    gl.uniform1f(p._u.uRain, rain);
+    gl.uniform3f(p._u.uSunDir, T.sunX, T.sunY, T.sunZ);
+    gl.uniform3f(p._u.uSunCol, T.sunR, T.sunG, T.sunB);
+    gl.uniform1f(p._u.uSunFlat, T.sunFlat);
+    gl.uniform1f(p._u.uAmbS, T.ambS);
+    gl.uniform3f(p._u.uSky, skyC[0], skyC[1], skyC[2]);
+    gl.uniform2f(p._u.uShadowUV, T.shadowU, T.shadowV);
+    gl.uniform1f(p._u.uShaftLen, T.underground ? 0 : 70);
+    gl.uniform1f(p._u.uAtmosTaps, Q.taps);
+    const tint = RigFX.airTint(fog, def ? def.sky : null);
+    gl.uniform3f(p._u.uAirTint, tint[0], tint[1], tint[2]);
+    const wo = _glFxWeatherTerms;
+    wo.golden = golden; wo.night = T.night; wo.weather = kind; wo.rain = rain; wo.biome = currentBiome;
+    gl.uniform1f(p._u.uAir, T.underground ? 0.03 : RigFX.airDensity(wo));
+    let mist = 0, mistTop = 0;
+    if (Q.mist && !T.underground) {
+      mist = RigFX.mistStrength(wo);
+      const cx = camX + viewW * 0.5, cy = camY + viewH * 0.5;
+      const g0 = (BIOME_ACTIVE && typeof groundElev === 'function') ? groundElev(cx, cy) : 0;
+      mistTop = (Number.isFinite(g0) ? g0 : 0) - glRigHeightOrigin() + 6;
+    }
+    gl.uniform1f(p._u.uMist, mist);
+    gl.uniform1f(p._u.uMistTop, mistTop);
+    gl.uniform1f(p._u.uMistDepth, 60);
+    gl.uniform1f(p._u.uNight, T.night);
+    // Stick City and Sector 2 keep no pale air veil at any hour: only lamp
+    // light glows in their air. Elsewhere the day's haze fades into the
+    // night's glow as it always did.
+    gl.uniform1f(p._u.uAirVeil, currentBiome === 1 || currentBiome === 2 ? 0 : 1 - T.night);
+    glRigDraw(gl, p, GLRIG_FULL);
+    fx.errors = 0;
+    return true;
+  } catch (err) {
+    fx.failure = 'fx: ' + (err && err.message ? err.message : err);
+    fx.errors = (fx.errors | 0) + 1;
+    // Something that throws every time is a bug, not a hiccup: give up.
+    if (fx.errors >= 5) fx.ok = false;
+    else fx.retryIn = 180;
+    return false;
   }
 }
 
@@ -66335,9 +70090,24 @@ function glRigFrame() {
   // the final composite is full size.
   const LW = GLRig.lw || W, LH = GLRig.lh || H;
 
+  // Per-stage timing for the frame profiler (rig.* subsections). The CPU
+  // side of these stages is small; what they cost is GPU and cross-context
+  // copies, which land wherever the browser next has to wait. ?rigsync=1 makes
+  // the rig wait for the GPU after every stage (gl.finish), so each stage is
+  // charged its own cost -- the frame gets slower, the breakdown honest.
+  let _rt = FrameProf.live ? _profNow() : 0;
+  const _gpuT = _rt && !_glRigSync ? rigGpuStart(gl) : false;
+  const rigMark = (name) => {
+    if (!_rt) return;
+    if (_gpuT) rigGpuMark(gl, name, name === 'composite');
+    if (_glRigSync) gl.finish();
+    const t = _profNow(); profSub('rig.' + name, t - _rt); _rt = t;
+  };
   try {
     // --- G-buffer -----------------------------------------------------------
+    if (_rt && _glRigSync) { gl.finish(); _rt = _profNow(); }
     glRigPaintHeight();
+    rigMark('paintHeight');
 
     gl.bindVertexArray(GLRig.vao);
     gl.disable(gl.DEPTH_TEST);
@@ -66351,11 +70121,13 @@ function glRigFrame() {
     gl.bindTexture(gl.TEXTURE_2D, GLRig.tex.diffuse);
     glRigUploadCanvas(gl, GLRig.tex.diffuse, GLRig.host);
     GLRig.boundTex[0] = GLRig.tex.diffuse;
+    rigMark('uploadFrame');
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, GLRig.tex.height);
     glRigUploadCanvas(gl, GLRig.tex.height, GLRig.hgt.canvas || GLRig.hgt.elt);
     GLRig.boundTex[1] = GLRig.tex.height;
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    rigMark('uploadHeight');
 
     // --- scene terms --------------------------------------------------------
     const underground = currentLevel === 9;
@@ -66397,6 +70169,7 @@ function glRigFrame() {
     gl.uniform1f(p._u.uRelief, relief);
     gl.uniform1f(p._u.uAtlasMix, GLRig.atlasMix || 0);
     glRigDraw(gl, p, GLRIG_FULL);
+    rigMark('normal');
 
     // --- pass 2: ambient + sun, with the heightmap ray march ----------------
     p = GLRig.prog.sun;
@@ -66462,6 +70235,7 @@ function glRigFrame() {
     gl.uniform1f(p._u.uSpec, 0.85 * key * (0.35 + 0.65 * sh));
     gl.uniform1f(p._u.uShine, 26);
     glRigDraw(gl, p, GLRIG_FULL);
+    rigMark('sun');
 
     // --- pass 3: batched local lights (shadow-capped polar + single-bind composite) ---
     const lights = glRigGatherLights();
@@ -66599,19 +70373,36 @@ function glRigFrame() {
     }
 
     // --- pass 4: composite --------------------------------------------------
-    p = GLRig.prog.comp;
-    gl.useProgram(p);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, W, H);
-    glRigBindTex(gl, p, 'uDiffuse', 0, GLRig.tex.diffuse);
-    glRigBindTex(gl, p, 'uLight', 6, GLRig.fbo.light.tex);
     // Haze folded in here rather than run as its own full-screen pass, exactly
     // as drawLightPass() does it -- one composite instead of two.
+    rigMark('lamps');
     const hazeA = fog ? (fog[3] / 255) * (0.34 + 0.66 * night) : 0;
-    gl.uniform3f(p._u.uHaze, fog ? fog[0] / 255 : 0, fog ? fog[1] / 255 : 0, fog ? fog[2] / 255 : 0);
-    gl.uniform1f(p._u.uHazeA, hazeA);
-    gl.uniform1f(p._u.uVignette, (underground ? .12 : .26) * night);
-    glRigDraw(gl, p, GLRIG_FULL);
+    const vignette = (underground ? .12 : .26) * night;
+
+    // The FX composite (reflections, liquids, atmosphere) gets first refusal.
+    // It hands back false whenever it is off, shed by its frame-time governor
+    // or broken, and the rig's own composite below then runs exactly as it
+    // always did.
+    const T = _glFxTerms;
+    T.sunX = Lx / Lm; T.sunY = Ly / Lm; T.sunZ = Lz;
+    T.sunR = sc[0] / 255 / scL; T.sunG = sc[1] / 255 / scL; T.sunB = sc[2] / 255 / scL;
+    T.sunFlat = sunPow * Lz; T.ambS = ambScalar;
+    T.shadowU = -marchU / slope; T.shadowV = -marchV / slope;
+    T.heightRange = heightRange; T.night = night; T.day = d;
+    T.fog = fog; T.hazeA = hazeA; T.vignette = vignette;
+    T.def = def0; T.underground = underground;
+    if (!glRigFxComposite(gl, W, H, T)) {
+      p = GLRig.prog.comp;
+      gl.useProgram(p);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, W, H);
+      glRigBindTex(gl, p, 'uDiffuse', 0, GLRig.tex.diffuse);
+      glRigBindTex(gl, p, 'uLight', 6, GLRig.fbo.light.tex);
+      gl.uniform3f(p._u.uHaze, fog ? fog[0] / 255 : 0, fog ? fog[1] / 255 : 0, fog ? fog[2] / 255 : 0);
+      gl.uniform1f(p._u.uHazeA, hazeA);
+      gl.uniform1f(p._u.uVignette, vignette);
+      glRigDraw(gl, p, GLRIG_FULL);
+    }
 
     gl.bindVertexArray(null);
 
@@ -66619,6 +70410,7 @@ function glRigFrame() {
     // Not onto the page. Everything after this line in draw() -- the HUD, the
     // sticks, the cutscene bars -- is painted on the p5 canvas, and a GL canvas
     // stacked on top of it would bury all of them.
+    rigMark('composite');
     const ctx = drawingContext;
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
@@ -66626,6 +70418,8 @@ function glRigFrame() {
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(GLRig.canvas, 0, 0, width, height);
     ctx.restore();
+    if (_rt && _glRigSync && typeof ctx.getImageData === 'function') ctx.getImageData(0, 0, 1, 1);
+    rigMark('blitBack');
 
     // The rig has taken the haze, so drawBiomeScreenLayer() must not lay it
     // down a second time. Same contract drawLightPass() has with that pass.
@@ -68049,6 +71843,37 @@ const STEALTH_PERCEPTION=Object.freeze({range:680,instantRange:300,halfCone:Math
   coverProbeMs:650,coverProbeRadius:190,coverProbeNodes:3,coverRouteMs:2200,coverProbeClearance:26,
   investigateSpeed:3.6,searchSpeed:3.2,turnRate:18,turnResponseMs:35});
 const RED_MESA_STEALTH=STEALTH_PERCEPTION; // Existing encounter tuning compatibility.
+// NO RADIO. A guard who spots the player, or hears enough to be sure, is
+// alerted himself; nobody else is told. The rest find the player the way he
+// did -- by seeing him, or by hearing the shooting, the footsteps, the rounds
+// hitting the walls -- so a sighting brings one man, not the whole district
+// onto the screen. ?radio=1 restores the old report that put every guard on
+// the level onto the spotter's mark at once.
+const STEALTH_RADIO=typeof location!=='undefined'&&/[?&]radio=1\b/.test(location.search||'');
+const STEALTH_EAR_ALERT=typeof location!=='undefined'&&/[?&]earalert=1\b/.test(location.search||'');
+// SPOTTED MEANS EYES ON HIM. Whether hostile `e` can see the player right now:
+// a perceiving guard's own sight, otherwise the combat AI's line of sight to
+// the player. An alert guard hunting a sound, or a soldier sent after the
+// player's gunfire, has not spotted anyone.
+// THE UNDERCITY'S PISTOL WOMEN KEEP THEIR SENSES. Level 2's own FEMALE_PISTOL
+// hostiles use the perception AI -- sight, hearing, investigating, no radio --
+// even once an NM-0 ambush is on. They are not ordered into the chase with
+// the ambush and are never given the player's live position: they find him
+// by seeing him or hearing him, like any guard. The ambush's own soldiers are
+// unchanged. ?fpsenses=0 restores the old ambush behaviour for them.
+const STEALTH_FP_SENSES=!(typeof location!=='undefined'&&/[?&]fpsenses=0\b/.test(location.search||''));
+function stealthKeepsPerception(e){
+  return STEALTH_FP_SENSES&&!!e&&currentLevel===2&&e.eType==='FEMALE_PISTOL'&&!e.isAmbush&&!e.isFriendly;
+}
+function enemyEyesOnPlayer(e){
+  if(!e||!player||e.dead||!(e.hp>0)||e.isFriendly||e.isNeutral)return false;
+  // A body holding a Stick City front skips the combat AI; its sight is checked
+  // when it hands over, so a stale answer from before must not count.
+  if(e.nm0Front!==undefined&&!e.nm0Press&&!e.nm0Heard)return false;
+  const s=e.stealthPerception||e.redMesaStealth;
+  if(s&&stealthPerceptionActor(e))return !!s.visible&&s.target===player;
+  return !!e.cachedCanSee&&e.cachedTargetActor===player;
+}
 let _redMesaNoise={frame:-1,clock:0,events:[],nextId:1,alarm:null,alarmId:0,alarmFrame:-1,alarmAt:-100,x:null,y:null,stride:0,framePlayer:null,lightFrame:-1,light:.5,level:currentLevel};
 // Common human perception: ordinary patrols keep their native routes and
 // confirmed alerts reuse native combat. Scripted battles and special AI own
@@ -68058,13 +71883,16 @@ function stealthPerceptionContext(){
     !isPaused&&!killcamMode&&!inStoryIntro&&!inStoryRoom&&!inTownCutscene&&!inFarmCutscene&&
     !inFarmPostCutscene&&!inFortCutscene&&!inPostAmbushCutscene&&!inLvl4Cutscene&&
     !inWorldBuildingMenu&&!inTravelMenu&&!inUpgradeMenu&&!inDarchonCall&&
-    !nm0AmbushActive&&!farmAmbushActive&&!window.inNM0SecretOverlay&&
+    (!nm0AmbushActive||currentLevel===2)&&!farmAmbushActive&&!window.inNM0SecretOverlay&&
     !(typeof frontierSaloonIsInside==='function'&&frontierSaloonIsInside());
 }
 function stealthPerceptionActor(e){
   if(!e||e.isPlayer||e.isFriendly||e.isNeutral||e.isUnarmed||e.isCoward||e.isAmbush||
     e.dead||!(e.hp>0)||e.isNM0Scientist||e._boxingWorldManaged||
     e.eType==='DAD'||e.eType==='SIA'||!actorCanUseStances(e)||!stealthPerceptionContext())return false;
+  // Through an NM-0 ambush only the Undercity's own pistol women keep their
+  // senses (stealthKeepsPerception); everyone else fights it the old way.
+  if(nm0AmbushActive&&!stealthKeepsPerception(e))return false;
   // Existing grudges and escort fighting must continue to use the real ally
   // or NPC target. Stealth governs detection of the player, not faction combat.
   if(e.aggroTarget&&e.aggroTarget!==player&&!e.aggroTarget.dead&&e.aggroTarget.hp>0)return false;
@@ -68130,7 +71958,7 @@ function stealthUpdateNoise(dt=deltaTime){
   if(_redMesaNoise.frame===frameCount)return;
   const n=_redMesaNoise;n.frame=frameCount;n.clock+=Math.min(100,Math.max(0,dt||1000/60));
   for(let i=n.events.length-1;i>=0;i--)if(n.clock-n.events[i].at>STEALTH_PERCEPTION.noiseTtlMs)n.events.splice(i,1);
-  stealthDispatchAlarm(n.alarm);
+  if(STEALTH_RADIO)stealthDispatchAlarm(n.alarm);
   const dashing=!!(player.dashTimer>0),diving=proneDivePoseActive(player);
   if((dashing&&!n.dashing||diving&&!n.diving)&&n.rollFrame!==frameCount)stealthRollNoise(player);
   n.dashing=dashing;n.diving=diving;
@@ -68179,12 +72007,18 @@ function stealthHearNoise(e,s,dt){
     if(perceived<STEALTH_PERCEPTION.noiseMinAudible)continue;
     const distance=Math.hypot(event.x-e.x,event.y-e.y);
     if(s.phase==='ALERT'){
-      if(s.visible||n.alarm&&(event.at<n.alarm.at||event.at===n.alarm.at&&(!n.alarm.noiseId||event.id<n.alarm.noiseId)))continue;
+      // A newer sound moves this guard's own mark (or, on the radio, the
+      // shared one) -- an older one tells him nothing he does not know.
+      const mark=STEALTH_RADIO?n.alarm:s.alarm;
+      if(s.visible||mark&&(event.at<mark.at||event.at===mark.at&&(!mark.noiseId||event.id<mark.noiseId)))continue;
       stealthAlert(e,event.x,event.y,event.at,event.id);
     }else{
       const gain=event.kind==='SHOT'?STEALTH_PERCEPTION.noiseShotGain:event.kind==='ROLL'?STEALTH_PERCEPTION.noiseRollGain:
         event.kind==='IMPACT'?STEALTH_PERCEPTION.noiseImpactGain:STEALTH_PERCEPTION.noiseRunGain;
-      s.suspicion=Math.min(1,s.suspicion+Math.min(.8,gain*perceived));
+      // A sound is somewhere to go and look, never a sighting: hearing alone
+      // stops short of the alert, which takes eyes on the player. (?earalert=1
+      // lets enough noise raise it, as before.)
+      s.suspicion=Math.min(STEALTH_EAR_ALERT?1:.95,s.suspicion+Math.min(.8,gain*perceived));
       s.goalX=event.x;s.goalY=event.y;s.searchFacing=null;s.waitMs=STEALTH_PERCEPTION.curiousMs;
       if(s.suspicion>=1)stealthAlert(e,event.x,event.y,event.at,event.id);
       else if(s.phase==='PATROL'||s.phase==='SEARCH')stealthEnterPhase(e,'CURIOUS');
@@ -68316,7 +72150,7 @@ function stealthSearchLastContact(e,s){
 }
 function stealthAcceptAlarm(e,alarm){
   const s=stealthPerceptionState(e);stealthEnterPhase(e,'ALERT');s.suspicion=1;
-  s.alarmId=alarm.id;s.contactAt=alarm.at;s.lostMs=Math.max(0,_redMesaNoise.clock-alarm.at);
+  s.alarm=alarm;s.alarmId=alarm.id;s.contactAt=alarm.at;s.lostMs=Math.max(0,_redMesaNoise.clock-alarm.at);
   e.lastKnownX=s.goalX=alarm.x;e.lastKnownY=s.goalY=alarm.y;
   e.loseSightTimer=Math.max(1,(STEALTH_PERCEPTION.loseMs-s.lostMs)/16.67);
   // A report shares a confirmed position, never another guard's visibility.
@@ -68343,7 +72177,7 @@ function stealthAlert(e,x,y,at=_redMesaNoise.clock,noiseId=0){
   const alarm=previous&&previous.at===at&&previous.x===x&&previous.y===y&&previous.shovelDepth===depth&&previous.noiseId===noiseId?previous:
     (n.alarm={id:++n.alarmId,x,y,at,noiseId,shovelLevel:currentLevel,shovelDepth:depth});
   stealthAcceptAlarm(e,alarm);
-  stealthDispatchAlarm(alarm,broadcast);
+  if(STEALTH_RADIO)stealthDispatchAlarm(alarm,broadcast);
 }
 function stealthCloseSight(e,target,knownLayer=null){
   const dx=target.x-e.x,dy=target.y-e.y;
@@ -68478,7 +72312,7 @@ function stealthUpdateEnemy(e,spd=1){
   const target=e.aggroTarget&&e.aggroTarget.hp>0&&!e.aggroTarget.dead?e.aggroTarget:player;
   s.target=target;
   const alarm=n.alarm;
-  if(alarm&&s.alarmId!==alarm.id&&n.clock-alarm.at<STEALTH_PERCEPTION.loseMs&&shovelSameLayer(e,alarm))stealthAcceptAlarm(e,alarm);
+  if(STEALTH_RADIO&&alarm&&s.alarmId!==alarm.id&&n.clock-alarm.at<STEALTH_PERCEPTION.loseMs&&shovelSameLayer(e,alarm))stealthAcceptAlarm(e,alarm);
   if(!Number.isFinite(s.contactAt))s.contactAt=n.clock-Math.max(0,s.lostMs);
   // AI culling or stun must not pause combat memory while world time advances.
   if(s.phase==='ALERT'&&n.clock-s.contactAt>=STEALTH_PERCEPTION.loseMs)stealthSearchLastContact(e,s);
@@ -68653,8 +72487,8 @@ function redMesaUpdateEnemy(e,spd=1){return redMesaStealthActor(e)?stealthUpdate
 //     with zero per-frame allocations.
 // ============================================================================
 const HUD_HEAD_FRAME_SIZE = 128;
-const HUD_HEAD_STATE_COUNT = 7;
-const HUD_HEAD_DEFAULT_VARIANTS = 3;
+const HUD_HEAD_STATE_COUNT = 19;
+const HUD_HEAD_DEFAULT_VARIANTS = 5;
 const HUD_HEAD_DEFAULT_FRAMES = 4;
 const HUD_HEAD_MAX_VARIANTS = 8;
 const HUD_HEAD_STATE = {
@@ -68664,13 +72498,25 @@ const HUD_HEAD_STATE = {
   ALERT: 3,
   COMBAT: 4,
   HURT: 5,
-  CRITICAL: 6
+  CRITICAL: 6,
+  VICTORY: 7,
+  SPRINT: 8,
+  RELOAD: 9,
+  STUNNED: 10,
+  HEAL: 11,
+  TAKEDOWN: 12,
+  DEADEYE: 13,
+  RAMPAGE: 14,
+  BOXING: 15,
+  MOUNTED: 16,
+  EXCAVATE: 17,
+  DREAD: 18
 };
-const HUD_HEAD_STATE_NAMES = ['idle', 'stealth', 'suspicious', 'alert', 'combat', 'hurt', 'critical'];
+const HUD_HEAD_STATE_NAMES = ['idle', 'stealth', 'suspicious', 'alert', 'combat', 'hurt', 'critical', 'victory', 'sprint', 'reload', 'stunned', 'heal', 'takedown', 'deadeye', 'rampage', 'boxing', 'mounted', 'excavate', 'dread'];
 // Per-state randomized hold intervals between clips (ms) & clip frame cadence (ms).
-const HUD_HEAD_HOLD_MIN_MS = new Int16Array([1400, 1100, 650, 350, 300, 180, 500]);
-const HUD_HEAD_HOLD_MAX_MS = new Int16Array([3400, 2600, 1500, 900, 800, 420, 1200]);
-const HUD_HEAD_FRAME_MS    = new Int16Array([130, 120, 105, 85, 80, 70, 115]);
+const HUD_HEAD_HOLD_MIN_MS = new Int16Array([1400, 1100, 650, 350, 300, 180, 500, 420, 550, 380, 240, 440, 280, 360, 260, 320, 480, 380, 340]);
+const HUD_HEAD_HOLD_MAX_MS = new Int16Array([3400, 2600, 1500, 900, 800, 420, 1200, 950, 1300, 860, 540, 980, 620, 820, 580, 740, 1100, 880, 780]);
+const HUD_HEAD_FRAME_MS    = new Int16Array([130, 120, 105, 85, 80, 70, 115, 95, 90, 85, 80, 95, 75, 85, 70, 78, 88, 84, 80]);
 
 // Pre-allocated HUD color tuples & panel/bar options (zero per-frame allocations).
 const _HUD_COL_ALERT    = [255, 78, 88];
@@ -68731,6 +72577,10 @@ const _hudHead = {
   prevSh: -1,
   hurtMs: 0,
   combatMs: 0,
+  victoryMs: 0,
+  healMs: 0,
+  takedownMs: 0,
+  prevKills: -1,
   hostileEngaged: false,
   lastLevel: null,
   lastUpdateFrame: -1,
@@ -68811,6 +72661,10 @@ function resetHudHeadState() {
   _hudHead.prevSh = -1;
   _hudHead.hurtMs = 0;
   _hudHead.combatMs = 0;
+  _hudHead.victoryMs = 0;
+  _hudHead.healMs = 0;
+  _hudHead.takedownMs = 0;
+  _hudHead.prevKills = -1;
   _hudHead.hostileEngaged = false;
   _hudHead.lastLevel = null;
   _hudHead.rng = 0x51a7c3d9;
@@ -68873,6 +72727,52 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     rimCol = '#e82438'; bgHi = '#330d14'; bgLo = '#0a0406';
     skinBase = '#d9a487'; skinMid = '#b67d64'; skinDark = '#824d3f'; skinHi = '#efc7b0';
     rimStrength = 0.7 + 0.3 * env;
+  } else if (stateIdx === 7) { // victory / kill hype
+    rimCol = '#54f2b2'; bgHi = '#133a2e'; bgLo = '#06120e';
+    skinBase = '#f2be96'; skinMid = '#d49a74'; skinDark = '#9e684c'; skinHi = '#ffebd4';
+    rimStrength = 0.96;
+  } else if (stateIdx === 8) { // sprint / adrenaline dash
+    rimCol = '#58d8ff'; bgHi = '#102e42'; bgLo = '#050e16';
+    rimStrength = 0.92;
+  } else if (stateIdx === 9) { // reload / tactical focus
+    rimCol = '#a67cff'; bgHi = '#22183c'; bgLo = '#090612';
+    rimStrength = 0.92;
+  } else if (stateIdx === 10) { // stunned / dazed
+    rimCol = '#ffe054'; bgHi = '#3a3010'; bgLo = '#100c04';
+    skinBase = '#e2b692'; skinMid = '#c2906c'; skinDark = '#8e5c42'; skinHi = '#f7dec8';
+    rimStrength = 0.95;
+  } else if (stateIdx === 11) { // heal / shield surge
+    rimCol = '#34f596'; bgHi = '#0e3622'; bgLo = '#04100a';
+    skinBase = '#f2be96'; skinMid = '#d49a74'; skinDark = '#9e684c'; skinHi = '#ffedd8';
+    rimStrength = 0.98;
+  } else if (stateIdx === 12) { // stealth takedown / melee execution
+    rimCol = '#00f0ff'; bgHi = '#082430'; bgLo = '#02080c';
+    skinBase = '#d6a484'; skinMid = '#b07c60'; skinDark = '#784c3a'; skinHi = '#e8c4a8';
+    rimStrength = 1.0; shadowVeil = 0.56;
+  } else if (stateIdx === 13) { // deadeye / precision head-aim lock
+    rimCol = '#ff2a6d'; bgHi = '#320b1a'; bgLo = '#0c0307';
+    skinBase = '#e8ad86'; skinMid = '#c48560'; skinDark = '#8c523a'; skinHi = '#ffdcc0';
+    rimStrength = 0.98; shadowVeil = 0.24;
+  } else if (stateIdx === 14) { // rampage / unstoppable killstreak
+    rimCol = '#ffaa00'; bgHi = '#421c08'; bgLo = '#120602';
+    skinBase = '#f2ae80'; skinMid = '#d08458'; skinDark = '#985234'; skinHi = '#ffe8c8';
+    rimStrength = 1.0;
+  } else if (stateIdx === 15) { // boxing / 8oz ring brawler & saloon fistfight
+    rimCol = '#ff4438'; bgHi = '#3c1210'; bgLo = '#0e0404';
+    skinBase = '#eeae84'; skinMid = '#cc855e'; skinDark = '#94543a'; skinHi = '#ffe2c4';
+    rimStrength = 0.98;
+  } else if (stateIdx === 16) { // mounted / frontier horseback outrider
+    rimCol = '#f4b844'; bgHi = '#362410'; bgLo = '#0c0803';
+    skinBase = '#ecc29a'; skinMid = '#ca9870'; skinDark = '#946246'; skinHi = '#ffebd2';
+    rimStrength = 0.94; shadowVeil = 0.22;
+  } else if (stateIdx === 17) { // excavate / trench shovel sapper & tunnel digger
+    rimCol = '#e8a838'; bgHi = '#32220e'; bgLo = '#0b0703';
+    skinBase = '#e4ae86'; skinMid = '#c08660'; skinDark = '#8a563c'; skinHi = '#fae0c4';
+    rimStrength = 0.96; shadowVeil = 0.28;
+  } else if (stateIdx === 18) { // dread / Darchon comms interference & shield-break overload
+    rimCol = '#c848ff'; bgHi = '#260e38'; bgLo = '#08030e';
+    skinBase = '#d4b4a8'; skinMid = '#ac8880'; skinDark = '#745452'; skinHi = '#f0dcd6';
+    rimStrength = 1.0; shadowVeil = 0.36;
   }
 
   // 3D pose & facial expression parameters per (state, variant, frame)
@@ -68880,11 +72780,11 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   let gazeX = 0, gazeY = 0;
   let lidTopL = 0.14, lidTopR = 0.14, lidBotL = 0.08, lidBotR = 0.08;
   let browTiltL = 0, browTiltR = 0, browY = 0; // tilt > 0 = furrowed inward
-  let mouthKind = 0; // 0:neutral 1:smirk 2:tight 3:pursed 4:gasp 5:grit 6:snarl 7:wince 8:pant
+  let mouthKind = 0; // 0:neutral 1:smirk 2:tight 3:pursed 4:gasp 5:grit 6:snarl 7:wince 8:pant 9:whistle 10:grin 11:tongue 12:wavy
   let mouthAmt = 0.25;
-  let winceEyes = false, muzzleGlow = 0, sweatT = 0;
+  let winceEyes = false, dizzyEyes = false, muzzleGlow = 0, sweatT = 0;
 
-  if (stateIdx === 0) { // IDLE
+  if (stateIdx === 0) { // IDLE (5 variants)
     if (variantIdx === 0) { // calm blink & gentle breath
       bobY = env * 1.4;
       lidTopL = lidTopR = frameIdx === 2 ? 0.98 : frameIdx === 1 ? 0.56 : frameIdx === 3 ? 0.34 : 0.14;
@@ -68892,11 +72792,17 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     } else if (variantIdx === 1) { // casual left glance
       yaw = -0.34 * env; roll = -0.05 * env; gazeX = -0.75 * env;
       mouthKind = 0; mouthAmt = 0.25;
-    } else { // casual right glance + subtle confident smirk
+    } else if (variantIdx === 2) { // casual right glance + subtle confident smirk
       yaw = 0.34 * env; roll = 0.05 * env; gazeX = 0.72 * env;
       browTiltR = -0.18 * env; mouthKind = 1; mouthAmt = 0.35 + 0.55 * env;
+    } else if (variantIdx === 3) { // cool eyebrow raise + relaxed whistle
+      roll = -0.07 * env; pitch = -0.08 * env; browTiltL = -0.32 * env; browY = -2.0 * env;
+      mouthKind = 9; mouthAmt = 0.35 + 0.55 * env;
+    } else { // sleepy half-lid stretch & big yawn
+      pitch = -0.18 * env; bobY = -1.5 * env; lidTopL = lidTopR = 0.55 + 0.32 * env;
+      browY = -2.4 * env; mouthKind = 4; mouthAmt = 0.3 + 0.65 * env;
     }
-  } else if (stateIdx === 1) { // STEALTH
+  } else if (stateIdx === 1) { // STEALTH (5 variants)
     pitch = 0.18; lidTopL = lidTopR = 0.42; lidBotL = lidBotR = 0.24;
     browTiltL = browTiltR = 0.28; browY = 2.5; mouthKind = 2;
     if (variantIdx === 0) { // deep shadow brow dip + focused narrow
@@ -68906,11 +72812,17 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     } else if (variantIdx === 1) { // covert left perimeter sweep
       yaw = -0.44 * env; roll = -0.06 * env; gazeX = -0.92 * env;
       lidTopL = lidTopR = 0.46;
-    } else { // covert right perimeter sweep
+    } else if (variantIdx === 2) { // covert right perimeter sweep
       yaw = 0.44 * env; roll = 0.06 * env; gazeX = 0.92 * env;
       lidTopL = lidTopR = 0.46;
+    } else if (variantIdx === 3) { // silent whisper / tense pursed focus
+      pitch = 0.22 * env; lidTopL = lidTopR = 0.52; gazeY = -0.3 * env;
+      mouthKind = 9; mouthAmt = 0.45 * env;
+    } else { // sharp breath-hold predator squint
+      bobY = 1.8 * env; lidTopL = lidTopR = 0.58; lidBotL = lidBotR = 0.36;
+      browTiltL = browTiltR = 0.52; mouthKind = 2;
     }
-  } else if (stateIdx === 2) { // SUSPICIOUS
+  } else if (stateIdx === 2) { // SUSPICIOUS (5 variants)
     browTiltL = 0.36; browTiltR = -0.18; lidTopL = 0.34; lidTopR = 0.16; mouthKind = 3;
     if (variantIdx === 0) { // skeptical asymmetric brow raise + squint
       browTiltL = 0.36 + 0.26 * env; browTiltR = -0.18 - 0.35 * env;
@@ -68919,11 +72831,17 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     } else if (variantIdx === 1) { // sharp left dart
       yaw = -0.42 * env; roll = 0.08 * env; gazeX = -0.95 * env;
       browTiltL = browTiltR = 0.34 + 0.15 * env;
-    } else { // sharp right dart + pursed frown
+    } else if (variantIdx === 2) { // sharp right dart + pursed frown
       yaw = 0.42 * env; roll = -0.08 * env; gazeX = 0.95 * env;
       browTiltL = browTiltR = 0.34 + 0.15 * env; mouthAmt = 0.4 + 0.45 * env;
+    } else if (variantIdx === 3) { // puzzled head-tilt "hmm?"
+      roll = 0.18 * env; pitch = -0.06 * env; browTiltL = -0.24 * env; browTiltR = 0.44 * env;
+      gazeY = -0.4 * env; mouthKind = 3; mouthAmt = 0.55 + 0.35 * env;
+    } else { // narrowed side-eye glare
+      yaw = -0.26 * env; gazeX = 0.85 * env; lidTopL = lidTopR = 0.48; lidBotL = lidBotR = 0.28;
+      browTiltL = browTiltR = 0.52; mouthKind = 2;
     }
-  } else if (stateIdx === 3) { // ALERT (spotted!)
+  } else if (stateIdx === 3) { // ALERT (spotted! 5 variants)
     lidTopL = lidTopR = 0.02; lidBotL = lidBotR = 0.0; browY = -4.5; browTiltL = browTiltR = -0.22;
     mouthKind = 4; mouthAmt = 0.42;
     if (variantIdx === 0) { // startled wide-eyed snap back
@@ -68932,11 +72850,17 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     } else if (variantIdx === 1) { // urgent left threat lock
       yaw = -0.38 * env; roll = -0.06 * env; gazeX = -0.88 * env;
       browTiltL = browTiltR = 0.24 * env; mouthKind = 5; mouthAmt = 0.35 + 0.45 * env;
-    } else { // urgent right threat lock
+    } else if (variantIdx === 2) { // urgent right threat lock
       yaw = 0.38 * env; roll = 0.06 * env; gazeX = 0.88 * env;
       browTiltL = browTiltR = 0.28 * env; mouthKind = 5; mouthAmt = 0.35 + 0.45 * env;
+    } else if (variantIdx === 3) { // shocked cold-sweat jaw drop
+      pitch = -0.18 * env; roll = -0.08 * env; sweatT = 0.3 + 0.65 * env;
+      browY = -6.2; mouthKind = 4; mouthAmt = 0.65 + 0.35 * env;
+    } else { // sharp battle-ready snap glare
+      pitch = 0.14 * env; browTiltL = browTiltR = 0.58 * env; browY = 1.8 * env;
+      mouthKind = 6; mouthAmt = 0.4 + 0.45 * env;
     }
-  } else if (stateIdx === 4) { // COMBAT
+  } else if (stateIdx === 4) { // COMBAT (5 variants)
     pitch = 0.14; browTiltL = browTiltR = 0.62; browY = 3.2;
     lidTopL = lidTopR = 0.28; lidBotL = lidBotR = 0.22;
     mouthKind = 5; mouthAmt = 0.55;
@@ -68947,12 +72871,18 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     } else if (variantIdx === 1) { // fierce firing snarl + warm muzzle bounce
       yaw = -0.18 * env; roll = -0.06 * env; bobY = -1.6 * env;
       mouthKind = 6; mouthAmt = 0.5 + 0.5 * env; muzzleGlow = env;
-    } else { // aggressive right side-glare + recoil
+    } else if (variantIdx === 2) { // aggressive right side-glare + recoil
       yaw = 0.28 * env; roll = 0.07 * env; gazeX = 0.65 * env;
       browTiltL = browTiltR = 0.72; mouthKind = 6; mouthAmt = 0.45 + 0.45 * env;
       muzzleGlow = 0.55 * env;
+    } else if (variantIdx === 3) { // hyped adrenaline battle grin
+      roll = -0.08 * env; pitch = 0.08 * env; browTiltL = browTiltR = 0.55;
+      mouthKind = 10; mouthAmt = 0.55 + 0.45 * env; muzzleGlow = 0.4 * env;
+    } else { // intense dead-eye aim squint (left eye shut, right locked)
+      yaw = 0.16 * env; lidTopL = 0.92; lidTopR = 0.22; browTiltL = 0.55; browTiltR = 0.72;
+      mouthKind = 5; mouthAmt = 0.4 + 0.35 * env;
     }
-  } else if (stateIdx === 5) { // HURT
+  } else if (stateIdx === 5) { // HURT (5 variants)
     browTiltL = browTiltR = 0.55; mouthKind = 7; mouthAmt = 0.5 + 0.5 * env;
     if (variantIdx === 0) { // recoil snap left + tight >< wince
       yaw = -0.46 * env; roll = -0.17 * env; pitch = -0.14 * env; bobY = 2.2 * env;
@@ -68960,11 +72890,17 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     } else if (variantIdx === 1) { // chin-back impact flinch
       pitch = -0.3 * env; roll = 0.08 * env; bobY = -2.4 * env;
       winceEyes = frameIdx > 0; lidTopL = lidTopR = 0.68;
-    } else { // recoil snap right + one-eye pain squint
+    } else if (variantIdx === 2) { // recoil snap right + one-eye pain squint
       yaw = 0.46 * env; roll = 0.17 * env; pitch = -0.12 * env; bobY = 2.2 * env;
       winceEyes = frameIdx === 2; lidTopL = 0.85; lidTopR = 0.36;
+    } else if (variantIdx === 3) { // rattled stun + sweat drop
+      roll = (frameIdx & 1 ? 0.2 : -0.2) * env; bobY = 2.6 * env; sweatT = 0.4 + 0.5 * env;
+      lidTopL = 0.74; lidTopR = 0.24; gazeY = -0.55 * env; mouthKind = 4; mouthAmt = 0.7;
+    } else { // clenched-teeth tough-it-out grimace
+      pitch = 0.16 * env; bobY = 2.0 * env; browTiltL = browTiltR = 0.78;
+      winceEyes = frameIdx === 1 || frameIdx === 2; mouthKind = 5; mouthAmt = 0.85;
     }
-  } else { // CRITICAL (low HP)
+  } else if (stateIdx === 6) { // CRITICAL (low HP, 5 variants)
     lidTopL = lidTopR = 0.54; lidBotL = lidBotR = 0.2;
     browTiltL = browTiltR = -0.26; browY = 1.5;
     mouthKind = 8; mouthAmt = 0.4; sweatT = frameIdx / 3;
@@ -68976,10 +72912,236 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
       yaw = -0.26 * env; roll = -0.12 * env; bobY = 1.6 * env;
       gazeX = -0.45 * env; gazeY = 0.25 * env;
       mouthKind = 5; mouthAmt = 0.45 + 0.35 * env;
-    } else { // defiant low glare through heavy lids
+    } else if (variantIdx === 2) { // defiant low glare through heavy lids
       pitch = 0.22 + 0.08 * env; roll = 0.07 * env; gazeY = -0.35 * env;
       browTiltL = browTiltR = 0.42 * env;
       mouthKind = 8; mouthAmt = 0.35 + 0.4 * env;
+    } else if (variantIdx === 3) { // cold-sweat desperate grit
+      yaw = 0.24 * env; roll = 0.11 * env; sweatT = 0.5 + 0.48 * env;
+      browTiltL = browTiltR = 0.55; mouthKind = 7; mouthAmt = 0.65;
+    } else { // exhausted slow blink
+      pitch = 0.2 * env; bobY = 3.0 * env;
+      lidTopL = lidTopR = 0.72 + 0.24 * env; mouthKind = 8; mouthAmt = 0.5;
+    }
+  } else if (stateIdx === 7) { // VICTORY / KILL HYPE (5 new player faces!)
+    browY = -2.2; browTiltL = browTiltR = -0.18; lidTopL = lidTopR = 0.10;
+    if (variantIdx === 0) { // cocky wink + big grin
+      roll = -0.10 * env; bobY = -1.8 * env; lidTopR = 0.96 * env + 0.10 * (1 - env);
+      mouthKind = 10; mouthAmt = 0.55 + 0.45 * env;
+    } else if (variantIdx === 1) { // hyped victorious laugh
+      pitch = -0.16 * env; bobY = -2.6 * env; lidBotL = lidBotR = 0.45 * env;
+      mouthKind = 10; mouthAmt = 0.75 + 0.25 * env;
+    } else if (variantIdx === 2) { // cool side-smirk nod
+      yaw = 0.24 * env; pitch = 0.12 * env; browTiltL = -0.28 * env;
+      lidTopL = lidTopR = 0.28; mouthKind = 1; mouthAmt = 0.8 + 0.2 * env;
+    } else if (variantIdx === 3) { // confident brow-pop smile
+      bobY = -1.6 * env; browY = -4.2 * env; mouthKind = 10; mouthAmt = 0.45 + 0.45 * env;
+    } else { // relieved exhale grin
+      pitch = -0.08 * env; roll = 0.08 * env; lidTopL = lidTopR = 0.42 * env;
+      mouthKind = 1; mouthAmt = 0.65 + 0.3 * env;
+    }
+  } else if (stateIdx === 8) { // SPRINT / FULL-TILT DASH (5 player faces)
+    pitch = 0.12; browTiltL = browTiltR = 0.34; browY = 1.4;
+    lidTopL = lidTopR = 0.24; lidBotL = lidBotR = 0.18;
+    if (variantIdx === 0) { // wind-swept intense forward focus
+      bobY = -1.8 * env; pitch = 0.16 * env; mouthKind = 5; mouthAmt = 0.35 + 0.35 * env;
+    } else if (variantIdx === 1) { // determined open-mouth sprint breath
+      bobY = 2.0 * env; mouthKind = 8; mouthAmt = 0.35 + 0.45 * env;
+    } else if (variantIdx === 2) { // sharp aerodynamic squint
+      lidTopL = lidTopR = 0.44; lidBotL = lidBotR = 0.32; browTiltL = browTiltR = 0.48;
+      mouthKind = 2;
+    } else if (variantIdx === 3) { // cocky speed smirk
+      roll = -0.08 * env; yaw = 0.16 * env; mouthKind = 1; mouthAmt = 0.6 + 0.35 * env;
+    } else { // quick shoulder-check glance
+      yaw = -0.44 * env; gazeX = -0.9 * env; roll = 0.06 * env; mouthKind = 2;
+    }
+  } else if (stateIdx === 9) { // RELOAD / TACTICAL FOCUS (5 new player faces!)
+    pitch = 0.22; browTiltL = browTiltR = 0.42; browY = 1.8;
+    if (variantIdx === 0) { // mag-check downward glance + concentration tongue bite
+      pitch = 0.22 + 0.18 * env; bobY = 2.0 * env; gazeY = 0.78 * env;
+      lidTopL = lidTopR = 0.38; mouthKind = 11; mouthAmt = 0.55 + 0.45 * env;
+    } else if (variantIdx === 1) { // one-eye sniper dead-eye squint
+      yaw = 0.18 * env; roll = 0.06 * env; lidTopL = 0.94; lidTopR = 0.16;
+      browTiltL = 0.62; browTiltR = 0.72; mouthKind = 2;
+    } else if (variantIdx === 2) { // chamber-rack chin snap + tight grit
+      pitch = 0.26 - 0.38 * env; bobY = -2.2 * env;
+      browTiltL = browTiltR = 0.58; mouthKind = 5; mouthAmt = 0.65 * env;
+    } else if (variantIdx === 3) { // bow-draw breath hold + corner tongue
+      yaw = -0.28 * env; gazeX = -0.65 * env; lidTopL = lidTopR = 0.34;
+      lidBotL = lidBotR = 0.26; mouthKind = 11; mouthAmt = 0.7;
+    } else { // tactical perimeter scan while seating mag
+      yaw = (frameIdx === 1 ? -0.34 : frameIdx === 2 ? 0.34 : 0);
+      gazeX = yaw * 2.1; gazeY = 0.45; mouthKind = 3; mouthAmt = 0.6;
+    }
+  } else if (stateIdx === 10) { // STUNNED / DAZED (5 player faces)
+    dizzyEyes = true; browTiltL = -0.28; browTiltR = 0.28; browY = -2.5;
+    if (variantIdx === 0) { // spiral-eye head wobble + wavy daze mouth
+      yaw = (frameIdx === 1 ? -0.28 : frameIdx === 2 ? 0.28 : 0);
+      roll = (frameIdx === 1 ? -0.18 : frameIdx === 2 ? 0.18 : 0.05);
+      bobY = 2.4 * env; mouthKind = 12; mouthAmt = 0.65 + 0.35 * env;
+    } else if (variantIdx === 1) { // knockout chin-drop + tongue out
+      pitch = 0.26 * env; roll = -0.14 * env; bobY = 3.0 * env;
+      mouthKind = 11; mouthAmt = 0.8 + 0.2 * env;
+    } else if (variantIdx === 2) { // concussed backward sway + slack O-gasp
+      pitch = -0.26 * env; roll = 0.16 * env; bobY = -2.2 * env;
+      mouthKind = 4; mouthAmt = 0.55 + 0.35 * env;
+    } else if (variantIdx === 3) { // bell-rung shake off
+      dizzyEyes = frameIdx !== 3; winceEyes = frameIdx === 3;
+      yaw = (frameIdx & 1 ? -0.36 : 0.36) * env; mouthKind = 12; mouthAmt = 0.8;
+    } else { // groggy cross-eyed blink recovery
+      dizzyEyes = frameIdx === 1 || frameIdx === 2;
+      lidTopL = 0.62; lidTopR = 0.22; gazeX = isFinite(env) ? 0.45 : 0;
+      roll = -0.12 * env; mouthKind = 12; mouthAmt = 0.5;
+    }
+  } else if (stateIdx === 11) { // HEAL / SHIELD SURGE (5 new player faces!)
+    browY = -1.8; browTiltL = browTiltR = -0.15;
+    if (variantIdx === 0) { // deep soothing closed-eye recovery breath
+      pitch = -0.16 * env; bobY = -2.0 * env; lidTopL = lidTopR = 0.94;
+      mouthKind = 9; mouthAmt = 0.35 + 0.45 * env;
+    } else if (variantIdx === 1) { // energized second-wind grin
+      bobY = -2.2 * env; roll = -0.06 * env; lidTopL = lidTopR = 0.12;
+      mouthKind = 10; mouthAmt = 0.5 + 0.45 * env;
+    } else if (variantIdx === 2) { // shield-charge confident brow raise + smirk
+      yaw = 0.22 * env; browTiltL = -0.34 * env; browTiltR = 0.14 * env;
+      mouthKind = 1; mouthAmt = 0.65 + 0.35 * env;
+    } else if (variantIdx === 3) { // neck-roll tension release
+      roll = (frameIdx === 1 ? -0.16 : frameIdx === 2 ? 0.16 : 0);
+      lidTopL = lidTopR = 0.45 * env; mouthKind = 0;
+    } else { // fresh vitality wink
+      lidTopL = 0.95 * env + 0.12 * (1 - env); lidTopR = 0.12;
+      roll = 0.08 * env; mouthKind = 10; mouthAmt = 0.45 + 0.35 * env;
+    }
+  } else if (stateIdx === 12) { // TAKEDOWN / SILENT EXECUTION (5 player faces)
+    pitch = 0.22; browTiltL = browTiltR = 0.72; browY = 3.2;
+    lidTopL = lidTopR = 0.36; lidBotL = lidBotR = 0.28;
+    if (variantIdx === 0) { // cold predator lock-on + lethal smirk
+      pitch = 0.24 + 0.12 * env; bobY = 1.6 * env;
+      mouthKind = 1; mouthAmt = 0.7 + 0.3 * env;
+    } else if (variantIdx === 1) { // shadow-hooded execution slash lunge
+      yaw = -0.26 * env; roll = -0.12 * env; bobY = -2.0 * env;
+      mouthKind = 5; mouthAmt = 0.6 + 0.4 * env;
+    } else if (variantIdx === 2) { // ghost-step side-eye + silent shush pucker
+      yaw = 0.34 * env; gazeX = -0.82 * env; mouthKind = 9; mouthAmt = 0.35;
+    } else if (variantIdx === 3) { // ruthless one-eye assassin glare
+      lidTopL = 0.94; lidTopR = 0.20; browTiltL = 0.62; browTiltR = 0.82;
+      mouthKind = 2;
+    } else { // feral ambush fang grin
+      pitch = 0.18 + 0.1 * env; browTiltL = browTiltR = 0.78;
+      mouthKind = 10; mouthAmt = 0.55 + 0.4 * env;
+    }
+  } else if (stateIdx === 13) { // DEADEYE / PRECISION HEAD-AIM LOCK (5 new player faces!)
+    pitch = 0.14; browTiltL = 0.55; browTiltR = 0.74; browY = 2.6;
+    if (variantIdx === 0) { // left eye clamped shut, right eye reticle lock
+      lidTopL = 0.96; lidTopR = 0.12; lidBotR = 0.26;
+      yaw = 0.16 * env; mouthKind = 2;
+    } else if (variantIdx === 1) { // marksman breath-hold tongue bite
+      lidTopL = 0.95; lidTopR = 0.14; pitch = 0.18 + 0.08 * env;
+      mouthKind = 11; mouthAmt = 0.55 + 0.35 * env;
+    } else if (variantIdx === 2) { // dual-eye narrow laser lock + cold smirk
+      lidTopL = lidTopR = 0.42; lidBotL = lidBotR = 0.34;
+      browTiltL = browTiltR = 0.72; mouthKind = 1; mouthAmt = 0.65 + 0.3 * env;
+    } else if (variantIdx === 3) { // recoil recovery re-center snap
+      pitch = 0.14 - 0.22 * env; bobY = -1.8 * env;
+      lidTopL = 0.94; lidTopR = 0.10; mouthKind = 5; mouthAmt = 0.45;
+    } else { // quick windage target lead tracking
+      yaw = (frameIdx === 1 ? -0.24 : frameIdx === 2 ? 0.24 : 0);
+      gazeX = yaw * 1.8; lidTopL = 0.94; lidTopR = 0.14; mouthKind = 3; mouthAmt = 0.5;
+    }
+  } else if (stateIdx === 14) { // RAMPAGE / UNSTOPPABLE KILLSTREAK (5 player faces)
+    pitch = 0.10; browTiltL = browTiltR = 0.85; browY = 3.4; muzzleGlow = 0.45 + 0.45 * env;
+    lidTopL = lidTopR = 0.12; lidBotL = lidBotR = 0.18;
+    if (variantIdx === 0) { // berserker battle roar
+      pitch = -0.14 * env; bobY = -2.2 * env;
+      mouthKind = 6; mouthAmt = 0.8 + 0.2 * env;
+    } else if (variantIdx === 1) { // unhinged rampage manic grin
+      roll = (frameIdx & 1 ? -0.10 : 0.10) * env; bobY = 1.6 * env;
+      mouthKind = 10; mouthAmt = 0.85 + 0.15 * env;
+    } else if (variantIdx === 2) { // Terminator lock-on scowl
+      pitch = 0.22 + 0.08 * env; lidTopL = lidTopR = 0.32;
+      mouthKind = 5; mouthAmt = 0.8 + 0.2 * env;
+    } else if (variantIdx === 3) { // grenade-cook mad smirk + eyebrow arch
+      browTiltL = 0.88; browTiltR = -0.35 * env; roll = -0.12 * env;
+      mouthKind = 1; mouthAmt = 0.95;
+    } else { // war-cry head shake
+      yaw = (frameIdx === 1 ? -0.28 : frameIdx === 2 ? 0.28 : 0);
+      mouthKind = 6; mouthAmt = 0.75 + 0.25 * env;
+    }
+  } else if (stateIdx === 15) { // BOXING / 8OZ RING BRAWLER (5 new player faces!)
+    pitch = 0.20; browTiltL = browTiltR = 0.72; browY = 2.8;
+    lidTopL = lidTopR = 0.28; lidBotL = lidBotR = 0.22;
+    mouthKind = 13; mouthAmt = 0.65; // protective mouthguard clench
+    if (variantIdx === 0) { // peek-a-boo guard bob & weave
+      bobY = (frameIdx === 1 ? 2.4 : frameIdx === 2 ? -1.8 : 0.8) * env;
+      roll = (frameIdx === 1 ? -0.09 : frameIdx === 2 ? 0.09 : 0);
+      mouthKind = 13; mouthAmt = 0.65 + 0.3 * env;
+    } else if (variantIdx === 1) { // left slip & counter hook lunge
+      yaw = -0.34 * env; roll = -0.15 * env; pitch = 0.22 + 0.08 * env;
+      gazeX = 0.68 * env; mouthKind = 13; mouthAmt = 0.85;
+    } else if (variantIdx === 2) { // right slip & uppercut grit + flying sweat
+      yaw = 0.34 * env; roll = 0.15 * env; bobY = -2.2 * env;
+      gazeX = -0.68 * env; sweatT = 0.35 + 0.6 * env; mouthKind = 13; mouthAmt = 0.9;
+    } else if (variantIdx === 3) { // clinch snarl & mouthguard bite
+      pitch = 0.26 + 0.10 * env; browTiltL = browTiltR = 0.86;
+      lidTopL = lidTopR = 0.18; mouthKind = 13; mouthAmt = 0.95;
+    } else { // corner breather / ring-steam exhale
+      pitch = 0.08 - 0.12 * env; lidTopL = lidTopR = 0.46;
+      mouthKind = 9; mouthAmt = 0.55 + 0.35 * env;
+    }
+  } else if (stateIdx === 16) { // MOUNTED / HORSEBACK FRONTIER OUTRIDER (5 player faces)
+    pitch = 0.08; browTiltL = browTiltR = 0.32; browY = 1.4;
+    lidTopL = lidTopR = 0.26; lidBotL = lidBotR = 0.18;
+    bobY = (frameIdx === 1 ? -2.4 : frameIdx === 2 ? 1.8 : frameIdx === 3 ? -1.2 : 0);
+    if (variantIdx === 0) { // saddle canter bounce & trail squint
+      lidTopL = lidTopR = 0.36; mouthKind = 1; mouthAmt = 0.55 + 0.35 * env;
+    } else if (variantIdx === 1) { // left flank outrider scan
+      yaw = -0.40 * env; roll = -0.06 * env; gazeX = -0.88 * env;
+      browTiltL = -0.22 * env; mouthKind = 1; mouthAmt = 0.65;
+    } else if (variantIdx === 2) { // right flank saddle check
+      yaw = 0.40 * env; roll = 0.06 * env; gazeX = 0.88 * env;
+      browTiltL = browTiltR = 0.48; mouthKind = 2;
+    } else if (variantIdx === 3) { // full-gallop spur charge war-cry
+      pitch = 0.18 + 0.10 * env; browTiltL = browTiltR = 0.64;
+      mouthKind = 10; mouthAmt = 0.75 + 0.25 * env;
+    } else { // rein-pull dust squint & grit
+      pitch = 0.16 * env; lidTopL = lidTopR = 0.48; lidBotL = lidBotR = 0.32;
+      mouthKind = 5; mouthAmt = 0.55 + 0.3 * env;
+    }
+  } else if (stateIdx === 17) { // EXCAVATE / TRENCH SAPPER & TUNNEL DIGGER (5 new player faces!)
+    pitch = 0.18; browTiltL = browTiltR = 0.54; browY = 2.2;
+    lidTopL = lidTopR = 0.30; lidBotL = lidBotR = 0.22;
+    if (variantIdx === 0) { // spade drive & dirt toss heave
+      pitch = 0.18 + 0.18 * env; bobY = 2.6 * env;
+      mouthKind = 5; mouthAmt = 0.65 + 0.35 * env;
+    } else if (variantIdx === 1) { // tunnel periscope left overhead peek
+      yaw = -0.35 * env; pitch = -0.14 * env; gazeX = -0.78 * env; gazeY = -0.68 * env;
+      lidTopL = lidTopR = 0.16; mouthKind = 2;
+    } else if (variantIdx === 2) { // tunnel periscope right overhead peek
+      yaw = 0.35 * env; pitch = -0.14 * env; gazeX = 0.78 * env; gazeY = -0.68 * env;
+      lidTopL = lidTopR = 0.16; mouthKind = 3; mouthAmt = 0.55;
+    } else if (variantIdx === 3) { // bedrock leverage grit + temple sweat
+      pitch = 0.24 * env; roll = -0.09 * env; sweatT = 0.35 + 0.6 * env;
+      browTiltL = browTiltR = 0.78; mouthKind = 6; mouthAmt = 0.85;
+    } else { // breach mantle upward climb smirk
+      pitch = -0.18 * env; bobY = -2.4 * env; browTiltL = -0.22 * env;
+      mouthKind = 1; mouthAmt = 0.75 + 0.25 * env;
+    }
+  } else { // DREAD / DARCHON COMMS INTERFERENCE & SHIELD-BREAK OVERLOAD (5 new player faces!)
+    lidTopL = lidTopR = 0.04; lidBotL = lidBotR = 0.0;
+    browTiltL = browTiltR = -0.28; browY = -4.2;
+    if (variantIdx === 0) { // Darchon comms cold stare + sweat bead
+      sweatT = 0.4 + 0.55 * env; mouthKind = 2;
+    } else if (variantIdx === 1) { // hologram static glitch recoil
+      yaw = (frameIdx & 1 ? -0.22 : 0.22) * env; roll = -0.08 * env;
+      browTiltL = browTiltR = 0.42; mouthKind = 5; mouthAmt = 0.65;
+    } else if (variantIdx === 2) { // defiant jaw clench against transmission
+      pitch = 0.20 + 0.08 * env; browTiltL = browTiltR = 0.76; browY = 2.6;
+      lidTopL = lidTopR = 0.32; mouthKind = 6; mouthAmt = 0.75 + 0.25 * env;
+    } else if (variantIdx === 3) { // rapid perimeter ambush eye dart
+      gazeX = (frameIdx === 1 ? -0.92 : frameIdx === 2 ? 0.92 : 0);
+      yaw = gazeX * 0.25; mouthKind = 4; mouthAmt = 0.55;
+    } else { // shield-break electric arc wince
+      winceEyes = frameIdx === 1 || frameIdx === 2;
+      roll = (frameIdx & 1 ? -0.14 : 0.14) * env; mouthKind = 7; mouthAmt = 0.75;
     }
   }
 
@@ -69208,6 +73370,25 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   const drawEye = (ex, isLeft, topLid, botLid) => {
     const ew = (isLeft ? (yaw > 0 ? 6.6 : 5.9) : (yaw < 0 ? 6.6 : 5.9)) * faceScaleX;
     const eh = stateIdx === 3 ? 6.8 : 5.4;
+    if (dizzyEyes) {
+      g.save();
+      g.beginPath(); g.ellipse(ex, eyeY, ew, eh, 0, 0, Math.PI * 2);
+      g.fillStyle = '#fcfbfa'; g.fill(); g.clip();
+      g.strokeStyle = '#11161d'; g.lineWidth = 1.9; g.lineCap = 'round';
+      const spin = (frameIdx * 1.57) * (isLeft ? 1 : -1);
+      g.beginPath();
+      for (let t = 0; t <= 12; t++) {
+        const a = spin + t * 0.72;
+        const r = (t / 12) * (ew * 0.78);
+        const sx = ex + Math.cos(a) * r, sy = eyeY + Math.sin(a) * r * 0.85;
+        if (t === 0) g.moveTo(sx, sy); else g.lineTo(sx, sy);
+      }
+      g.stroke();
+      g.restore();
+      g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      g.beginPath(); g.ellipse(ex, eyeY, ew, eh, 0, 0, Math.PI * 2); g.stroke();
+      return;
+    }
     if (winceEyes) {
       // Tightly slammed >< impact wince
       g.strokeStyle = '#0d1218';
@@ -69250,10 +73431,20 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     const px = ex + gazeX * (ew * 0.48);
     const py = eyeY + gazeY * (eh * 0.42);
     const pr = stateIdx === 3 ? 2.5 : stateIdx === 4 ? 3.2 : 3.4;
-    g.fillStyle = '#11161d';
+    g.fillStyle = stateIdx === 12 ? '#00e5ff' : stateIdx === 13 ? '#ff2a6d' : stateIdx === 14 ? '#ffb700' : '#11161d';
     g.beginPath();
     g.arc(px, py, pr, 0, Math.PI * 2);
     g.fill();
+    if (stateIdx === 12 || stateIdx === 14) {
+      g.fillStyle = stateIdx === 14 ? '#ff2a00' : '#071218';
+      g.beginPath(); g.arc(px, py, pr * 0.48, 0, Math.PI * 2); g.fill();
+    } else if (stateIdx === 13) {
+      g.strokeStyle = '#ffffff'; g.lineWidth = 1.0;
+      g.beginPath();
+      g.moveTo(px - pr - 1.5, py); g.lineTo(px + pr + 1.5, py);
+      g.moveTo(px, py - pr - 1.5); g.lineTo(px, py + pr + 1.5);
+      g.stroke();
+    }
     // Specular catchlight dot
     g.fillStyle = '#ffffff';
     g.beginPath();
@@ -69386,6 +73577,52 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     g.fillRect(mx - mw + 2, my - mh * 0.4, mw * 2 - 4, 2.6);
     hudHeadRoundedRectPath(g, mx - mw, my - mh * 0.45, mw * 2, mh * 1.3, 4);
     g.stroke();
+  } else if (mouthKind === 9) { // cool whistle / focused o-pucker
+    const mw = (3.4 + 1.0 * mouthAmt) * faceScaleX;
+    const mh = 3.0 + 1.0 * mouthAmt;
+    g.fillStyle = '#2d0c10';
+    g.beginPath();
+    g.ellipse(mx + 1.6 * faceScaleX, my + 0.8, mw, mh, 0, 0, Math.PI * 2);
+    g.fill(); g.stroke();
+  } else if (mouthKind === 11) { // concentration / dazed corner tongue bite
+    g.beginPath();
+    g.moveTo(mx - 6.2 * faceScaleX, my + 0.5);
+    g.lineTo(mx + 6.2 * faceScaleX, my + 0.5);
+    g.stroke();
+    g.fillStyle = '#f26d7d';
+    g.beginPath();
+    g.ellipse(mx + 2.4 * faceScaleX, my + 2.6, 3.2 * faceScaleX, 2.4 + mouthAmt * 1.2, 0.15, 0, Math.PI * 2);
+    g.fill(); g.stroke();
+  } else if (mouthKind === 12) { // wavy stunned / concussed mouth
+    const mw = 6.8 * faceScaleX;
+    g.beginPath();
+    g.moveTo(mx - mw, my + 0.8);
+    g.bezierCurveTo(mx - mw * 0.35, my - 2.6, mx + mw * 0.35, my + 4.0, mx + mw, my - 0.6);
+    g.stroke();
+  } else if (mouthKind === 13) { // boxing protective cyan-white rubber mouthguard clench
+    const mw = (8.6 + 1.8 * mouthAmt) * faceScaleX;
+    const mh = 3.6 + 1.4 * mouthAmt;
+    g.fillStyle = '#38d4ff';
+    hudHeadRoundedRectPath(g, mx - mw, my - mh * 0.6, mw * 2, mh * 1.38, 3.2);
+    g.fill(); g.stroke();
+    g.fillStyle = '#e8fbff';
+    g.fillRect(mx - mw + 2, my - mh * 0.42, mw * 2 - 4, mh * 0.52);
+    g.lineWidth = 1.2;
+    g.beginPath();
+    g.moveTo(mx - mw + 1.5, my + mh * 0.15);
+    g.lineTo(mx + mw - 1.5, my + mh * 0.15);
+    g.stroke();
+  } else if (mouthKind === 10) { // big hyped victory toothy grin
+    const mw = (9.2 + 2.2 * mouthAmt) * faceScaleX;
+    const mh = 5.4 + 2.8 * mouthAmt;
+    g.fillStyle = '#f8f5ef';
+    g.beginPath();
+    g.moveTo(mx - mw, my - 1.4);
+    g.quadraticCurveTo(mx, my - 0.2, mx + mw, my - 1.4);
+    g.quadraticCurveTo(mx + mw * 0.72, my + mh, mx, my + mh);
+    g.quadraticCurveTo(mx - mw * 0.72, my + mh, mx - mw, my - 1.4);
+    g.closePath();
+    g.fill(); g.stroke();
   } else { // critical panting breath
     const mw = (6.6 + 1.8 * mouthAmt) * faceScaleX;
     const mh = 2.8 + 3.2 * mouthAmt;
@@ -69404,6 +73641,275 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   g.strokeStyle = '#0d1218';
   g.lineWidth = 3.2;
   g.stroke();
+
+  // Orbiting golden stun stars above head in STUNNED state
+  if (stateIdx === 10) {
+    for (let k = 0; k < 3; k++) {
+      const a = (frameIdx * 0.55) + k * 2.094;
+      const sx = Math.cos(a) * 26;
+      const sy = -25 + Math.sin(a) * 5.5;
+      g.fillStyle = k === 1 ? '#fff4a8' : '#ffd43b';
+      g.strokeStyle = '#0d1218';
+      g.lineWidth = 1.4;
+      g.beginPath();
+      g.moveTo(sx, sy - 4.5); g.lineTo(sx + 1.4, sy - 1.4);
+      g.lineTo(sx + 4.5, sy); g.lineTo(sx + 1.4, sy + 1.4);
+      g.lineTo(sx, sy + 4.5); g.lineTo(sx - 1.4, sy + 1.4);
+      g.lineTo(sx - 4.5, sy); g.lineTo(sx - 1.4, sy - 1.4);
+      g.closePath();
+      g.fill(); g.stroke();
+    }
+  }
+
+  // DEADEYE holographic crimson reticle ring over aiming eye
+  if (stateIdx === 13) {
+    const rx = fx + eyeSep, ry = eyeY;
+    g.save();
+    g.strokeStyle = 'rgba(255, 42, 109, 0.85)';
+    g.lineWidth = 1.5;
+    g.beginPath(); g.arc(rx, ry, 10.5, 0, Math.PI * 2); g.stroke();
+    for (let a = 0; a < 4; a++) {
+      const ang = a * Math.PI * 0.5 + (frameIdx * 0.22);
+      g.beginPath();
+      g.moveTo(rx + Math.cos(ang) * 7.5, ry + Math.sin(ang) * 7.5);
+      g.lineTo(rx + Math.cos(ang) * 13.0, ry + Math.sin(ang) * 13.0);
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  // RAMPAGE pulsing forehead anger vein & rising golden embers
+  if (stateIdx === 14) {
+    const vx = -14 + yaw * 6, vy = -17 + pitch * 4;
+    g.strokeStyle = '#b81d2a'; g.lineWidth = 1.8; g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(vx - 3.5, vy - 2); g.quadraticCurveTo(vx - 0.5, vy - 0.5, vx - 3.5, vy + 2.5);
+    g.moveTo(vx + 3.5, vy - 2); g.quadraticCurveTo(vx + 0.5, vy - 0.5, vx + 3.5, vy + 2.5);
+    g.stroke();
+    const ePos = [[-29, 4], [29, -4], [-24, -24], [25, -22]];
+    for (let k = 0; k < 4; k++) {
+      const ex0 = ePos[k][0], ey0 = ePos[k][1] - ((frameIdx + k) % 4) * 3.0;
+      g.fillStyle = (k & 1) ? '#ffe066' : '#ff6b18';
+      g.beginPath(); g.arc(ex0, ey0, 2.4, 0, Math.PI * 2); g.fill();
+    }
+  }
+
+  // BOXING crimson fighter sweatband, flying ring sweat/steam & 3D 8oz leather boxing gloves in guard
+  if (stateIdx === 15) {
+    // Forehead crimson fighter headband with gold stripe
+    g.save();
+    g.fillStyle = '#c81e1c'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+    g.beginPath();
+    g.moveTo(-headR + 1, -15);
+    g.quadraticCurveTo(yaw * 6, -11, headR - 1, -15);
+    g.lineTo(headR - 3, -23);
+    g.quadraticCurveTo(yaw * 6, -19, -headR + 3, -23);
+    g.closePath();
+    g.fill(); g.stroke();
+    g.fillStyle = '#f4c430';
+    g.fillRect(-14 + yaw * 5, -19.5, 28, 2.2);
+    // Side headband knot tails
+    const kx = yaw >= 0 ? -headR - 1 : headR + 1;
+    const kDir = yaw >= 0 ? -1 : 1;
+    g.fillStyle = '#a81614';
+    g.beginPath();
+    g.moveTo(kx, -18);
+    g.lineTo(kx + kDir * 10, -14 - env * 3);
+    g.lineTo(kx + kDir * 8, -9 - env * 2);
+    g.closePath(); g.fill(); g.stroke();
+    // 3D 8oz Crimson Leather Boxing Gloves raised in Peek-a-Boo Guard framing the lower chin/cheeks
+    const drawBoxingGlove = (gx, gy, sc, isLeft) => {
+      g.save();
+      g.translate(gx, gy);
+      g.scale(sc * (isLeft ? 1 : -1), sc);
+      // White wrist tape cuff
+      g.fillStyle = '#f2ede4'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+      hudHeadRoundedRectPath(g, -9, 9, 18, 9, 2.5);
+      g.fill(); g.stroke();
+      // Main padded 8oz crimson leather glove dome
+      const gg = g.createRadialGradient(-3, -4, 2, 0, 0, 16);
+      gg.addColorStop(0, '#ff5c52');
+      gg.addColorStop(0.55, '#c81e1a');
+      gg.addColorStop(1, '#780e0c');
+      g.fillStyle = gg;
+      g.beginPath();
+      g.moveTo(-13, 8);
+      g.quadraticCurveTo(-15, -9, -2, -12);
+      g.quadraticCurveTo(13, -12, 13, 2);
+      g.quadraticCurveTo(13, 11, -13, 8);
+      g.closePath();
+      g.fill(); g.stroke();
+      // Curled inner thumb bolster
+      g.fillStyle = '#a41612';
+      g.beginPath();
+      g.ellipse(8, 2, 5.5, 7.2, -0.25, 0, Math.PI * 2);
+      g.fill(); g.stroke();
+      // Specular leather knuckle highlight
+      g.fillStyle = 'rgba(255,240,235,0.45)';
+      g.beginPath();
+      g.ellipse(-3, -6, 6.2, 2.6, -0.2, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    };
+    const lPunch = variantIdx === 1 ? env * 6 : 0;
+    const rPunch = variantIdx === 2 ? env * 6 : 0;
+    const dropY = variantIdx === 4 ? 7 : 0;
+    drawBoxingGlove(-24 + yaw * 6 - lPunch * 0.4, 27 + dropY - lPunch, 0.92 + (variantIdx === 1 ? env * 0.14 : 0), true);
+    drawBoxingGlove(24 + yaw * 6 + rPunch * 0.4, 27 + dropY - rPunch, 0.92 + (variantIdx === 2 ? env * 0.14 : 0), false);
+    // Kinetic golden punch-streak arc or corner breath steam
+    if (variantIdx === 1 || variantIdx === 2) {
+      const sDir = variantIdx === 1 ? -1 : 1;
+      g.strokeStyle = 'rgba(255, 214, 72, 0.85)'; g.lineWidth = 2.2; g.lineCap = 'round';
+      g.beginPath();
+      g.arc(sDir * 14, 16, 22, sDir < 0 ? -2.6 : -0.5, sDir < 0 ? -1.4 : -1.7, sDir > 0);
+      g.stroke();
+    } else if (variantIdx === 4) {
+      g.fillStyle = 'rgba(225, 245, 255, 0.48)';
+      for (let k = 0; k < 2; k++) {
+        const bx = mx + (k === 0 ? -6 : 6), by = my + 2 - ((frameIdx + k) % 4) * 3.2;
+        g.beginPath(); g.arc(bx, by, 2.8 + k * 1.1, 0, Math.PI * 2); g.fill();
+      }
+    }
+    g.restore();
+  }
+
+  // MOUNTED frontier horseback rider Stetson hat, neck bandana & gallop wind-stream streaks
+  if (stateIdx === 16) {
+    g.save();
+    // Crimson neck bandana above shirt collar
+    g.fillStyle = '#a82020'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+    g.beginPath();
+    g.moveTo(-18, 28);
+    g.quadraticCurveTo(yaw * 5, 32, 18, 28);
+    g.lineTo(0, 41);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Sculpted 3D Frontier Outrider Stetson Hat (curved brim + pinched cattleman crown + brass buckle band)
+    const brimY = -17 + pitch * 3;
+    g.fillStyle = '#5c3e26'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.5;
+    g.beginPath();
+    g.ellipse(yaw * 4, brimY, 45, 10.5, 0, 0, Math.PI * 2);
+    g.fill(); g.stroke();
+    g.beginPath();
+    g.moveTo(-26 + yaw * 4, brimY - 1);
+    g.quadraticCurveTo(-24 + yaw * 4, brimY - 23, -8 + yaw * 4, brimY - 20);
+    g.quadraticCurveTo(yaw * 4, brimY - 16, 8 + yaw * 4, brimY - 20);
+    g.quadraticCurveTo(24 + yaw * 4, brimY - 23, 26 + yaw * 4, brimY - 1);
+    g.quadraticCurveTo(yaw * 4, brimY + 4, -26 + yaw * 4, brimY - 1);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Leather hatband + gold buckle
+    g.fillStyle = '#2a1a10';
+    g.fillRect(-24 + yaw * 4, brimY - 6, 48, 4.5);
+    g.fillStyle = '#f4c430';
+    g.fillRect(-4 + yaw * 5, brimY - 6.5, 8, 5.2);
+    // Gallop wind-stream streaks whipping across the medallion
+    g.strokeStyle = 'rgba(255, 236, 185, 0.55)'; g.lineWidth = 1.8; g.lineCap = 'round';
+    const wShift = (frameIdx % 4) * 3.5;
+    g.beginPath();
+    g.moveTo(-46 + wShift, -4); g.lineTo(-32 + wShift, -4);
+    g.moveTo(30 + wShift * 0.7, 8); g.lineTo(45 + wShift * 0.7, 8);
+    g.stroke();
+    g.restore();
+  }
+
+  // EXCAVATE steel-reinforced trench sapper hardhat, glowing carbide headlamp, cheek dirt smudges & flying earth clods
+  if (stateIdx === 17) {
+    g.save();
+    // Subterranean soil smudge marks on cheeks
+    g.fillStyle = 'rgba(78, 52, 32, 0.46)';
+    g.beginPath();
+    g.ellipse(-15 + yaw * 6, 9 + pitch * 4, 6.8, 3.6, 0.22, 0, Math.PI * 2);
+    g.ellipse(14 + yaw * 6, 11 + pitch * 4, 5.8, 3.2, -0.18, 0, Math.PI * 2);
+    g.fill();
+    // 3D Amber-Gold Trench Sapper Hardhat with front brim & steel crown rib
+    const brimY = -16 + pitch * 3;
+    g.fillStyle = '#c88c20'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+    g.beginPath();
+    g.ellipse(yaw * 4, brimY, 39, 9.2, 0, 0, Math.PI * 2);
+    g.fill(); g.stroke();
+    const hg = g.createLinearGradient(-22, brimY - 22, 22, brimY);
+    hg.addColorStop(0, '#ffd264');
+    hg.addColorStop(0.55, '#d49624');
+    hg.addColorStop(1, '#7c520c');
+    g.fillStyle = hg;
+    g.beginPath();
+    g.arc(yaw * 4, brimY - 1, 25.5, Math.PI, 0);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Dark steel reinforcement band + glowing carbide miner headlamp
+    g.fillStyle = '#262a30';
+    g.fillRect(-24 + yaw * 4, brimY - 6, 48, 4.6);
+    const lx = yaw * 8, ly = brimY - 10.5;
+    g.fillStyle = '#a89252'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+    g.beginPath(); g.arc(lx, ly, 6.4, 0, Math.PI * 2); g.fill(); g.stroke();
+    g.fillStyle = '#fff8b8';
+    g.beginPath(); g.arc(lx, ly, 3.8, 0, Math.PI * 2); g.fill();
+    // Flying excavated dirt clods & pebbles around the medallion
+    const clods = [[-33, 18], [32, 14], [-28, -4], [30, -8]];
+    for (let k = 0; k < 4; k++) {
+      const cx0 = clods[k][0], cy0 = clods[k][1] - ((frameIdx + k) % 4) * 3.5;
+      g.fillStyle = (k & 1) ? '#8c6238' : '#5c3e20';
+      g.strokeStyle = '#0d1218'; g.lineWidth = 1.2;
+      g.beginPath(); g.arc(cx0, cy0, 2.6 + (k & 1) * 0.8, 0, Math.PI * 2); g.fill(); g.stroke();
+    }
+    g.restore();
+  }
+
+  // DREAD Darchon holographic comms interference bars, cold cyan under-glow & electric shield-break arcs
+  if (stateIdx === 18) {
+    g.save();
+    // Cold cyan-violet holographic transmission under-glow on chin/cheeks
+    const hg = g.createRadialGradient(0, 24, 2, 0, 18, 34);
+    hg.addColorStop(0, 'rgba(0, 238, 255, 0.36)');
+    hg.addColorStop(0.6, 'rgba(200, 72, 255, 0.18)');
+    hg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    g.fillStyle = hg;
+    g.beginPath(); g.arc(0, 0, headR, 0, Math.PI * 2); g.fill();
+    // Cold sweat droplet on temple
+    const sx = -21 + yaw * 5, sy = -7 + (frameIdx % 4) * 2.4;
+    g.fillStyle = '#9ceeff'; g.strokeStyle = '#142c38'; g.lineWidth = 1.1;
+    g.beginPath();
+    g.moveTo(sx, sy - 4.2);
+    g.quadraticCurveTo(sx + 3.0, sy + 1, sx, sy + 3.4);
+    g.quadraticCurveTo(sx - 3.0, sy + 1, sx, sy - 4.2);
+    g.closePath(); g.fill(); g.stroke();
+    // Holographic cyan & magenta chromatic glitch ticks / lightning arcs
+    const gY = -18 + ((frameIdx * 11) % 34);
+    g.fillStyle = 'rgba(0, 240, 255, 0.55)';
+    g.fillRect(-38, gY, 16, 2.2);
+    g.fillStyle = 'rgba(255, 42, 140, 0.55)';
+    g.fillRect(22, -gY, 15, 2.2);
+    if (variantIdx === 4 || frameIdx === 2) {
+      g.strokeStyle = '#58f8ff'; g.lineWidth = 1.7; g.lineCap = 'round';
+      g.beginPath();
+      g.moveTo(-34, -14); g.lineTo(-27, -8); g.lineTo(-32, -3); g.lineTo(-24, 4);
+      g.moveTo(34, -10); g.lineTo(26, -4); g.lineTo(31, 2); g.lineTo(24, 9);
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  // Rising emerald recovery '+' crosses around head in HEAL state
+  if (stateIdx === 11) {
+    const cPos = [[-28, -6], [28, -12], [-22, -26]];
+    for (let k = 0; k < 3; k++) {
+      const cx0 = cPos[k][0];
+      const cy0 = cPos[k][1] - ((frameIdx + k) % 4) * 3.2;
+      g.fillStyle = k === 1 ? '#a8ffcf' : '#34f596';
+      g.strokeStyle = '#062012';
+      g.lineWidth = 1.3;
+      g.beginPath();
+      g.moveTo(cx0 - 1.6, cy0 - 4.8); g.lineTo(cx0 + 1.6, cy0 - 4.8);
+      g.lineTo(cx0 + 1.6, cy0 - 1.6); g.lineTo(cx0 + 4.8, cy0 - 1.6);
+      g.lineTo(cx0 + 4.8, cy0 + 1.6); g.lineTo(cx0 + 1.6, cy0 + 1.6);
+      g.lineTo(cx0 + 1.6, cy0 + 4.8); g.lineTo(cx0 - 1.6, cy0 + 4.8);
+      g.lineTo(cx0 - 1.6, cy0 + 1.6); g.lineTo(cx0 - 4.8, cy0 + 1.6);
+      g.lineTo(cx0 - 4.8, cy0 - 1.6); g.lineTo(cx0 - 1.6, cy0 - 1.6);
+      g.closePath();
+      g.fill(); g.stroke();
+    }
+  }
   g.restore(); // end head transform
 
   // Impact flash wash inside medallion during HURT peak
@@ -69488,7 +73994,7 @@ function buildHudHeadFallbackSheet() {
 // ============================================================================
 const HUD_ENEMY_HEAD_ANGLES = 8;
 const HUD_ENEMY_HEAD_STATES = 5;
-const HUD_ENEMY_HEAD_VARIANTS = 3;
+const HUD_ENEMY_HEAD_VARIANTS = 5;
 const HUD_ENEMY_STATE = {
   UNAWARE: 0,
   SUSPICIOUS: 1,
@@ -69528,17 +74034,104 @@ const HUD_ENEMY_PROFILES = {
   cowboy:         { shirt: '#9e7a54', shirtDk: '#684e34', shirtHi: '#c8a27a', head: 'stetson', hat: '#60482e', hatBand: '#2c1e14' },
   cowgirl:        { shirt: '#c49c76', shirtDk: '#8a6646', shirtHi: '#e6c29e', head: 'stetson', hat: '#7e603e', hatBand: '#3a2618', female: true, hair: '#683e22', hairHi: '#96603a', pony: true },
   cop:            { shirt: '#4a4e5c', shirtDk: '#2c303a', shirtHi: '#747a8c', head: 'cop_hat', hat: '#2e2c34', badge: '#d8be6a' },
-  thug:           { shirt: '#2e323c', shirtDk: '#181a20', shirtHi: '#505664', head: 'bare', collarTrim: '#b83232' }
+  police:         { shirt: '#1e3a6e', shirtDk: '#112244', shirtHi: '#3d64aa', head: 'cop_hat', hat: '#182848', hatBand: '#0c1628', badge: '#f4d458' },
+  thug:           { shirt: '#2e323c', shirtDk: '#181a20', shirtHi: '#505664', head: 'bare', collarTrim: '#b83232' },
+  nm0:            { shirt: '#526460', shirtDk: '#2c3836', shirtHi: '#7c928c', head: 'nm0_helmet', helm: '#54665f', helmDk: '#2d3934', helmHi: '#829a90', rim: '#1c2626' },
+  aerial_bomber:  { shirt: '#c25418', shirtDk: '#78300a', shirtHi: '#f08240', head: 'bomber_goggles', helm: '#3c424c', helmDk: '#20242c', helmHi: '#687280', goggleLens: '#ffb838', wildBrows: true },
+  aerial_tank:    { shirt: '#4e5462', shirtDk: '#282c36', shirtHi: '#7c8496', head: 'tank_helmet', helm: '#323846', helmDk: '#181c24', helmHi: '#626c82', visorCol: '#ff6438' },
+  occult_zombie:  { shirt: '#343a32', shirtDk: '#1c201b', shirtHi: '#525c4e', skin: '#8fa880', skinMid: '#6d8462', skinDk: '#45573e', skinHi: '#b4cc9e', head: 'zombie', eyeGlow: '#d8ff48' },
+  alien_gator:    { shirt: '#2a5834', shirtDk: '#18361f', shirtHi: '#4a8856', skin: '#3b8c42', skinMid: '#26662c', skinDk: '#153e1a', skinHi: '#76c86e', head: 'alien_gator', scaleCol: '#1f5224' },
+  bug:            { shirt: '#3d2438', shirtDk: '#22121f', shirtHi: '#643c5c', skin: '#442b42', skinMid: '#2e1b2d', skinDk: '#190e18', skinHi: '#745270', head: 'bug', eyeCol: '#ff5238' },
+  snail:          { shirt: '#8a623c', shirtDk: '#54381e', shirtHi: '#b88a5c', skin: '#c4b078', skinMid: '#9c8854', skinDk: '#685834', skinHi: '#e6d6a2', head: 'snail', shellCol: '#9a5e32' },
+  snail_hybrid:   { shirt: '#2d5c4e', shirtDk: '#18362e', shirtHi: '#4c8e7a', skin: '#58b46e', skinMid: '#3a864e', skinDk: '#205430', skinHi: '#92e2a0', head: 'snail_hybrid', shellCol: '#6e329a', eyeGlow: '#7eff9a' },
+  saucer:         { shirt: '#546474', shirtDk: '#2e3844', shirtHi: '#8498ac', skin: '#68b86a', skinMid: '#48904c', skinDk: '#2c6030', skinHi: '#a4e8a4', head: 'saucer_dome', domeCol: '#7ce8ff' },
+  saucer_red:     { shirt: '#7a262c', shirtDk: '#4a1216', shirtHi: '#b44850', skin: '#74c068', skinMid: '#4e9446', skinDk: '#2c6228', skinHi: '#b0ec9e', head: 'saucer_dome', domeCol: '#ff6e78' },
+  sia:            { shirt: '#1e222b', shirtDk: '#0f1218', shirtHi: '#3d4454', head: 'shades', collarTrim: '#58d8ff' },
+  farmer_m:       { shirt: '#3b6ca8', shirtDk: '#22446e', shirtHi: '#6698d4', head: 'straw_hat', hat: '#deb85c', hatBand: '#9c3628' },
+  farmer_f:       { shirt: '#c85a48', shirtDk: '#843428', shirtHi: '#f08c7a', head: 'straw_hat', hat: '#e4c26a', hatBand: '#3b6ca8', female: true, hair: '#8c4e24', hairHi: '#be7640', pony: true },
+  villager_m:     { shirt: '#6a8264', shirtDk: '#3e523a', shirtHi: '#94ae8e', head: 'bare' },
+  villager_f:     { shirt: '#9c68a8', shirtDk: '#643d6e', shirtHi: '#ca98d6', head: 'bare', female: true, hair: '#683e22', hairHi: '#96603a', pony: true },
+  frontier_f:     { shirt: '#b87654', shirtDk: '#784830', shirtHi: '#e2a482', head: 'bonnet', hat: '#ece2cf', hatBand: '#8c3b32', female: true, hair: '#5a361e', hairHi: '#8c5a38' },
+  gang_1:         { shirt: '#6b21a8', shirtDk: '#3b0764', shirtHi: '#9333ea', head: 'gang_bandana', bandCol: '#eab308', bandDk: '#a16207', collarTrim: '#facc15' },
+  gang_2:         { shirt: '#1c1f26', shirtDk: '#0b0d12', shirtHi: '#3c424f', skin: '#9a684a', skinMid: '#784d35', skinDk: '#523222', skinHi: '#be8a68', head: 'gang_bandana', bandCol: '#dc2626', bandDk: '#7f1d1d', collarTrim: '#ef4444' },
+  gang_3:         { shirt: '#4d6436', shirtDk: '#2e3e1e', shirtHi: '#749254', head: 'gang_bandana', bandCol: '#e5d8b8', bandDk: '#a89672', collarTrim: '#f5ebd0' },
+  dad:            { shirt: '#3a5a78', shirtDk: '#22384e', shirtHi: '#628ab0', head: 'dad_glasses', hair: '#747a82', hairHi: '#a6aeb8' },
+  city_citizen_m: { shirt: '#288ba3', shirtDk: '#175868', shirtHi: '#56b8d0', head: 'citizen_hair', hair: '#4c2d1e', hairHi: '#7a4d36' },
+  city_neutral_m: { shirt: '#bc523b', shirtDk: '#7a3020', shirtHi: '#e67c64', skin: '#b07953', skinMid: '#8e5d3b', skinDk: '#5e3b24', skinHi: '#d4a07a', head: 'beanie', hat: '#2c343e', hatBand: '#e4ab3b' },
+  cow:            { shirt: '#f4f0e6', shirtDk: '#c8c2b4', shirtHi: '#ffffff', skin: '#f4f0e6', skinMid: '#dcd6c8', skinDk: '#b4ae9e', skinHi: '#ffffff', head: 'cow', spotCol: '#2b2623', muzzleCol: '#f2b8ad' },
+  horse:          { shirt: '#8c5230', shirtDk: '#5c321a', shirtHi: '#b8744c', skin: '#8c5230', skinMid: '#6e3e22', skinDk: '#482612', skinHi: '#b8744c', head: 'horse', maneCol: '#2a180e', blazeCol: '#f5efe6' },
+  frontier_prospector: { shirt: '#a68f63', shirtDk: '#6c5b3b', shirtHi: '#cfc096', head: 'miner_cap', hat: '#77653e', hatBand: '#3a342c', beardCol: '#b8b2a2' },
+  frontier_ranchhand:  { shirt: '#a16345', shirtDk: '#6b3e28', shirtHi: '#cc8a68', head: 'straw_hat', hat: '#b29556', hatBand: '#9b3e2d', collarTrim: '#9b3e2d' },
+  frontier_trader:     { shirt: '#d0ba8b', shirtDk: '#8e7b54', shirtHi: '#eee0bc', head: 'trade_hat', hat: '#805230', hatBand: '#492b1e' },
+  frontier_smith:      { shirt: '#637377', shirtDk: '#3b4649', shirtHi: '#8fa2a6', skin: '#c48c64', skinMid: '#a06c48', skinDk: '#6e462c', skinHi: '#e2b28c', head: 'work_wrap', bandCol: '#82352a', beardCol: '#38261c' },
+  frontier_traveler:   { shirt: '#89977c', shirtDk: '#55604b', shirtHi: '#b2c2a4', head: 'travel_hat', hat: '#887551', hatBand: '#3a4a3e' },
+  frontier_marshal:    { shirt: '#3b3530', shirtDk: '#1e1b18', shirtHi: '#625850', head: 'stetson', hat: '#4a3623', hatBand: '#8c2820', badge: '#ffd448', mustacheCol: '#4a3222' },
+  nm0_scientist:       { shirt: '#ecf0f2', shirtDk: '#aeb8c0', shirtHi: '#ffffff', head: 'lab_goggles', goggleLens: '#5ce6c4', collarTrim: '#3a4452' },
+  city_boxer:          { shirt: '#b82832', shirtDk: '#74141c', shirtHi: '#e8525c', skin: '#c28c62', skinMid: '#9e6a44', skinDk: '#6c4428', skinHi: '#e4b48c', head: 'boxer_headgear', helm: '#c8242e', helmDk: '#7c1218', helmHi: '#f45c64' },
+  mae_barkeep:         { shirt: '#8c3828', shirtDk: '#541e14', shirtHi: '#b85642', head: 'bartender_hair', hair: '#3e2618', hairHi: '#6e462c', mustacheCol: '#3e2618', collarTrim: '#f2eadc' },
+  boxing_trainer:      { shirt: '#34484f', shirtDk: '#1e2c30', shirtHi: '#56727c', head: 'trainer_cap', hat: '#26343a', hatBand: '#e2b848', hair: '#787e86', collarTrim: '#e2e8f0' },
+  iron_jack:           { shirt: '#3a2420', shirtDk: '#1e1210', shirtHi: '#62403a', skin: '#c8926c', skinMid: '#a4704c', skinDk: '#70482e', skinHi: '#e6b490', head: 'boss_brawler', hat: '#1e1a1a', hatBand: '#b82420', eyepath: true, scar: true, wildBrows: true },
+  big_hank:            { shirt: '#4e2e24', shirtDk: '#2c1812', shirtHi: '#784c3e', skin: '#be8660', skinMid: '#9a6442', skinDk: '#683e26', skinHi: '#dea882', head: 'bandit_hat', hat: '#281e1c', hatBand: '#941c18', beardCol: '#2a1c16', cigar: true, wildBrows: true },
+  quickhand_reed:      { shirt: '#2b2628', shirtDk: '#141112', shirtHi: '#4c4448', skin: '#d6a27c', skinMid: '#b4805c', skinDk: '#80543a', skinHi: '#f2c4a0', head: 'stetson', hat: '#1c181a', hatBand: '#d4af37',mustacheCol: '#241c18', cigar: true, scar: true },
+  darchon:             { shirt: '#1c1e24', shirtDk: '#0b0c10', shirtHi: '#3c404a', skin: '#676058', skinMid: '#4c4640', skinDk: '#262320', skinHi: '#8a8278', head: 'darchon', hair: '#4a5058', hairDk: '#1a1d22', hairHi: '#7e8690', collarTrim: '#525866', wildBrows: true },
+  frontier_bandit:     { shirt: '#5c2c28', shirtDk: '#361614', shirtHi: '#884640', skin: '#cfa07c', skinMid: '#ad7c5a', skinDk: '#7a5036', skinHi: '#ecc09e', head: 'bandit_hat', hat: '#362822', hatBand: '#a82420', kerchief: '#94221e', kerchiefDk: '#58100e', scar: true },
+  city_guard:          { shirt: '#2e3e4e', shirtDk: '#18222c', shirtHi: '#4e667e', head: 'nm0_helmet', helm: '#384c5e', helmDk: '#1e2a36', helmHi: '#62809c', rim: '#121a22', collarTrim: '#eab308' },
+  scarlet_jack:        { shirt: '#74261f', shirtDk: '#46120e', shirtHi: '#a83c32', skin: '#cfa07c', skinMid: '#ad7c5a', skinDk: '#784e34', skinHi: '#ecc29e', head: 'bandit_hat', hat: '#74261f', hatBand: '#cda05b', kerchief: '#cda05b', kerchiefDk: '#8c6830', scar: true, wildBrows: true },
+  iron_ada:            { shirt: '#3a404a', shirtDk: '#1e2228', shirtHi: '#606a78', skin: '#e2b290', skinMid: '#c08e6c', skinDk: '#8c5c42', skinHi: '#fae0c8', head: 'bandit_hat', hat: '#2c3038', hatBand: '#cda05b', kerchief: '#cda05b', kerchiefDk: '#8c6830', crownGoggles: '#ff9e38', female: true, hair: '#2c1e18', hairHi: '#5c4234', pony: true, scar: true },
+  coyote_cole:         { shirt: '#584432', shirtDk: '#34261a', shirtHi: '#82684e', skin: '#c49068', skinMid: '#a06c48', skinDk: '#6c442a', skinHi: '#e2b28c', head: 'stetson', hat: '#3e2c1e', hatBand: '#cda05b', crownLamp: true, beardCol: '#54483e', mustacheCol: '#3c322a', collarTrim: '#cda05b', cigar: true, scar: true, wildBrows: true },
+  grizzly_bear:        { shirt: '#82593a', shirtDk: '#52341e', shirtHi: '#a87852', skin: '#82593a', skinMid: '#644228', skinDk: '#3e2614', skinHi: '#aa7c56', head: 'grizzly_bear', muzzleCol: '#cda87e', noseCol: '#181412', wildBrows: true },
+  gray_wolf:           { shirt: '#8d938b', shirtDk: '#545a52', shirtHi: '#b8c0b6', skin: '#8d938b', skinMid: '#6c726a', skinDk: '#424840', skinHi: '#c4ccc2', head: 'gray_wolf', muzzleCol: '#dcd8c8', noseCol: '#141618', eyeGlow: '#f6c438', wildBrows: true },
+  mountain_lion:       { shirt: '#b08e52', shirtDk: '#745a2e', shirtHi: '#d6b476', skin: '#b08e52', skinMid: '#8e6e3a', skinDk: '#5c4420', skinHi: '#d8b87c', head: 'mountain_lion', muzzleCol: '#eee6d2', noseCol: '#8c423e', eyeGlow: '#b8e848' },
+  moose:               { shirt: '#604831', shirtDk: '#3a2a1a', shirtHi: '#886a4c', skin: '#604831', skinMid: '#4a3622', skinDk: '#2e1e10', skinHi: '#86684a', head: 'moose', antlerCol: '#c8b484', muzzleCol: '#483422' },
+  bighorn_sheep:       { shirt: '#a49072', shirtDk: '#6c5c44', shirtHi: '#c8b698', skin: '#a49072', skinMid: '#847256', skinDk: '#564834', skinHi: '#cab89a', head: 'bighorn_sheep', hornCol: '#d5c698', hornDk: '#8e7e58', muzzleCol: '#ece4ce' },
+  cedar_steward:       { shirt: '#518967', shirtDk: '#366f56', shirtHi: '#74b28c', skin: '#c88e64', skinMid: '#9f6f4c', skinDk: '#6e482e', skinHi: '#e6b48e', head: 'steward_cap', hat: '#2d2924', hatBand: '#518967', badge: '#e2b76a', beardCol: '#3d322a', collarTrim: '#e2b76a' },
+  street_thug_leader:  { shirt: '#1a1d24', shirtDk: '#0c0e12', shirtHi: '#383e4c', skin: '#c48e68', skinMid: '#9e6c48', skinDk: '#6c442a', skinHi: '#e2b28e', head: 'gang_bandana', bandCol: '#1e2028', bandDk: '#c82024', collarTrim: '#f4c430', cigar: true, scar: true, wildBrows: true },
+  elk:                 { shirt: '#4e321c', shirtDk: '#2e1c0e', shirtHi: '#785232', skin: '#af8147', skinMid: '#8c6230', skinDk: '#5c3e1c', skinHi: '#d4a668', head: 'elk', antlerCol: '#dec896', muzzleCol: '#5c3e22' },
+  wolverine:           { shirt: '#675036', shirtDk: '#3e2e1c', shirtHi: '#8e704e', skin: '#675036', skinMid: '#4e3a24', skinDk: '#2e2012', skinHi: '#8e7252', head: 'wolverine', stripeCol: '#d8c8a0', noseCol: '#161210', wildBrows: true },
+  bald_eagle:          { shirt: '#523f2c', shirtDk: '#322416', shirtHi: '#785e44', skin: '#f2ede0', skinMid: '#d6cebc', skinDk: '#a89e88', skinHi: '#ffffff', head: 'bald_eagle', beakCol: '#f4c430', beakDk: '#c88e14', eyeGlow: '#ffe048', wildBrows: true },
+  rattlesnake:         { shirt: '#85703d', shirtDk: '#524420', shirtHi: '#b09858', skin: '#85703d', skinMid: '#68562c', skinDk: '#423618', skinHi: '#b49c5c', head: 'rattlesnake', scaleCol: '#3e3014', rattleCol: '#cdb781', eyeGlow: '#f8d238' },
+  raccoon:             { shirt: '#7e8071', shirtDk: '#4e5044', shirtHi: '#a6a898', skin: '#7e8071', skinMid: '#626456', skinDk: '#3e4036', skinHi: '#a8aa9a', head: 'raccoon', maskCol: '#202624', muzzleCol: '#ece6cd', noseCol: '#141618' },
+  beaver:              { shirt: '#7e5b38', shirtDk: '#4e361e', shirtHi: '#a67c52', skin: '#7e5b38', skinMid: '#624426', skinDk: '#3e2814', skinHi: '#a47a50', head: 'beaver', muzzleCol: '#a67c52', toothCol: '#f08a24', noseCol: '#1c1410' }
 };
 const HUD_ENEMY_PROFILE_KEYS = Object.keys(HUD_ENEMY_PROFILES);
 const _hudEnemySheets = Object.create(null);
 
 function hudEnemyArchetypeKey(e) {
   if (!e) return 'normal';
-  const t = e.eType;
+  const t = e.eType || e.species;
+  const nm = typeof e.name === 'string' ? e.name : (typeof e.frontierBountyName === 'string' ? e.frontierBountyName : '');
+  const nmUp = nm.toUpperCase();
+  if (nmUp.indexOf('SCARLET JACK') !== -1 || (e.frontierBountyId === 'RED_MESA' && e.frontierBountySlot === 0)) return 'scarlet_jack';
+  if (nmUp.indexOf('IRON ADA') !== -1 || (e.frontierBountyId === 'DUST_RAIL' && e.frontierBountySlot === 0)) return 'iron_ada';
+  if (nmUp.indexOf('COYOTE COLE') !== -1 || (e.frontierBountyId === 'COYOTE_MINE' && e.frontierBountySlot === 0)) return 'coyote_cole';
+  if (nmUp.indexOf('IRON JACK') !== -1) return 'iron_jack';
+  if (nmUp.indexOf('BIG HANK') !== -1) return 'big_hank';
+  if (nmUp.indexOf('QUICKHAND') !== -1) return 'quickhand_reed';
+  if (nmUp.indexOf('MAE') !== -1) return 'mae_barkeep';
+  if (nmUp.indexOf('TRAINER') !== -1 || nmUp.indexOf('COACH') !== -1) return 'boxing_trainer';
+  if (e.isForestSteward || nmUp.indexOf('STEWARD') !== -1 || t === 'CEDAR_STEWARD') return 'cedar_steward';
+  if (e.cityThugChecking || e.cityStreetFight || (typeof _streetThugActive !== 'undefined' && _streetThugActive && _streetThugActive.leader === e)) return 'street_thug_leader';
+  if (t === 'GRIZZLY_BEAR' || t === 'BLACK_BEAR') return 'grizzly_bear';
+  if (t === 'WOLVERINE') return 'wolverine';
+  if (t === 'GRAY_WOLF' || t === 'COYOTE' || t === 'RED_FOX') return 'gray_wolf';
+  if (t === 'MOUNTAIN_LION' || t === 'CANADA_LYNX') return 'mountain_lion';
+  if (t === 'ELK' || t === 'MULE_DEER' || t === 'WHITE_TAILED_DEER') return 'elk';
+  if (t === 'MOOSE') return 'moose';
+  if (t === 'BIGHORN_SHEEP') return 'bighorn_sheep';
+  if (t === 'BALD_EAGLE' || t === 'PEREGRINE_FALCON' || t === 'RED_TAILED_HAWK' || t === 'RED_SHOULDERED_HAWK' || t === 'BARRED_OWL') return 'bald_eagle';
+  if (t === 'TIMBER_RATTLESNAKE' || t === 'COPPERHEAD') return 'rattlesnake';
+  if (t === 'RACCOON' || t === 'VIRGINIA_OPOSSUM') return 'raccoon';
+  if (t === 'BEAVER' || t === 'GROUNDHOG' || t === 'YELLOW_BELLIED_MARMOT') return 'beaver';
+  if (t === 'DARCHON' || e.isDarchon) return 'darchon';
+  if (t === 'FRONTIER_BANDIT' || t === 'FRONTIER_HOSTILE') return 'frontier_bandit';
+  if (t === 'CITY_GUARD') return 'city_guard';
+  if (e.gangId === 1) return 'gang_1';
+  if (e.gangId === 2) return 'gang_2';
+  if (e.gangId === 3) return 'gang_3';
   if (t === 'FEMALE_PISTOL') return 'female';
   if (t === 'NM0_CITY_GUARD') return 'nm0_guard';
   if (t === 'NM0_GREY_FATIGUE') return 'nm0_grey';
+  if (t === 'NM0') return 'nm0';
   if (t === 'NM0_ROOKIE') return 'rookie_m';
   if (t === 'NM0_ROOKIE_F') return 'rookie_f';
   if (t === 'BANDIT') return 'bandit';
@@ -69547,22 +74140,53 @@ function hudEnemyArchetypeKey(e) {
   if (t === 'MOLOTOV') return 'molotov';
   if (t === 'AERIAL') return 'aerial';
   if (t === 'AERIAL_PISTOL') return 'aerial_pistol';
+  if (t === 'AERIAL_BOMBER') return 'aerial_bomber';
+  if (t === 'AERIAL_TANK') return 'aerial_tank';
   if (t === 'OCCULT_BLACK') return 'occult_black';
   if (t === 'OCCULT_RED') return 'occult_red';
   if (t === 'OCCULT_BLUE') return 'occult_blue';
+  if (t === 'OCCULT_ZOMBIE') return 'occult_zombie';
   if (t === 'ROBOT') return 'robot';
-  if (t === 'ALIEN_GATOR' || t === 'SNAIL_HYBRID' || t === 'SAUCER' || t === 'SAUCER_RED') return 'alien';
+  if (t === 'ALIEN_GATOR') return 'alien_gator';
+  if (t === 'BUG') return 'bug';
+  if (t === 'SNAIL') return 'snail';
+  if (t === 'SNAIL_HYBRID') return 'snail_hybrid';
+  if (t === 'SAUCER') return 'saucer';
+  if (t === 'SAUCER_RED') return 'saucer_red';
+  if (t === 'SIA') return 'sia';
   if (t === 'MILITARY_NEUTRAL') return 'military_tan';
   if (e.isMilitary) return 'military_olive';
   if (t === 'COWGIRL') return 'cowgirl';
   if (t === 'COWBOY') return 'cowboy';
+  if (t === 'POLICE') return 'police';
   if (t === 'LOCAL_COP') return 'cop';
+  if (t === 'FARMER_MALE') return 'farmer_m';
+  if (t === 'FARMER_FEMALE') return 'farmer_f';
+  if (t === 'VILLAGER_MALE') return 'villager_m';
+  if (t === 'VILLAGER_FEMALE') return 'villager_f';
+  if (t === 'NM0_SCIENTIST' || e.isNM0Scientist) return 'nm0_scientist';
+  if (t === 'CITY_BOXER' || e.cityBoxer) return 'city_boxer';
+  if (t === 'FRONTIER_MARSHAL') return 'frontier_marshal';
+  if (t === 'FRONTIER_PROSPECTOR') return 'frontier_prospector';
+  if (t === 'FRONTIER_RANCHHAND') return 'frontier_ranchhand';
+  if (t === 'FRONTIER_TRADER') return 'frontier_trader';
+  if (t === 'FRONTIER_SMITH') return 'frontier_smith';
+  if (t === 'FRONTIER_TRAVELER') return 'frontier_traveler';
+  if (t === 'DAD') return 'dad';
+  if (t === 'COW') return 'cow';
+  if (t === 'HORSE') return 'horse';
+  if (t === 'FRONTIER_TOWNSWOMAN' || e.frontierFemale) return 'frontier_f';
   if (t === 'CITY_THUG_M' || e.cityClass === 'THUG') return 'thug';
-  if (t === 'VILLAGER_FEMALE' || t === 'FARMER_FEMALE' || t === 'FRONTIER_TOWNSWOMAN' || e.frontierFemale || e.bodyW === 16) return 'female';
+  if (t === 'CITY_NEUTRAL_M' || e.cityClass === 'NEUTRAL') return 'city_neutral_m';
+  if (t === 'CITY_CITIZEN_M') return 'city_citizen_m';
+  if (t === 'CITY_CITIZEN_F' || e.bodyW === 16) return 'female';
   return 'normal';
 }
 
 const HUD_ENEMY_POPUP_MAX_VISIBLE = 10;
+// An off-screen enemy with eyes on the player shows its head pinned to the
+// screen's edge, this much larger, if it is within this range of him.
+const HUD_ENEMY_EDGE_SCALE = 1.6, HUD_ENEMY_EDGE_RANGE = 2000;
 const _hudEnemyHead = {
   initialized: false,
   archetype: 'normal',
@@ -69695,6 +74319,1982 @@ function resetHudEnemyHeadState() {
   hudEnemySyncSourceRect();
 }
 
+// ============================================================================
+// SPECIES-AUTHENTIC NON-HUMANOID 3D ANIMAL HEAD RENDERER (PASS 1: HORSE, COW, GRIZZLY BEAR)
+// Completely bypasses human shirt collar, cylinder neck, circular ball head & human mouth.
+// ============================================================================
+function paintHudAnimalHead3D(g, S, cx, cy, medR, stateIdx, variantIdx, angleIdx, sinA, dirSign, isBack, isRear34, isProfile, isFront34, pitch, roll, bobY, lidTopL, lidTopR, browTiltL, browTiltR, browY, gazeX, gazeY, winceEyes, enemySweat, rimCol, flashAmt, prof) {
+  const kind = prof.head;
+  g.lineJoin = 'round';
+  g.lineCap = 'round';
+
+  // Helper to draw species-authentic animal eye (horizontal pupil for ungulates, amber predator eye for bear)
+  const drawAnimalEye = (ex, ey, rx, ry, irisCol, pupilMode, topLid, isLeft, browShift) => {
+    if (winceEyes) {
+      g.strokeStyle = '#0d1218'; g.lineWidth = 2.8;
+      g.beginPath();
+      if (isLeft) { g.moveTo(ex - rx, ey - 3); g.lineTo(ex + rx * 0.7, ey); g.lineTo(ex - rx, ey + 3); }
+      else { g.moveTo(ex + rx, ey - 3); g.lineTo(ex - rx * 0.7, ey); g.lineTo(ex + rx, ey + 3); }
+      g.stroke();
+      return;
+    }
+    if (topLid >= 0.88) {
+      g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      g.beginPath(); g.moveTo(ex - rx, ey); g.quadraticCurveTo(ex, ey + 3.2, ex + rx, ey); g.stroke();
+      return;
+    }
+    g.save();
+    g.beginPath(); g.ellipse(ex, ey, rx, ry, 0, 0, Math.PI * 2);
+    // Spooked ungulates show white sclera rim in ALERT/COMBAT; predators have full glowing iris fill
+    const isPred = pupilMode === 'bear' || pupilMode === 'lupine' || pupilMode === 'feline';
+    g.fillStyle = isPred ? '#14100c' : (stateIdx >= 2 ? '#fdfaf2' : '#24160e');
+    g.fill(); g.clip();
+
+    const gx = ex + gazeX * rx * 0.35;
+    const gy = ey + gazeY * ry * 0.3;
+    g.fillStyle = irisCol;
+    g.beginPath();
+    g.ellipse(gx, gy, isPred ? rx * 0.92 : rx * 0.78, isPred ? ry * 0.92 : ry * 0.85, 0, 0, Math.PI * 2);
+    g.fill();
+
+    // Pupil: horizontal stadium for ungulates, vertical razor slit for feline, contracted round predator pupil for lupine/bear
+    g.fillStyle = '#070606';
+    if (pupilMode === 'ungulate') {
+      hudHeadRoundedRectPath(g, gx - rx * 0.48, gy - ry * 0.24, rx * 0.96, ry * 0.48, 1.4);
+      g.fill();
+    } else if (pupilMode === 'feline') {
+      g.beginPath();
+      g.ellipse(gx, gy, stateIdx >= 2 ? 1.15 : 1.65, ry * 0.82, 0, 0, Math.PI * 2);
+      g.fill();
+    } else {
+      g.beginPath(); g.arc(gx, gy, (stateIdx >= 2 ? 1.75 : 2.25), 0, Math.PI * 2); g.fill();
+    }
+    // Specular catchlight
+    g.fillStyle = '#ffffff';
+    g.beginPath(); g.arc(gx - rx * 0.28, gy - ry * 0.28, 1.15, 0, Math.PI * 2); g.fill();
+
+    if (topLid > 0.05) {
+      const ly = ey - ry + topLid * (ry * 1.6);
+      g.fillStyle = prof.skinMid || prof.skin;
+      g.fillRect(ex - rx - 2, ey - ry - 2, (rx + 2) * 2, ly - (ey - ry - 2));
+      g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+      g.beginPath(); g.moveTo(ex - rx - 1, ly); g.lineTo(ex + rx + 1, ly); g.stroke();
+    }
+    g.restore();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 2.1;
+    g.beginPath(); g.ellipse(ex, ey, rx, ry, 0, 0, Math.PI * 2); g.stroke();
+
+    // Heavy supraorbital brow ridge
+    const by = ey - ry - 2.2 + (browShift || 0);
+    g.strokeStyle = '#18100a'; g.lineWidth = pupilMode === 'bear' ? 3.6 : 2.5;
+    g.beginPath();
+    if (isLeft) {
+      g.moveTo(ex - rx * 1.1, by - browTiltL * 3.5);
+      g.quadraticCurveTo(ex, by - 1.5, ex + rx * 1.05, by + browTiltL * 3.5);
+    } else {
+      g.moveTo(ex - rx * 1.05, by + browTiltR * 3.5);
+      g.quadraticCurveTo(ex, by - 1.5, ex + rx * 1.1, by - browTiltR * 3.5);
+    }
+    g.stroke();
+  };
+
+  if (kind === 'horse') {
+    // ========================================================================
+    // 1. FRONTIER QUARTER HORSE / MUSTANG (3D EQUINE NECK, MANE & LONG SNOUT)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 56 + pitch * 5 + bobY;
+
+    // A. Muscular Arching Equine Neck & Flowing Multi-Lock Dark Mane Bust
+    const neckX = cx - sinA * 7;
+    g.fillStyle = '#8c5230'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 30, S + 4);
+    g.quadraticCurveTo(neckX - 24, 88, hx - 17, 72);
+    g.lineTo(hx + 17, 72);
+    g.quadraticCurveTo(neckX + 26, 88, neckX + 32, S + 4);
+    g.closePath();
+    g.fill();
+    g.save(); g.clip();
+    // Equine jugular groove & cel shadow planes
+    g.fillStyle = '#5c321a';
+    g.beginPath(); g.ellipse(neckX + 14 - sinA * 8, 96, 22, 34, -0.18, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#b8744c';
+    g.beginPath(); g.ellipse(neckX - 12 - sinA * 4, 94, 10, 26, 0.15, 0, Math.PI * 2); g.fill();
+    g.restore();
+    g.stroke();
+
+    // Flowing dark horsehair mane locks along neck crest
+    const maneX = isBack ? neckX : (isProfile ? hx - dirSign * 16 : neckX - (sinA >= 0 ? 18 : -18));
+    const mDir = sinA >= 0 ? -1 : 1;
+    g.fillStyle = '#24140b'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+    for (let k = 0; k < 4; k++) {
+      const my0 = 60 + k * 13;
+      g.beginPath();
+      g.moveTo(maneX, my0 - 6);
+      g.quadraticCurveTo(maneX + mDir * 16, my0 - 2, maneX + mDir * 19, my0 + 9);
+      g.quadraticCurveTo(maneX + mDir * 6, my0 + 8, maneX, my0 + 4);
+      g.closePath(); g.fill(); g.stroke();
+    }
+
+    // B. 3D Sculpted Equine Head & Long Tapered Nasal Bridge / Muzzle
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Pinning/swiveling equine ears (perked in UNAWARE, asymmetric in SUSPICIOUS, pinned flat back in ALERT/COMBAT/HURT)
+    const earPin = stateIdx >= 2 ? 0.48 : stateIdx === 1 ? 0.18 : 0;
+    const drawHorseEar = (side, extraTilt) => {
+      g.save();
+      const ex0 = side * (isProfile ? 4 : 15) - (isProfile ? dirSign * 8 : 0);
+      const ey0 = -21;
+      g.translate(ex0, ey0);
+      g.rotate(side * (0.22 + earPin) + (extraTilt || 0));
+      g.fillStyle = '#7a4424'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      g.beginPath();
+      g.moveTo(-5, 4);
+      g.quadraticCurveTo(-7, -14, 0, -21);
+      g.quadraticCurveTo(7, -14, 5, 4);
+      g.closePath(); g.fill(); g.stroke();
+      if (!isBack) {
+        g.fillStyle = '#c88c6c';
+        g.beginPath();
+        g.moveTo(-2.5, 2); g.quadraticCurveTo(-3.5, -10, 0, -15); g.quadraticCurveTo(3.5, -10, 2.5, 2);
+        g.closePath(); g.fill();
+      }
+      g.restore();
+    };
+    if (isProfile) {
+      drawHorseEar(-dirSign * 0.4, -dirSign * earPin * 0.7);
+      drawHorseEar(dirSign * 0.2, -dirSign * earPin * 0.5);
+    } else {
+      drawHorseEar(-1, stateIdx === 1 ? -0.25 : 0);
+      drawHorseEar(1, stateIdx === 1 ? 0.32 : 0);
+    }
+
+    // Compound 3D Equine Skull + Tapered Muzzle Contour
+    const snX = isBack ? 0 : (isProfile ? dirSign * 22 : isFront34 ? dirSign * 12 : 0);
+    const snY = 18 + pitch * 5;
+    const traceHorseHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        // Back of poll -> forehead -> long nasal bridge -> muzzle tip -> lower jaw -> deep round cheek jowl
+        g.moveTo(-d * 18, -22);
+        g.quadraticCurveTo(-d * 4, -27, d * 8, -19);
+        g.lineTo(d * 29, 7);
+        g.quadraticCurveTo(d * 34, 15, d * 28, 24);
+        g.quadraticCurveTo(d * 18, 28, d * 6, 20);
+        g.quadraticCurveTo(-d * 6, 22, -d * 16, 14);
+        g.quadraticCurveTo(-d * 26, 2, -d * 18, -22);
+      } else if (isBack || isRear34) {
+        g.moveTo(0, -25);
+        g.bezierCurveTo(24, -25, 27, 4, 18, 18);
+        g.quadraticCurveTo(0, 24, -18, 18);
+        g.bezierCurveTo(-27, 4, -24, -25, 0, -25);
+      } else {
+        // Front & Front-3/4: wide brow + round masseter cheek jowls tapering into elongated lower equine muzzle
+        g.moveTo(0, -25);
+        g.bezierCurveTo(23, -25, 26, -6, 23, 5);
+        g.quadraticCurveTo(snX + 15, 13, snX + 13, snY + 7);
+        g.quadraticCurveTo(snX, snY + 14, snX - 13, snY + 7);
+        g.quadraticCurveTo(snX - 15, 13, -23, 5);
+        g.bezierCurveTo(-26, -6, -23, -25, 0, -25);
+      }
+      g.closePath();
+    };
+
+    traceHorseHead();
+    g.fillStyle = (isBack || isRear34) ? '#6e3e22' : '#8c5230';
+    g.fill();
+
+    g.save();
+    traceHorseHead();
+    g.clip();
+
+    // 3D cel shading on equine skull & cheek masseters
+    g.fillStyle = '#5c321a';
+    g.beginPath(); g.ellipse(16 - sinA * 8, 8, 24, 28, -0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#b8744c';
+    g.beginPath(); g.ellipse(-10 + sinA * 6, -12, 13, 16, -0.25, 0, Math.PI * 2); g.fill();
+
+    if (!isBack && !isRear34) {
+      // White forehead diamond star & tapering nasal blaze stripe
+      g.fillStyle = '#f5efe6';
+      g.beginPath();
+      g.moveTo(snX * 0.25, -21);
+      g.lineTo(snX * 0.35 + 6.5, -12);
+      g.lineTo(snX * 0.82 + 3.2, snY - 7);
+      g.lineTo(snX * 0.82 - 3.2, snY - 7);
+      g.lineTo(snX * 0.35 - 6.5, -12);
+      g.closePath(); g.fill();
+
+      // Velvety dark charcoal-brown equine muzzle pad
+      const vGrad = g.createRadialGradient(snX - 2, snY - 2, 2, snX, snY + 2, 16);
+      vGrad.addColorStop(0, '#5a3826');
+      vGrad.addColorStop(0.6, '#382014');
+      vGrad.addColorStop(1, '#1e100a');
+      g.fillStyle = vGrad;
+      g.beginPath();
+      g.ellipse(snX, snY + 1, isProfile ? 12 : 14.5, 11.5, 0, 0, Math.PI * 2);
+      g.fill();
+
+      // Leather Frontier Halter / Noseband & Cheek Straps
+      g.strokeStyle = '#2a150b'; g.lineWidth = 3.2;
+      g.beginPath();
+      g.moveTo(-24, snY - 8);
+      g.quadraticCurveTo(snX, snY - 4, 24, snY - 8);
+      g.stroke();
+      g.strokeStyle = '#6e3b1e'; g.lineWidth = 1.6;
+      g.stroke();
+    } else {
+      // Rear poll mane cascade down the back of the head
+      g.fillStyle = '#24140b';
+      g.beginPath();
+      g.moveTo(-8, -26); g.lineTo(8, -26); g.lineTo(11, 24); g.lineTo(-11, 24);
+      g.closePath(); g.fill();
+    }
+
+    // State-colored studio rim light
+    g.strokeStyle = rimCol; g.globalAlpha = 0.82; g.lineWidth = 5.5;
+    traceHorseHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore(); // end horse head clip
+
+    // Crisp outer ink outline
+    traceHorseHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      // Flared comma-shaped nostrils on the 3D muzzle
+      const drawNostril = (nx, ny, s) => {
+        g.fillStyle = stateIdx >= 2 ? '#6e1d18' : '#140a06';
+        g.strokeStyle = '#0d1218'; g.lineWidth = 1.6;
+        g.beginPath();
+        g.ellipse(nx, ny, 3.0, 4.2, s * 0.32, 0, Math.PI * 2);
+        g.fill(); g.stroke();
+      };
+      if (isProfile) {
+        drawNostril(snX + dirSign * 4, snY - 1.5, dirSign);
+      } else {
+        drawNostril(snX - 6.8, snY - 1.5, -1);
+        drawNostril(snX + 6.8, snY - 1.5, 1);
+      }
+
+      // Gleaming brass bit rings at the corners of the halter noseband
+      g.strokeStyle = '#f2c438'; g.lineWidth = 2.0;
+      if (isProfile) {
+        g.beginPath(); g.arc(snX - dirSign * 7, snY - 5, 3.6, 0, Math.PI * 2); g.stroke();
+      } else {
+        g.beginPath(); g.arc(snX - 13.5, snY - 6, 3.2, 0, Math.PI * 2); g.stroke();
+        g.beginPath(); g.arc(snX + 13.5, snY - 6, 3.2, 0, Math.PI * 2); g.stroke();
+      }
+
+      // Expressive Equine Mouth (grazing grass stem in UNAWARE, snort in SUSPICIOUS, toothy neigh/whinny in ALERT/COMBAT)
+      const my = snY + 7.2;
+      if (stateIdx >= 2 && stateIdx !== 4) {
+        // Spooked / aggressive horse neighing with exposed flat white equine incisors
+        const mw = isProfile ? 7.5 : 9.2;
+        g.fillStyle = '#380e10'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+        hudHeadRoundedRectPath(g, snX - mw, my - 3.2, mw * 2, 7.2, 3);
+        g.fill(); g.stroke();
+        g.fillStyle = '#f8f4e6';
+        g.fillRect(snX - mw + 1.5, my - 2.6, (mw - 1.5) * 2, 2.6);
+        g.fillRect(snX - mw + 1.5, my + 1.0, (mw - 1.5) * 2, 2.2);
+      } else {
+        g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath();
+        g.moveTo(snX - (isProfile ? 6 : 8.5), my);
+        g.quadraticCurveTo(snX, my + (stateIdx === 4 ? -2.2 : 1.8), snX + (isProfile ? 6 : 8.5), my);
+        g.stroke();
+        // Golden prairie grass stem in mouth during calm grazing variants
+        if (stateIdx === 0 && (variantIdx === 2 || variantIdx === 4)) {
+          g.strokeStyle = '#a8d848'; g.lineWidth = 2.0;
+          g.beginPath(); g.moveTo(snX + 5, my + 0.5); g.quadraticCurveTo(snX + 16, my + 3, snX + 21, my + 9); g.stroke();
+        }
+      }
+
+      // Lateral Equine Eyes with Horizontal Rectangular Pupils
+      const ey = -5 + pitch * 4;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 11, ey, 5.2, 4.6, '#5c3214', 'ungulate', lidTopL, dirSign < 0, browY * 0.4);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 2, ey, 5.4, 4.8, '#5c3214', 'ungulate', lidTopL, dirSign > 0, browY * 0.4);
+        drawAnimalEye(dirSign * 19, ey, 4.0, 4.5, '#5c3214', 'ungulate', lidTopR, dirSign < 0, browY * 0.4);
+      } else {
+        drawAnimalEye(-14.5, ey, 5.0, 4.8, '#5c3214', 'ungulate', lidTopL, true, browY * 0.4);
+        drawAnimalEye(14.5, ey, 5.0, 4.8, '#5c3214', 'ungulate', lidTopR, false, browY * 0.4);
+      }
+    }
+
+    // Shaggy Dark Forelock Tuft hanging between the ears over the forehead
+    g.fillStyle = '#24140b'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+    g.beginPath();
+    g.moveTo(-6 + sinA * 3, -25);
+    g.quadraticCurveTo(-2 + sinA * 5, -13, 3 + sinA * 4, -11);
+    g.quadraticCurveTo(7 + sinA * 4, -18, 5 + sinA * 3, -25);
+    g.closePath(); g.fill(); g.stroke();
+
+    g.restore(); // end horse head transform
+
+  } else if (kind === 'cow') {
+    // ========================================================================
+    // 2. HOLSTEIN DAIRY COW (3D BOVINE SKULL, WIDE PINK MUZZLE, TAG & COWBELL)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 56 + pitch * 5 + bobY;
+
+    // A. Pleated Bovine Dewlap Neck, Holstein Patches & Brass Cowbell on Leather Strap
+    const neckX = cx - sinA * 4;
+    g.fillStyle = '#f4f0e6'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 34, S + 4);
+    g.quadraticCurveTo(neckX - 28, 86, hx - 19, 72);
+    g.lineTo(hx + 19, 72);
+    g.quadraticCurveTo(neckX + 28, 86, neckX + 34, S + 4);
+    g.closePath();
+    g.fill();
+    g.save(); g.clip();
+    g.fillStyle = '#cfc8b8';
+    g.beginPath(); g.ellipse(neckX + 14, 96, 22, 30, 0, 0, Math.PI * 2); g.fill();
+    // Black Holstein shoulder patch
+    g.fillStyle = '#24201e';
+    g.beginPath(); g.ellipse(neckX - 18, 98, 16, 14, 0.3, 0, Math.PI * 2); g.fill();
+    // Central vertical dewlap skin fold lines
+    g.strokeStyle = '#b4ac9c'; g.lineWidth = 1.8;
+    g.beginPath(); g.moveTo(neckX - 2, 78); g.quadraticCurveTo(neckX + 3, 96, neckX - 1, S); g.stroke();
+    g.restore();
+    g.stroke();
+
+    // Leather neck strap & 3D gleaming brass cowbell
+    g.strokeStyle = '#5c341a'; g.lineWidth = 4.5;
+    g.beginPath(); g.moveTo(hx - 19, 79); g.quadraticCurveTo(hx, 88, hx + 19, 79); g.stroke();
+    if (!isBack) {
+      const bx = hx + sinA * 8;
+      const by = 88;
+      g.fillStyle = '#e8b828'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+      g.beginPath();
+      g.moveTo(bx - 5.5, by - 3); g.lineTo(bx + 5.5, by - 3);
+      g.lineTo(bx + 7.5, by + 7); g.lineTo(bx - 7.5, by + 7);
+      g.closePath(); g.fill(); g.stroke();
+      g.fillStyle = '#785810';
+      g.beginPath(); g.arc(bx, by + 7.5, 2.2, 0, Math.PI * 2); g.fill();
+    }
+
+    // B. 3D Sculpted Trapezoidal Bovine Head, Horns, Ear-Tag & Broad Boxy Wet Pink Muzzle
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Upswept 3D Ivory Horns & Wide Paddle Bovine Ears (with yellow ranch ear-tag #07!)
+    const earDroop = stateIdx === 4 ? 0.28 : stateIdx >= 2 ? -0.18 : 0.08;
+    for (const s of [-1, 1]) {
+      if (isProfile && s !== -dirSign && s !== dirSign) continue;
+      // Curved ivory horn
+      const hGrad = g.createLinearGradient(s * 14, -20, s * 32, -36);
+      hGrad.addColorStop(0, '#efe6ce');
+      hGrad.addColorStop(0.65, '#cbb894');
+      hGrad.addColorStop(1, '#584a34');
+      g.fillStyle = hGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+      g.beginPath();
+      g.moveTo(s * 14, -21);
+      g.quadraticCurveTo(s * 34, -27, s * 31, -39);
+      g.quadraticCurveTo(s * 23, -31, s * 10, -24);
+      g.closePath(); g.fill(); g.stroke();
+
+      // Wide lateral paddle cow ear
+      g.save();
+      g.translate(s * 21, -13);
+      g.rotate(s * earDroop);
+      g.fillStyle = s > 0 ? '#24201e' : '#f4f0e6';
+      g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+      g.beginPath();
+      g.moveTo(0, -4);
+      g.quadraticCurveTo(s * 16, -9, s * 19, 1);
+      g.quadraticCurveTo(s * 13, 9, 0, 4);
+      g.closePath(); g.fill(); g.stroke();
+      if (!isBack) {
+        g.fillStyle = '#e6a89e';
+        g.beginPath(); g.ellipse(s * 10, 0.5, 5.5, 2.6, s * 0.1, 0, Math.PI * 2); g.fill();
+      }
+      // Bright yellow ranch ear-tag clipped to the left ear (s === -1)
+      if (s === -1 && !isProfile) {
+        g.fillStyle = '#f6c824'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+        hudHeadRoundedRectPath(g, -14, 3, 7.5, 8.5, 1.5);
+        g.fill(); g.stroke();
+      }
+      g.restore();
+    }
+
+    // Trapezoidal Bovine Skull Contour (wide bony brow + indented temples + wide lower snout base)
+    const snX = isBack ? 0 : (isProfile ? dirSign * 19 : isFront34 ? dirSign * 10 : 0);
+    const snY = 14 + pitch * 4;
+    const traceCowHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        g.moveTo(-d * 18, -23);
+        g.quadraticCurveTo(0, -27, d * 10, -18);
+        g.lineTo(d * 27, 4);
+        g.quadraticCurveTo(d * 32, 14, d * 25, 24);
+        g.quadraticCurveTo(d * 10, 27, -d * 12, 18);
+        g.quadraticCurveTo(-d * 24, 6, -d * 18, -23);
+      } else {
+        g.moveTo(-16, -24);
+        g.quadraticCurveTo(0, -27, 16, -24);
+        g.bezierCurveTo(25, -16, 22, 0, 24, 11);
+        g.quadraticCurveTo(22, 24, 0, 25);
+        g.quadraticCurveTo(-22, 24, -24, 11);
+        g.bezierCurveTo(-22, 0, -25, -16, -16, -24);
+      }
+      g.closePath();
+    };
+
+    traceCowHead();
+    g.fillStyle = (isBack || isRear34) ? '#dcd6c8' : '#f4f0e6';
+    g.fill();
+
+    g.save();
+    traceCowHead();
+    g.clip();
+    // 3D cel shading & asymmetric piebald black Holstein patches
+    g.fillStyle = '#d4cec0';
+    g.beginPath(); g.ellipse(16 - sinA * 8, 8, 24, 26, -0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#24201e';
+    // Large organic black patch over left eye & temple
+    g.beginPath(); g.ellipse(-14 + sinA * 6, -8, 13, 14, -0.25, 0, Math.PI * 2); g.fill();
+    // Second black patch on upper-right crown
+    g.beginPath(); g.ellipse(16 + sinA * 4, -18, 11, 9, 0.35, 0, Math.PI * 2); g.fill();
+
+    // State-colored studio rim light
+    g.strokeStyle = rimCol; g.globalAlpha = 0.82; g.lineWidth = 5.5;
+    traceCowHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceCowHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      // Broad, Boxy, Fleshy Wet Pink Bovine Muzzle Pad (protrudes slightly past jaw contour!)
+      const mw = isProfile ? 13.5 : 19.5;
+      const mh = 11.2;
+      // Open "MOO!" bellow jaw or sideways cud-chew jaw underneath muzzle
+      const cudShift = stateIdx === 0 ? ((variantIdx & 1) ? 3.2 : -2.5) : 0;
+      if (stateIdx >= 2 && stateIdx !== 4) {
+        g.fillStyle = '#3a0e12'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.ellipse(snX, snY + 9.5, mw * 0.72, 7.5, 0, 0, Math.PI * 2);
+        g.fill(); g.stroke();
+        // Curled pink bovine tongue inside open bellowing mouth
+        g.fillStyle = '#f06878';
+        g.beginPath(); g.ellipse(snX, snY + 10.5, mw * 0.48, 4.2, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#f8f4e8';
+        g.fillRect(snX - mw * 0.42, snY + 13.2, mw * 0.84, 2.2);
+      } else {
+        // Lower chin & sideways cud-chew lip
+        g.fillStyle = '#dcd4c4'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath();
+        g.ellipse(snX + cudShift, snY + 8.5, mw * 0.68, 4.8, 0, 0, Math.PI * 2);
+        g.fill(); g.stroke();
+        if (stateIdx === 0 && (variantIdx === 2 || variantIdx === 3)) {
+          // Green clover stem sticking out while chewing cud
+          g.strokeStyle = '#62c848'; g.lineWidth = 2.0;
+          g.beginPath(); g.moveTo(snX + mw * 0.6, snY + 7); g.quadraticCurveTo(snX + mw + 7, snY + 9, snX + mw + 11, snY + 14); g.stroke();
+        }
+      }
+
+      // Main cushiony wet pink bovine nose pad
+      const pGrad = g.createRadialGradient(snX - 4, snY - 4, 2, snX, snY, mw);
+      pGrad.addColorStop(0, '#ffd2c8');
+      pGrad.addColorStop(0.65, '#f2aea0');
+      pGrad.addColorStop(1, '#c8766a');
+      g.fillStyle = pGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      hudHeadRoundedRectPath(g, snX - mw, snY - mh * 0.75, mw * 2, mh * 1.45, 8.5);
+      g.fill(); g.stroke();
+
+      // Wet glistening specular highlight bar & philtrum crease
+      g.fillStyle = 'rgba(255,255,255,0.52)';
+      g.beginPath(); g.ellipse(snX - 3, snY - 4.5, mw * 0.55, 2.2, -0.05, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = '#a8584e'; g.lineWidth = 1.6;
+      g.beginPath(); g.moveTo(snX, snY - 1); g.lineTo(snX, snY + 7.2); g.stroke();
+
+      // Dark kidney-shaped bovine nostrils
+      const drawCowNostril = (nx, s) => {
+        g.fillStyle = '#3d1816'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+        g.beginPath(); g.ellipse(nx, snY - 0.5, 3.2, 4.4, s * 0.38, 0, Math.PI * 2); g.fill(); g.stroke();
+      };
+      if (isProfile) drawCowNostril(snX + dirSign * 5, dirSign);
+      else { drawCowNostril(snX - 8.5, -1); drawCowNostril(snX + 8.5, 1); }
+
+      // Wide-set Lateral Bovine Eyes with Horizontal Pupils
+      const ey = -6 + pitch * 4;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 10, ey, 5.2, 4.6, '#482c18', 'ungulate', lidTopL, dirSign < 0, browY * 0.35);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 1, ey, 5.4, 4.8, '#482c18', 'ungulate', lidTopL, dirSign > 0, browY * 0.35);
+        drawAnimalEye(dirSign * 18, ey, 4.0, 4.5, '#482c18', 'ungulate', lidTopR, dirSign < 0, browY * 0.35);
+      } else {
+        drawAnimalEye(-13.5, ey, 5.2, 4.8, '#482c18', 'ungulate', lidTopL, true, browY * 0.35);
+        drawAnimalEye(13.5, ey, 5.2, 4.8, '#482c18', 'ungulate', lidTopR, false, browY * 0.35);
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'grizzly_bear') {
+    // ========================================================================
+    // 3. ALASKAN TIMBER GRIZZLY BEAR (3D URSINE RUFF SKULL, BOXY SNOUT & FANG MAW)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 57 + pitch * 5 + bobY;
+
+    // A. Massive Shaggy Ursine Shoulder Hump & Silver-Grizzled Fur Ruff Bust
+    const neckX = cx - sinA * 3;
+    g.fillStyle = '#684226'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 46, S + 4);
+    g.lineTo(neckX - 38, 86); g.lineTo(neckX - 43, 82);
+    g.lineTo(hx - 26, 68);
+    g.lineTo(hx + 26, 68);
+    g.lineTo(neckX + 43, 82); g.lineTo(neckX + 38, 86);
+    g.lineTo(neckX + 46, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Silver-tipped grizzled chest ruff strokes
+    g.strokeStyle = '#b4926c'; g.lineWidth = 1.8;
+    for (let rx = -24; rx <= 24; rx += 8) {
+      g.beginPath(); g.moveTo(neckX + rx, 84); g.lineTo(neckX + rx * 1.1, 93); g.stroke();
+    }
+
+    // B. 3D Sculpted Broad Hexagonal Cheek-Ruff Ursine Skull & Boxy Protruding Muzzle
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Rounded Furry Ursine Ears perched on upper-outer skull corners
+    for (const s of [-1, 1]) {
+      const ex0 = s * (isProfile ? 6 : 24) - (isProfile ? dirSign * 8 : 0);
+      const ey0 = -23;
+      g.fillStyle = '#684226'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.6;
+      g.beginPath(); g.arc(ex0, ey0, 10.5, 0, Math.PI * 2); g.fill(); g.stroke();
+      if (!isBack) {
+        g.fillStyle = '#361e0e';
+        g.beginPath(); g.arc(ex0, ey0 + 1, 5.8, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#b4926c';
+        g.beginPath(); g.arc(ex0 - s * 2, ey0 - 4, 2.2, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Jagged Furry Hexagonal Ursine Skull Silhouette (wide cheek-ruff tufts!)
+    const traceBearHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        g.moveTo(-d * 24, -22);
+        g.quadraticCurveTo(0, -29, d * 14, -18);
+        // Dished concave grizzly nasal stop -> protruding boxy snout
+        g.lineTo(d * 18, -8);
+        g.lineTo(d * 34, -3);
+        g.quadraticCurveTo(d * 37, 8, d * 30, 17);
+        g.lineTo(d * 16, 22);
+        g.lineTo(-d * 14, 24);
+        g.lineTo(-d * 30, 16);
+        g.lineTo(-d * 25, 10);
+        g.lineTo(-d * 32, 3);
+        g.closePath();
+      } else {
+        // Wide ursine crown -> 3 jagged cheek-ruff fur flares per side -> broad chin
+        g.moveTo(-18, -25);
+        g.quadraticCurveTo(0, -28, 18, -25);
+        g.lineTo(29, -12);
+        g.lineTo(36, -3); g.lineTo(31, 1);
+        g.lineTo(39, 9);  g.lineTo(32, 13);
+        g.lineTo(35, 20);
+        g.quadraticCurveTo(18, 27, 0, 27);
+        g.quadraticCurveTo(-18, 27, -35, 20);
+        g.lineTo(-32, 13); g.lineTo(-39, 9);
+        g.lineTo(-31, 1);  g.lineTo(-36, -3);
+        g.lineTo(-29, -12);
+      }
+      g.closePath();
+    };
+
+    traceBearHead();
+    g.fillStyle = (isBack || isRear34) ? '#5c3a20' : '#7e5334';
+    g.fill();
+
+    g.save();
+    traceBearHead();
+    g.clip();
+    // 3D cel shading & grizzled fur highlights
+    g.fillStyle = '#4e301a';
+    g.beginPath(); g.ellipse(16 - sinA * 10, 10, 30, 28, -0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#a67a54';
+    g.beginPath(); g.ellipse(-10 + sinA * 6, -15, 16, 11, -0.25, 0, Math.PI * 2); g.fill();
+    // Deep center forehead glabellar furrow cleft
+    if (!isBack && !isRear34) {
+      g.strokeStyle = '#382010'; g.lineWidth = 2.4;
+      g.beginPath(); g.moveTo(sinA * 6, -23); g.lineTo(sinA * 8, -9); g.stroke();
+    }
+    // Silver-tipped grizzled cheek ruff highlights
+    g.strokeStyle = '#c4a47e'; g.lineWidth = 1.7;
+    for (const s of [-1, 1]) {
+      g.beginPath();
+      g.moveTo(s * 25, 2); g.lineTo(s * 33, 6);
+      g.moveTo(s * 24, 9); g.lineTo(s * 31, 14);
+      g.stroke();
+    }
+    g.strokeStyle = rimCol; g.globalAlpha = 0.85; g.lineWidth = 5.5;
+    traceBearHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceBearHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      const snX = isProfile ? dirSign * 22 : isFront34 ? dirSign * 11 : 0;
+      const snY = 8 + pitch * 4;
+
+      // 3D Hinged Lower Ursine Jaw (drops wide open into a terrifying crimson fang roar in ALERT/COMBAT!)
+      const roaring = stateIdx === 2 || stateIdx === 3;
+      const snarling = stateIdx === 1 || stateIdx === 4;
+      if (roaring) {
+        const mw = isProfile ? 12 : 16.5;
+        // Lower furry chin & jaw dropped down
+        g.fillStyle = '#4e301a'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.6;
+        g.beginPath();
+        g.ellipse(snX, snY + 16, mw * 0.92, 9.5, 0, 0, Math.PI * 2);
+        g.fill(); g.stroke();
+        // Deep crimson roaring maw cavity + black gum flews
+        g.fillStyle = '#4a0c10'; g.strokeStyle = '#140c0a'; g.lineWidth = 2.4;
+        hudHeadRoundedRectPath(g, snX - mw + 1, snY + 3, (mw - 1) * 2, 17, 6);
+        g.fill(); g.stroke();
+        // Curled red grizzly tongue
+        g.fillStyle = '#e03e4a';
+        g.beginPath(); g.ellipse(snX, snY + 13.5, mw * 0.58, 4.8, 0, 0, Math.PI * 2); g.fill();
+        // 4 Massive Curved Ivory Canine Fangs + Incisor Row
+        g.fillStyle = '#fffdf4'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.6;
+        const fSpan = isProfile ? 6.5 : 10.5;
+        for (const s of [-1, 1]) {
+          if (isProfile && s < 0) continue;
+          // Upper canine fang
+          g.beginPath();
+          g.moveTo(snX + s * fSpan - 2.8, snY + 3);
+          g.lineTo(snX + s * fSpan, snY + 12.2);
+          g.lineTo(snX + s * fSpan + 2.8, snY + 3);
+          g.closePath(); g.fill(); g.stroke();
+          // Lower canine fang
+          g.beginPath();
+          g.moveTo(snX + s * (fSpan - 1.5) - 2.2, snY + 18.5);
+          g.lineTo(snX + s * (fSpan - 1.5), snY + 11.5);
+          g.lineTo(snX + s * (fSpan - 1.5) + 2.2, snY + 18.5);
+          g.closePath(); g.fill(); g.stroke();
+        }
+        if (!isProfile) {
+          g.fillRect(snX - 6.5, snY + 3.2, 13, 2.4);
+          g.fillRect(snX - 5.5, snY + 16.2, 11, 2.2);
+        }
+      }
+
+      // Protruding 3D Boxy Tan-Gold Ursine Snout Bridge & Upper Muzzle
+      const sw = isProfile ? 13 : 17.5;
+      const sh = 11.5;
+      const sGrad = g.createRadialGradient(snX - 3, snY - 4, 2, snX, snY, sw);
+      sGrad.addColorStop(0, '#e6c49a');
+      sGrad.addColorStop(0.6, '#c4986c');
+      sGrad.addColorStop(1, '#8a603a');
+      g.fillStyle = sGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      g.beginPath();
+      g.moveTo(snX - sw * 0.72, snY - sh * 0.95);
+      g.quadraticCurveTo(snX, snY - sh * 1.15, snX + sw * 0.72, snY - sh * 0.95);
+      g.quadraticCurveTo(snX + sw * 1.08, snY + 1, snX + sw * 0.85, snY + 6.5);
+      g.quadraticCurveTo(snX, snY + 4.2, snX - sw * 0.85, snY + 6.5);
+      g.quadraticCurveTo(snX - sw * 1.08, snY + 1, snX - sw * 0.72, snY - sh * 0.95);
+      g.closePath();
+      g.fill(); g.stroke();
+
+      // Closed or warning-snarl black bear lip flews when not full-roaring
+      if (!roaring) {
+        g.strokeStyle = '#140c08'; g.lineWidth = 2.4;
+        g.beginPath();
+        g.moveTo(snX - sw * 0.65, snY + 6.5);
+        g.quadraticCurveTo(snX, snY + 3.5, snX + sw * 0.65, snY + 6.5);
+        g.stroke();
+        if (snarling) {
+          g.fillStyle = '#fffdf4'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+          for (const s of (isProfile ? [dirSign * 4] : [-8, 8])) {
+            g.beginPath();
+            g.moveTo(snX + s - 2.2, snY + 5.8);
+            g.lineTo(snX + s, snY + 11.5);
+            g.lineTo(snX + s + 2.2, snY + 5.8);
+            g.closePath(); g.fill(); g.stroke();
+          }
+        } else if (stateIdx === 0 && variantIdx === 3) {
+          // Cute pink bear tongue blep in drowsy unaware variant
+          g.fillStyle = '#e85a68'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+          g.beginPath(); g.arc(snX, snY + 7.5, 3.6, 0, Math.PI); g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Large Sculpted Wet Black Leathery Rhinarium (Bear Nose Pad)
+      const nx = snX + (isProfile ? dirSign * 4 : 0);
+      const ny = snY - 2.8;
+      const nw = isProfile ? 6.5 : 9.2;
+      g.fillStyle = '#14100e'; g.strokeStyle = '#060404'; g.lineWidth = 2.0;
+      g.beginPath();
+      g.moveTo(nx - nw, ny - 3.5);
+      g.quadraticCurveTo(nx, ny - 5.5, nx + nw, ny - 3.5);
+      g.quadraticCurveTo(nx + nw * 0.85, ny + 4.5, nx, ny + 5.8);
+      g.quadraticCurveTo(nx - nw * 0.85, ny + 4.5, nx - nw, ny - 3.5);
+      g.closePath(); g.fill(); g.stroke();
+      // Nostrils & wet leather specular glint
+      g.fillStyle = '#000000';
+      if (!isProfile) {
+        g.beginPath(); g.arc(nx - 4.2, ny - 0.5, 2.0, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.arc(nx + 4.2, ny - 0.5, 2.0, 0, Math.PI * 2); g.fill();
+      } else {
+        g.beginPath(); g.arc(nx + dirSign * 2, ny - 0.5, 2.2, 0, Math.PI * 2); g.fill();
+      }
+      g.fillStyle = 'rgba(255,255,255,0.45)';
+      g.beginPath(); g.ellipse(nx - 2, ny - 3.0, nw * 0.45, 1.4, -0.1, 0, Math.PI * 2); g.fill();
+      // Philtrum vertical split line
+      g.strokeStyle = '#140c08'; g.lineWidth = 2.0;
+      g.beginPath(); g.moveTo(nx, ny + 5.5); g.lineTo(nx, snY + 5.5); g.stroke();
+
+      // Deep-Set Piercing Amber-Gold Ursine Predator Eyes under Heavy Furrowed Brow Ridge
+      const ey = -8.5 + pitch * 4;
+      const bTilt = stateIdx >= 1 ? 0.55 : 0.25;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 11, ey, 4.4, 3.8, '#f4b428', 'bear', lidTopL, dirSign < 0, 1.2);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 0, ey, 4.6, 4.0, '#f4b428', 'bear', lidTopL, dirSign > 0, 1.2);
+        drawAnimalEye(dirSign * 18, ey, 3.8, 3.8, '#f4b428', 'bear', lidTopR, dirSign < 0, 1.2);
+      } else {
+        browTiltL = Math.max(browTiltL, bTilt);
+        browTiltR = Math.max(browTiltR, bTilt);
+        drawAnimalEye(-12.5, ey, 4.6, 4.0, '#f4b428', 'bear', lidTopL, true, 1.2);
+        drawAnimalEye(12.5, ey, 4.6, 4.0, '#f4b428', 'bear', lidTopR, false, 1.2);
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'gray_wolf') {
+    // ========================================================================
+    // 4. TIMBER GRAY WOLF (3D LUPINE DIAMOND RUFF SKULL, WEDGE SNOUT & FANG MAW)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 56 + pitch * 5 + bobY;
+
+    // A. Shaggy Lupine Hackle-Fur Shoulders & Cream Chest Blaze Bust
+    const neckX = cx - sinA * 3;
+    g.fillStyle = '#5e645c'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 42, S + 4);
+    g.lineTo(neckX - 34, 86); g.lineTo(neckX - 39, 81);
+    g.lineTo(hx - 23, 68);
+    g.lineTo(hx + 23, 68);
+    g.lineTo(neckX + 39, 81); g.lineTo(neckX + 34, 86);
+    g.lineTo(neckX + 42, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Pale cream wolf chest ruff triangle
+    if (!isBack) {
+      g.fillStyle = '#dcd8c8'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+      g.beginPath();
+      g.moveTo(neckX - 16 + sinA * 5, 76);
+      g.lineTo(neckX + 16 + sinA * 5, 76);
+      g.lineTo(neckX + 8 + sinA * 5, 96);
+      g.lineTo(neckX + sinA * 5, 104);
+      g.lineTo(neckX - 8 + sinA * 5, 96);
+      g.closePath(); g.fill(); g.stroke();
+    }
+
+    // B. 3D Sculpted Angular Diamond Lupine Head, Erect/Pinning Wolf Ears & Long Wedge Snout
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Tall Pointed Triangular Lupine Ears (pin back sharply in ALERT/COMBAT/HURT)
+    const earPin = stateIdx >= 2 ? 0.36 : stateIdx === 1 ? 0.14 : 0;
+    const drawWolfEar = (side) => {
+      g.save();
+      const ex0 = side * (isProfile ? 5 : 18) - (isProfile ? dirSign * 7 : 0);
+      const ey0 = -20;
+      g.translate(ex0, ey0);
+      g.rotate(side * (0.16 + earPin));
+      g.fillStyle = '#4e544c'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.5;
+      g.beginPath();
+      g.moveTo(-8, 4);
+      g.lineTo(side * 3, -24);
+      g.lineTo(8, 5);
+      g.closePath(); g.fill(); g.stroke();
+      if (!isBack) {
+        g.fillStyle = '#e6e2d2';
+        g.beginPath();
+        g.moveTo(-4.2, 2); g.lineTo(side * 2, -16); g.lineTo(4.2, 3);
+        g.closePath(); g.fill();
+      }
+      g.restore();
+    };
+    if (isProfile) {
+      drawWolfEar(-dirSign * 0.4);
+      drawWolfEar(dirSign * 0.2);
+    } else {
+      drawWolfEar(-1);
+      drawWolfEar(1);
+    }
+
+    // Angular Diamond Cheek-Ruff Lupine Skull Contour (3 sharp cheek fur flares per side!)
+    const traceWolfHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        g.moveTo(-d * 20, -23);
+        g.quadraticCurveTo(0, -28, d * 12, -17);
+        // Distinct canine brow stop -> long narrow wedge wolf snout
+        g.lineTo(d * 17, -7);
+        g.lineTo(d * 36, 0);
+        g.quadraticCurveTo(d * 38, 7, d * 31, 13);
+        g.lineTo(d * 12, 16);
+        g.lineTo(-d * 12, 22);
+        g.lineTo(-d * 29, 15); g.lineTo(-d * 23, 9);
+        g.lineTo(-d * 31, 3);  g.lineTo(-d * 24, -3);
+        g.closePath();
+      } else {
+        g.moveTo(-15, -24);
+        g.quadraticCurveTo(0, -27, 15, -24);
+        g.lineTo(27, -10);
+        g.lineTo(36, -2); g.lineTo(29, 2);
+        g.lineTo(40, 9);  g.lineTo(31, 13);
+        g.lineTo(35, 19);
+        g.lineTo(14, 23);
+        g.quadraticCurveTo(0, 27, -14, 23);
+        g.lineTo(-35, 19);
+        g.lineTo(-31, 13); g.lineTo(-40, 9);
+        g.lineTo(-29, 2);  g.lineTo(-36, -2);
+        g.lineTo(-27, -10);
+      }
+      g.closePath();
+    };
+
+    traceWolfHead();
+    g.fillStyle = (isBack || isRear34) ? '#686e66' : '#8d938b';
+    g.fill();
+
+    g.save();
+    traceWolfHead();
+    g.clip();
+    // Pale cream lower cheek ruff & facial mask zones (authentic timber wolf countershading!)
+    if (!isBack && !isRear34) {
+      g.fillStyle = '#e4e0d0';
+      g.beginPath();
+      g.moveTo(-40, 2);
+      g.quadraticCurveTo(-18, -4, 0, 6);
+      g.quadraticCurveTo(18, -4, 40, 2);
+      g.lineTo(38, 28); g.lineTo(-38, 28);
+      g.closePath(); g.fill();
+      // Dark charcoal dorsal skull cap & nasal bridge V-mask
+      g.fillStyle = '#4e544c';
+      g.beginPath();
+      g.moveTo(-24, -27); g.lineTo(24, -27);
+      g.lineTo(18, -8); g.lineTo(6 + sinA * 6, 11);
+      g.lineTo(-6 + sinA * 6, 11); g.lineTo(-18, -8);
+      g.closePath(); g.fill();
+      // Pale cream wolf brow crescents above eyes
+      g.fillStyle = '#ece8d8';
+      g.beginPath(); g.ellipse(-11 + sinA * 5, -12, 6.5, 3.0, -0.25, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.ellipse(11 + sinA * 5, -12, 6.5, 3.0, 0.25, 0, Math.PI * 2); g.fill();
+    } else {
+      g.fillStyle = '#4e544c';
+      g.beginPath(); g.ellipse(0, -4, 18, 24, 0, 0, Math.PI * 2); g.fill();
+    }
+    g.strokeStyle = rimCol; g.globalAlpha = 0.85; g.lineWidth = 5.5;
+    traceWolfHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceWolfHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      const snX = isProfile ? dirSign * 24 : isFront34 ? dirSign * 12 : 0;
+      const snY = 9 + pitch * 4;
+      const roaring = stateIdx === 2 || stateIdx === 3;
+      const snarling = stateIdx === 1 || stateIdx === 4;
+
+      // 3D Hinged Lower Lupine Jaw & Razor Fang Maw
+      if (roaring) {
+        const mw = isProfile ? 11 : 14.5;
+        // Dropped cream-furred lower wolf jaw
+        g.fillStyle = '#cfcbb8'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+        g.beginPath();
+        g.moveTo(snX - mw, snY + 7);
+        g.quadraticCurveTo(snX, snY + 25, snX + mw, snY + 7);
+        g.closePath(); g.fill(); g.stroke();
+        // Crimson wolf maw cavity + black gum line
+        g.fillStyle = '#420a0e'; g.strokeStyle = '#121416'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(snX - mw + 2, snY + 3);
+        g.quadraticCurveTo(snX, snY + 21, snX + mw - 2, snY + 3);
+        g.closePath(); g.fill(); g.stroke();
+        // Curled red lupine tongue
+        g.fillStyle = '#e44250';
+        g.beginPath(); g.ellipse(snX, snY + 12.5, mw * 0.52, 4.5, 0, 0, Math.PI * 2); g.fill();
+        // 4 Long Curved White Lupine Canine Fangs
+        g.fillStyle = '#ffffff'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+        const fSpan = isProfile ? 5.5 : 8.8;
+        for (const s of [-1, 1]) {
+          if (isProfile && s < 0) continue;
+          g.beginPath();
+          g.moveTo(snX + s * fSpan - 2.3, snY + 3);
+          g.lineTo(snX + s * fSpan, snY + 11.8);
+          g.lineTo(snX + s * fSpan + 2.3, snY + 3);
+          g.closePath(); g.fill(); g.stroke();
+          g.beginPath();
+          g.moveTo(snX + s * (fSpan - 1.5) - 1.9, snY + 16.8);
+          g.lineTo(snX + s * (fSpan - 1.5), snY + 10.5);
+          g.lineTo(snX + s * (fSpan - 1.5) + 1.9, snY + 16.8);
+          g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Tapered 3D Wedge Lupine Upper Muzzle & Wrinkled Snarl Ridges
+      const sw = isProfile ? 12 : 14.5;
+      g.fillStyle = '#dcd8c8'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+      g.beginPath();
+      g.moveTo(snX - sw * 0.65, snY - 12);
+      g.lineTo(snX + sw * 0.65, snY - 12);
+      g.quadraticCurveTo(snX + sw, snY + 1, snX + sw * 0.78, snY + 5.5);
+      g.quadraticCurveTo(snX, snY + 2.8, snX - sw * 0.78, snY + 5.5);
+      g.quadraticCurveTo(snX - sw, snY + 1, snX - sw * 0.65, snY - 12);
+      g.closePath(); g.fill(); g.stroke();
+      // Dark slate dorsal nasal bridge stripe
+      g.fillStyle = '#585e56';
+      g.beginPath();
+      g.moveTo(snX - 4.5, snY - 13); g.lineTo(snX + 4.5, snY - 13);
+      g.lineTo(snX + 3.2, snY - 1);  g.lineTo(snX - 3.2, snY - 1);
+      g.closePath(); g.fill();
+      // Snarl wrinkle chevrons across the nasal bridge in SUSPICIOUS/ALERT/COMBAT
+      if (stateIdx >= 1) {
+        g.strokeStyle = '#262a24'; g.lineWidth = 1.6;
+        g.beginPath();
+        g.moveTo(snX - 5, snY - 8); g.quadraticCurveTo(snX, snY - 10, snX + 5, snY - 8);
+        g.moveTo(snX - 4.5, snY - 5); g.quadraticCurveTo(snX, snY - 7, snX + 4.5, snY - 5);
+        g.stroke();
+      }
+
+      if (!roaring) {
+        if (snarling) {
+          g.fillStyle = '#ffffff'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+          for (const s of (isProfile ? [dirSign * 3] : [-6.8, 6.8])) {
+            g.beginPath();
+            g.moveTo(snX + s - 2.0, snY + 4.8);
+            g.lineTo(snX + s, snY + 10.5);
+            g.lineTo(snX + s + 2.0, snY + 4.8);
+            g.closePath(); g.fill(); g.stroke();
+          }
+        } else if (stateIdx === 0 && (variantIdx === 2 || variantIdx === 3)) {
+          // Relaxed panting pink wolf tongue in unaware state
+          g.fillStyle = '#ef6270'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.6;
+          g.beginPath();
+          g.moveTo(snX - 3.8, snY + 4.8);
+          g.quadraticCurveTo(snX - 4.5, snY + 13.5, snX, snY + 14.2);
+          g.quadraticCurveTo(snX + 4.5, snY + 13.5, snX + 3.8, snY + 4.8);
+          g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Black Angular Canine Nose Pad (Rhinarium)
+      const nx = snX + (isProfile ? dirSign * 4 : 0);
+      const ny = snY - 2.2;
+      g.fillStyle = '#121416'; g.strokeStyle = '#050608'; g.lineWidth = 1.8;
+      g.beginPath();
+      g.moveTo(nx - 6.8, ny - 3.2);
+      g.quadraticCurveTo(nx, ny - 4.8, nx + 6.8, ny - 3.2);
+      g.lineTo(nx, ny + 3.8);
+      g.closePath(); g.fill(); g.stroke();
+      g.fillStyle = 'rgba(255,255,255,0.45)';
+      g.beginPath(); g.ellipse(nx - 1.5, ny - 2.4, 3.2, 1.1, -0.1, 0, Math.PI * 2); g.fill();
+
+      // Piercing Almond Golden-Amber Lupine Eyes
+      const ey = -7.5 + pitch * 4;
+      const bTilt = stateIdx >= 1 ? 0.62 : 0.32;
+      browTiltL = Math.max(browTiltL, bTilt);
+      browTiltR = Math.max(browTiltR, bTilt);
+      if (isProfile) {
+        drawAnimalEye(dirSign * 11, ey, 5.0, 3.8, '#ffc828', 'lupine', lidTopL, dirSign < 0, 1.0);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 1, ey, 5.2, 4.0, '#ffc828', 'lupine', lidTopL, dirSign > 0, 1.0);
+        drawAnimalEye(dirSign * 18, ey, 4.0, 3.8, '#ffc828', 'lupine', lidTopR, dirSign < 0, 1.0);
+      } else {
+        drawAnimalEye(-12.5, ey, 5.2, 3.9, '#ffc828', 'lupine', lidTopL, true, 1.0);
+        drawAnimalEye(12.5, ey, 5.2, 3.9, '#ffc828', 'lupine', lidTopR, false, 1.0);
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'mountain_lion') {
+    // ========================================================================
+    // 5. ROCKY MOUNTAIN COUGAR (3D FELINE SKULL, WHISKER PADS & VERTICAL SLIT EYES)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 57 + pitch * 5 + bobY;
+
+    // A. Sleek Muscular Tawny Feline Neck & Cream Throat Patch
+    const neckX = cx - sinA * 3;
+    g.fillStyle = '#b08e52'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 35, S + 4);
+    g.quadraticCurveTo(neckX - 28, 86, hx - 19, 70);
+    g.lineTo(hx + 19, 70);
+    g.quadraticCurveTo(neckX + 28, 86, neckX + 35, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    if (!isBack) {
+      g.fillStyle = '#eee6d2';
+      g.beginPath(); g.ellipse(neckX + sinA * 5, 92, 13, 18, 0, 0, Math.PI * 2); g.fill();
+    }
+
+    // B. 3D Sculpted Feline Zygomatic Skull, Rounded Ocelli Ears, Tear Streaks & Whiskered Pads
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Rounded Dark-Backed Cougar Ears (flatten sideways in SUSPICIOUS/ALERT/COMBAT!)
+    const earFlat = stateIdx >= 2 ? 0.42 : stateIdx === 1 ? 0.22 : 0;
+    for (const s of [-1, 1]) {
+      g.save();
+      const ex0 = s * (isProfile ? 5 : 21) - (isProfile ? dirSign * 7 : 0);
+      const ey0 = -21;
+      g.translate(ex0, ey0);
+      g.rotate(s * (0.18 + earFlat));
+      g.fillStyle = (isBack || isRear34) ? '#1e1610' : '#9e7c42';
+      g.strokeStyle = '#0d1218'; g.lineWidth = 2.5;
+      g.beginPath();
+      g.moveTo(-8, 4);
+      g.quadraticCurveTo(-9, -13, 0, -16);
+      g.quadraticCurveTo(9, -13, 8, 4);
+      g.closePath(); g.fill(); g.stroke();
+      if (isBack || isRear34) {
+        // White feline ocelli ear-spot on rear of black cougar ears
+        g.fillStyle = '#eee6d2';
+        g.beginPath(); g.ellipse(0, -6, 4.2, 2.6, 0, 0, Math.PI * 2); g.fill();
+      } else {
+        g.fillStyle = '#1e1610';
+        g.beginPath(); g.arc(s * 1, -12, 4.5, Math.PI, 0); g.fill();
+        g.fillStyle = '#e8dec8';
+        g.beginPath(); g.ellipse(0, -4, 4.2, 5.2, 0, 0, Math.PI * 2); g.fill();
+      }
+      g.restore();
+    }
+
+    // Broad Zygomatic Cheekbone Feline Skull Contour
+    const traceCougarHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        g.moveTo(-d * 21, -22);
+        g.quadraticCurveTo(0, -28, d * 14, -17);
+        // Steep feline forehead stop -> short powerful feline muzzle
+        g.lineTo(d * 28, -2);
+        g.quadraticCurveTo(d * 31, 7, d * 24, 15);
+        g.quadraticCurveTo(d * 14, 23, -d * 6, 22);
+        g.quadraticCurveTo(-d * 25, 16, -d * 21, -22);
+      } else {
+        // High rounded feline dome -> flared zygomatic cheek arches -> tapered chin
+        g.moveTo(-17, -24);
+        g.quadraticCurveTo(0, -28, 17, -24);
+        g.bezierCurveTo(31, -14, 34, 4, 25, 16);
+        g.quadraticCurveTo(14, 25, 0, 25);
+        g.quadraticCurveTo(-14, 25, -25, 16);
+        g.bezierCurveTo(-34, 4, -31, -14, -17, -24);
+      }
+      g.closePath();
+    };
+
+    traceCougarHead();
+    g.fillStyle = (isBack || isRear34) ? '#8e6e3a' : '#b89456';
+    g.fill();
+
+    g.save();
+    traceCougarHead();
+    g.clip();
+    g.fillStyle = '#846432';
+    g.beginPath(); g.ellipse(16 - sinA * 9, 9, 27, 26, -0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#dcba7e';
+    g.beginPath(); g.ellipse(-10 + sinA * 6, -15, 15, 10, -0.25, 0, Math.PI * 2); g.fill();
+    if (!isBack && !isRear34) {
+      // Pale cream feline chin & under-eye highlights
+      g.fillStyle = '#f2ead8';
+      g.beginPath(); g.ellipse(sinA * 10, 19, 14, 7.5, 0, 0, Math.PI * 2); g.fill();
+      // Signature black cougar malar tear streaks from inner eye corners down to whisker pads
+      const fx0 = isProfile ? dirSign * 16 : isFront34 ? dirSign * 10 : 0;
+      g.strokeStyle = '#1c140e'; g.lineWidth = 2.6;
+      if (!isProfile) {
+        g.beginPath();
+        g.moveTo(fx0 - 8.5, -2); g.quadraticCurveTo(fx0 - 11, 5, fx0 - 9.5, 11);
+        g.moveTo(fx0 + 8.5, -2); g.quadraticCurveTo(fx0 + 11, 5, fx0 + 9.5, 11);
+        g.stroke();
+      } else {
+        g.beginPath();
+        g.moveTo(fx0, -2); g.quadraticCurveTo(fx0 - dirSign * 2, 5, fx0, 11);
+        g.stroke();
+      }
+    }
+    g.strokeStyle = rimCol; g.globalAlpha = 0.84; g.lineWidth = 5.5;
+    traceCougarHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceCougarHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      const snX = isProfile ? dirSign * 20 : isFront34 ? dirSign * 10 : 0;
+      const snY = 9 + pitch * 4;
+      const hissing = stateIdx === 2 || stateIdx === 3;
+
+      // 3D Hinged Hissing / Pouncing Cougar Maw with 4 Needle Saber Fangs
+      if (hissing) {
+        const mw = isProfile ? 9.5 : 12.5;
+        g.fillStyle = '#ede4d0'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+        g.beginPath(); g.ellipse(snX, snY + 13.5, mw * 0.88, 7.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#480c12'; g.strokeStyle = '#16100c'; g.lineWidth = 2.0;
+        hudHeadRoundedRectPath(g, snX - mw + 1.5, snY + 2.5, (mw - 1.5) * 2, 13.5, 5);
+        g.fill(); g.stroke();
+        // Raspy pink feline tongue
+        g.fillStyle = '#ec5a6c';
+        g.beginPath(); g.ellipse(snX, snY + 11, mw * 0.52, 4.0, 0, 0, Math.PI * 2); g.fill();
+        // 4 Needle-Sharp Feline Canine Fangs
+        g.fillStyle = '#fffdf6'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+        const fSpan = isProfile ? 4.8 : 7.6;
+        for (const s of [-1, 1]) {
+          if (isProfile && s < 0) continue;
+          g.beginPath();
+          g.moveTo(snX + s * fSpan - 2.0, snY + 2.5);
+          g.lineTo(snX + s * fSpan, snY + 10.8);
+          g.lineTo(snX + s * fSpan + 2.0, snY + 2.5);
+          g.closePath(); g.fill(); g.stroke();
+          g.beginPath();
+          g.moveTo(snX + s * (fSpan - 1.2) - 1.6, snY + 15.2);
+          g.lineTo(snX + s * (fSpan - 1.2), snY + 9.8);
+          g.lineTo(snX + s * (fSpan - 1.2) + 1.6, snY + 15.2);
+          g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Dual Plump Cream-White Feline Whisker Pads (Peanut Muzzle)
+      g.fillStyle = '#f5efe0'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.1;
+      if (isProfile) {
+        g.beginPath(); g.ellipse(snX + dirSign * 2, snY + 1.5, 9.2, 6.8, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+      } else {
+        g.beginPath(); g.ellipse(snX - 6.6, snY + 1.5, 7.8, 6.2, -0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.beginPath(); g.ellipse(snX + 6.6, snY + 1.5, 7.8, 6.2, 0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+      // Whisker follicle dots & 6 Sweeping White Feline Vibrissae (Whiskers)
+      g.fillStyle = '#241810';
+      if (!isProfile) {
+        for (const s of [-1, 1]) {
+          g.beginPath(); g.arc(snX + s * 6.5, snY + 0.5, 1.0, 0, Math.PI * 2); g.fill();
+          g.beginPath(); g.arc(snX + s * 8.8, snY + 2.2, 1.0, 0, Math.PI * 2); g.fill();
+        }
+      }
+      g.strokeStyle = 'rgba(255,253,245,0.82)'; g.lineWidth = 1.4;
+      for (const s of [-1, 1]) {
+        if (isProfile && s !== dirSign) continue;
+        g.beginPath();
+        g.moveTo(snX + s * 9, snY + 0.5); g.quadraticCurveTo(snX + s * 20, snY - 2, snX + s * 29, snY + 1);
+        g.moveTo(snX + s * 9, snY + 2.8); g.quadraticCurveTo(snX + s * 20, snY + 3, snX + s * 28, snY + 7);
+        g.moveTo(snX + s * 8, snY + 4.8); g.quadraticCurveTo(snX + s * 18, snY + 7, snX + s * 24, snY + 12);
+        g.stroke();
+      }
+
+      // Heart-Shaped Pink-Terracotta Feline Nose Leather
+      const nx = snX + (isProfile ? dirSign * 3.5 : 0);
+      const ny = snY - 2.6;
+      g.fillStyle = '#b4524a'; g.strokeStyle = '#18100c'; g.lineWidth = 1.9;
+      g.beginPath();
+      g.moveTo(nx - 5.6, ny - 2.8);
+      g.quadraticCurveTo(nx, ny - 4.2, nx + 5.6, ny - 2.8);
+      g.lineTo(nx, ny + 3.2);
+      g.closePath(); g.fill(); g.stroke();
+
+      // Slanted Emerald-Gold Feline Predator Eyes with Vertical Razor-Slit Pupils
+      const ey = -6.5 + pitch * 4;
+      const bTilt = stateIdx >= 1 ? 0.58 : 0.26;
+      browTiltL = Math.max(browTiltL, bTilt);
+      browTiltR = Math.max(browTiltR, bTilt);
+      if (isProfile) {
+        drawAnimalEye(dirSign * 11, ey, 5.2, 4.4, '#c4e838', 'feline', lidTopL, dirSign < 0, 0.8);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 1, ey, 5.4, 4.5, '#c4e838', 'feline', lidTopL, dirSign > 0, 0.8);
+        drawAnimalEye(dirSign * 17.5, ey, 4.2, 4.3, '#c4e838', 'feline', lidTopR, dirSign < 0, 0.8);
+      } else {
+        drawAnimalEye(-12.5, ey, 5.4, 4.4, '#c4e838', 'feline', lidTopL, true, 0.8);
+        drawAnimalEye(12.5, ey, 5.4, 4.4, '#c4e838', 'feline', lidTopR, false, 0.8);
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'moose') {
+    // ========================================================================
+    // 6. ALASKAN BULL MOOSE (3D PALMATE DISH ANTLERS, OVERHANG SNOUT & BELL)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 58 + pitch * 4 + bobY;
+
+    // A. Massive Humped Dark-Chestnut Moose Neck & Pendulous Throat Bell (Dewlap)
+    const neckX = cx - sinA * 5;
+    g.fillStyle = '#523a22'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 36, S + 4);
+    g.quadraticCurveTo(neckX - 30, 84, hx - 18, 70);
+    g.lineTo(hx + 18, 70);
+    g.quadraticCurveTo(neckX + 30, 84, neckX + 36, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Signature Bull Moose Pendulous Furry Throat Bell hanging beneath the jaw!
+    if (!isBack) {
+      const bx = hx + sinA * 6;
+      g.fillStyle = '#322010'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      g.beginPath();
+      g.moveTo(bx - 6, 76);
+      g.quadraticCurveTo(bx - 9, 95, bx, 103);
+      g.quadraticCurveTo(bx + 9, 95, bx + 6, 76);
+      g.closePath(); g.fill(); g.stroke();
+    }
+
+    // B. 3D Sculpted Moose Head, Towering Palmate Dish Antlers & Bulbous Overhang Muzzle
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Towering 3D Multi-Tined Scooped Palmate Bone Antlers & Long Mulish Moose Ears
+    for (const s of [-1, 1]) {
+      // Scooped palmate bone dish with 5 ivory tines
+      const aGrad = g.createLinearGradient(s * 12, -16, s * 46, -42);
+      aGrad.addColorStop(0, '#9c8454');
+      aGrad.addColorStop(0.55, '#decb98');
+      aGrad.addColorStop(1, '#fbf6e8');
+      g.fillStyle = aGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+      g.beginPath();
+      g.moveTo(s * 12, -17);
+      // Brow tine jutting forward/up
+      g.lineTo(s * 22, -23); g.lineTo(s * 20, -34); g.lineTo(s * 26, -26);
+      // Main palmate dish tines
+      g.lineTo(s * 32, -41); g.lineTo(s * 35, -30);
+      g.lineTo(s * 42, -39); g.lineTo(s * 41, -26);
+      g.lineTo(s * 48, -31); g.lineTo(s * 45, -18);
+      g.lineTo(s * 49, -19); g.lineTo(s * 40, -10);
+      g.quadraticCurveTo(s * 26, -8, s * 13, -12);
+      g.closePath(); g.fill(); g.stroke();
+      // Concave palmate dish shading rib
+      g.strokeStyle = '#8a7244'; g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(s * 18, -16); g.quadraticCurveTo(s * 32, -18, s * 39, -24); g.stroke();
+
+      // Long mulish moose ears tucked below the antler pedicles
+      const earTilt = stateIdx >= 2 ? 0.32 : 0.05;
+      g.save();
+      g.translate(s * 19, -8);
+      g.rotate(s * earTilt);
+      g.fillStyle = '#5c4228'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(0, -3.5);
+      g.quadraticCurveTo(s * 16, -9, s * 21, -1);
+      g.quadraticCurveTo(s * 15, 7, 0, 3.5);
+      g.closePath(); g.fill(); g.stroke();
+      g.restore();
+    }
+
+    // Elongated Cervine Skull + Huge Bulbous Roman-Nose Overhang Muzzle
+    const snX = isBack ? 0 : (isProfile ? dirSign * 22 : isFront34 ? dirSign * 11 : 0);
+    const snY = 13 + pitch * 4;
+    const traceMooseHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        // Narrow upper poll -> Roman nose hump -> huge bulbous overhanging upper lip -> recessed lower jaw
+        g.moveTo(-d * 17, -21);
+        g.quadraticCurveTo(-d * 2, -25, d * 9, -15);
+        g.quadraticCurveTo(d * 26, -7, d * 34, 6);
+        g.quadraticCurveTo(d * 36, 18, d * 24, 24);
+        g.quadraticCurveTo(d * 14, 25, d * 8, 19);
+        g.quadraticCurveTo(-d * 4, 22, -d * 15, 14);
+        g.quadraticCurveTo(-d * 23, 2, -d * 17, -21);
+      } else {
+        // Narrow crown & eye bridge flaring down into wide bulbous overhang moose snout
+        g.moveTo(-14, -22);
+        g.quadraticCurveTo(0, -25, 14, -22);
+        g.bezierCurveTo(21, -14, 18, -3, 22, 8);
+        g.quadraticCurveTo(24, 23, 0, 25);
+        g.quadraticCurveTo(-24, 23, -22, 8);
+        g.bezierCurveTo(-18, -3, -21, -14, -14, -22);
+      }
+      g.closePath();
+    };
+
+    traceMooseHead();
+    g.fillStyle = (isBack || isRear34) ? '#4a3622' : '#644a30';
+    g.fill();
+
+    g.save();
+    traceMooseHead();
+    g.clip();
+    g.fillStyle = '#3e2b18';
+    g.beginPath(); g.ellipse(14 - sinA * 8, 8, 22, 26, -0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#8c6c4a';
+    g.beginPath(); g.ellipse(-8 + sinA * 5, -13, 11, 13, -0.2, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = rimCol; g.globalAlpha = 0.82; g.lineWidth = 5.5;
+    traceMooseHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceMooseHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      // Recessed lower moose jaw (drops open in ALERT/COMBAT rut roar or chews willow twig in UNAWARE)
+      const mw = isProfile ? 14 : 18.5;
+      if (stateIdx >= 2 && stateIdx !== 4) {
+        g.fillStyle = '#380e10'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath(); g.ellipse(snX, snY + 11.5, mw * 0.65, 6.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#d85c68';
+        g.beginPath(); g.ellipse(snX, snY + 12, mw * 0.45, 3.5, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#f4eee0';
+        g.fillRect(snX - mw * 0.38, snY + 14.2, mw * 0.76, 2.2);
+      } else if (stateIdx === 0 && (variantIdx === 1 || variantIdx === 3)) {
+        // Marsh willow leaf sprig in mouth while browsing
+        g.strokeStyle = '#68c248'; g.lineWidth = 2.0;
+        g.beginPath(); g.moveTo(snX + 8, snY + 9); g.quadraticCurveTo(snX + 19, snY + 12, snX + 24, snY + 17); g.stroke();
+      }
+
+      // Huge Bulbous Overhanging Prehensile Upper Moose Snout Pad
+      const mGrad = g.createRadialGradient(snX - 4, snY - 4, 2, snX, snY + 2, mw + 2);
+      mGrad.addColorStop(0, '#7c5c3e');
+      mGrad.addColorStop(0.55, '#4c3622');
+      mGrad.addColorStop(1, '#2a1c10');
+      g.fillStyle = mGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.5;
+      g.beginPath();
+      g.moveTo(snX - mw * 0.68, snY - 9);
+      g.quadraticCurveTo(snX, snY - 13, snX + mw * 0.68, snY - 9);
+      g.quadraticCurveTo(snX + mw * 1.12, snY + 2, snX + mw * 0.82, snY + 10);
+      g.quadraticCurveTo(snX, snY + 13.5, snX - mw * 0.82, snY + 10);
+      g.quadraticCurveTo(snX - mw * 1.12, snY + 2, snX - mw * 0.68, snY - 9);
+      g.closePath(); g.fill(); g.stroke();
+
+      // Deep vertical prehensile lip cleft & wide flared crescent nostrils
+      g.strokeStyle = '#1c120a'; g.lineWidth = 2.0;
+      g.beginPath(); g.moveTo(snX, snY + 1); g.lineTo(snX, snY + 11.5); g.stroke();
+      const drawMooseNostril = (nx, s) => {
+        g.fillStyle = stateIdx >= 2 ? '#5e1a16' : '#160d08';
+        g.strokeStyle = '#0d1218'; g.lineWidth = 1.6;
+        g.beginPath(); g.ellipse(nx, snY + 1.5, 3.2, 4.8, s * 0.42, 0, Math.PI * 2); g.fill(); g.stroke();
+      };
+      if (isProfile) drawMooseNostril(snX + dirSign * 6, dirSign);
+      else { drawMooseNostril(snX - 10, -1); drawMooseNostril(snX + 10, 1); }
+
+      // Lateral Cervine Eyes with Horizontal Rectangular Ungulate Pupils
+      const ey = -7 + pitch * 4;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 9, ey, 4.8, 4.2, '#4e2e16', 'ungulate', lidTopL, dirSign < 0, browY * 0.35);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 1, ey, 5.0, 4.4, '#4e2e16', 'ungulate', lidTopL, dirSign > 0, browY * 0.35);
+        drawAnimalEye(dirSign * 16, ey, 3.8, 4.2, '#4e2e16', 'ungulate', lidTopR, dirSign < 0, browY * 0.35);
+      } else {
+        drawAnimalEye(-11.8, ey, 4.8, 4.4, '#4e2e16', 'ungulate', lidTopL, true, browY * 0.35);
+        drawAnimalEye(11.8, ey, 4.8, 4.4, '#4e2e16', 'ungulate', lidTopR, false, browY * 0.35);
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'bighorn_sheep') {
+    // ========================================================================
+    // 7. ROCKY MOUNTAIN BIGHORN RAM (3D FULL-CURL RIBBED HORNS & OVINE SKULL)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 57 + (stateIdx >= 2 ? 3 : 0) + pitch * 5 + bobY;
+
+    // A. Thick Alpine Wool Neck & Cream Chest Bib Bust
+    const neckX = cx - sinA * 4;
+    g.fillStyle = '#968264'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 36, S + 4);
+    g.quadraticCurveTo(neckX - 30, 86, hx - 19, 71);
+    g.lineTo(hx + 19, 71);
+    g.quadraticCurveTo(neckX + 30, 86, neckX + 36, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    if (!isBack) {
+      g.fillStyle = '#ece4ce'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+      g.beginPath();
+      g.ellipse(neckX + sinA * 5, 94, 15, 18, 0, 0, Math.PI * 2);
+      g.fill(); g.stroke();
+    }
+
+    // B. 3D Sculpted Ovine Head, Massive 320° Spiral-Ribbed Ram Horns & Cream Split Muzzle
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Massive 3D Full-Curl Ribbed Keratin Ram Horns (drawn behind/around head on Front/3/4/Back, coiled C-spiral on Profile!)
+    const drawRamHorn = (s) => {
+      const hGrad = g.createLinearGradient(s * 8, -28, s * 42, 16);
+      hGrad.addColorStop(0, '#e8dab0');
+      hGrad.addColorStop(0.55, '#c8b688');
+      hGrad.addColorStop(1, '#7c6c46');
+      g.fillStyle = hGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.6;
+      g.beginPath();
+      // Thick horn boss at top of poll -> sweeping high & wide -> curling down & forward past cheeks!
+      g.moveTo(s * 4, -22);
+      g.quadraticCurveTo(s * 18, -38, s * 35, -24);
+      g.quadraticCurveTo(s * 47, -10, s * 43, 10);
+      g.quadraticCurveTo(s * 39, 24, s * 23, 20);
+      g.quadraticCurveTo(s * 18, 16, s * 23, 11);
+      g.quadraticCurveTo(s * 31, 13, s * 32, 2);
+      g.quadraticCurveTo(s * 33, -10, s * 22, -16);
+      g.quadraticCurveTo(s * 12, -17, s * 5, -12);
+      g.closePath();
+      g.fill(); g.stroke();
+      // 6 Sculpted transverse keratin growth ribs along the horn curl
+      g.strokeStyle = '#685838'; g.lineWidth = 1.7;
+      g.beginPath();
+      g.moveTo(s * 13, -29); g.lineTo(s * 15, -17);
+      g.moveTo(s * 23, -29); g.lineTo(s * 22, -17);
+      g.moveTo(s * 33, -22); g.lineTo(s * 28, -13);
+      g.moveTo(s * 41, -11); g.lineTo(s * 32, -6);
+      g.moveTo(s * 42, 2);   g.lineTo(s * 32, 2);
+      g.moveTo(s * 37, 14);  g.lineTo(s * 29, 10);
+      g.stroke();
+    };
+    if (!isProfile) {
+      drawRamHorn(-1);
+      drawRamHorn(1);
+    } else {
+      // Far horn boss peeking ahead of brow
+      drawRamHorn(dirSign * 0.45);
+    }
+
+    // Tapered Ovine Skull Contour (wide bony brow & protruding lateral orbital sockets tapering to narrow sheep jaw)
+    const snX = isBack ? 0 : (isProfile ? dirSign * 20 : isFront34 ? dirSign * 10 : 0);
+    const snY = 13 + pitch * 4;
+    const traceSheepHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        g.moveTo(-d * 17, -21);
+        g.quadraticCurveTo(0, -26, d * 11, -15);
+        g.lineTo(d * 27, 3);
+        g.quadraticCurveTo(d * 30, 12, d * 22, 20);
+        g.quadraticCurveTo(d * 10, 23, -d * 10, 16);
+        g.quadraticCurveTo(-d * 22, 4, -d * 17, -21);
+      } else {
+        // Wide horn-base crown -> protruding lateral eye sockets -> narrow tapered lower muzzle
+        g.moveTo(-15, -22);
+        g.quadraticCurveTo(0, -26, 15, -22);
+        g.lineTo(23, -9);
+        g.quadraticCurveTo(25, -3, 20, 3);
+        g.lineTo(snX + 14, snY + 5);
+        g.quadraticCurveTo(snX, snY + 13, snX - 14, snY + 5);
+        g.lineTo(-20, 3);
+        g.quadraticCurveTo(-25, -3, -23, -9);
+      }
+      g.closePath();
+    };
+
+    traceSheepHead();
+    g.fillStyle = (isBack || isRear34) ? '#847256' : '#a49072';
+    g.fill();
+
+    g.save();
+    traceSheepHead();
+    g.clip();
+    g.fillStyle = '#746248';
+    g.beginPath(); g.ellipse(14 - sinA * 8, 8, 20, 24, -0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#cab89a';
+    g.beginPath(); g.ellipse(-8 + sinA * 5, -12, 11, 12, -0.2, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = rimCol; g.globalAlpha = 0.82; g.lineWidth = 5.2;
+    traceSheepHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceSheepHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      // Sculpted Cream-White Split Ovine Muzzle Pad & Y-Philtrum
+      const mw = isProfile ? 10.5 : 13.5;
+      if (stateIdx >= 2 && stateIdx !== 4) {
+        // Open bleating / ram-charge mouth with lower white incisors
+        g.fillStyle = '#380e10'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath(); g.ellipse(snX, snY + 8.5, mw * 0.65, 5.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#e86270';
+        g.beginPath(); g.ellipse(snX, snY + 9, mw * 0.44, 3.0, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#f8f4e8';
+        g.fillRect(snX - mw * 0.38, snY + 11.0, mw * 0.76, 2.0);
+      } else if (stateIdx === 0 && (variantIdx === 2 || variantIdx === 4)) {
+        // Alpine sedge stem while grazing
+        g.strokeStyle = '#7cd248'; g.lineWidth = 2.0;
+        g.beginPath(); g.moveTo(snX + 6, snY + 6); g.quadraticCurveTo(snX + 16, snY + 8, snX + 20, snY + 14); g.stroke();
+      }
+
+      g.fillStyle = '#f0e8d2'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.ellipse(snX, snY + 0.5, mw, 8.8, 0, 0, Math.PI * 2);
+      g.fill(); g.stroke();
+      // Dark V-nostril slit & philtrum cleft
+      const nx = snX + (isProfile ? dirSign * 3.5 : 0);
+      g.strokeStyle = '#221810'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(nx - 4.8, snY - 3.2); g.quadraticCurveTo(nx, snY + 0.5, nx + 4.8, snY - 3.2);
+      g.moveTo(nx, snY + 0.2); g.lineTo(nx, snY + 6.8);
+      g.moveTo(nx - 4.5, snY + 6.8); g.quadraticCurveTo(nx, snY + 5.2, nx + 4.5, snY + 6.8);
+      g.stroke();
+
+      // Protruding Lateral Golden-Amber Eyes with Horizontal Rectangular Ungulate Pupils
+      const ey = -6.5 + pitch * 4;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 8, ey, 4.8, 4.2, '#f4c430', 'ungulate', lidTopL, dirSign < 0, browY * 0.35);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 0, ey, 5.0, 4.4, '#f4c430', 'ungulate', lidTopL, dirSign > 0, browY * 0.35);
+        drawAnimalEye(dirSign * 16.5, ey, 3.8, 4.2, '#f4c430', 'ungulate', lidTopR, dirSign < 0, browY * 0.35);
+      } else {
+        drawAnimalEye(-14.2, ey, 4.8, 4.3, '#f4c430', 'ungulate', lidTopL, true, browY * 0.35);
+        drawAnimalEye(14.2, ey, 4.8, 4.3, '#f4c430', 'ungulate', lidTopR, false, browY * 0.35);
+      }
+    }
+
+    // Near coiled C-spiral ram horn drawn OVER the temple/ear on Profile view!
+    if (isProfile) {
+      g.save();
+      const d = dirSign;
+      const hGrad = g.createLinearGradient(-d * 18, -28, d * 12, 18);
+      hGrad.addColorStop(0, '#e8dab0');
+      hGrad.addColorStop(0.55, '#c8b688');
+      hGrad.addColorStop(1, '#7c6c46');
+      g.fillStyle = hGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.5;
+      g.beginPath();
+      g.moveTo(0, -18);
+      g.quadraticCurveTo(-d * 24, -34, -d * 34, -8);
+      g.quadraticCurveTo(-d * 36, 18, -d * 10, 20);
+      g.quadraticCurveTo(d * 8, 20, d * 12, 8);
+      g.quadraticCurveTo(d * 4, 12, -d * 8, 10);
+      g.quadraticCurveTo(-d * 23, 8, -d * 21, -6);
+      g.quadraticCurveTo(-d * 18, -19, -d * 2, -10);
+      g.closePath(); g.fill(); g.stroke();
+      g.strokeStyle = '#685838'; g.lineWidth = 1.6;
+      g.beginPath();
+      g.moveTo(-d * 14, -24); g.lineTo(-d * 11, -13);
+      g.moveTo(-d * 28, -12); g.lineTo(-d * 19, -8);
+      g.moveTo(-d * 28, 4);   g.lineTo(-d * 19, 2);
+      g.moveTo(-d * 16, 17);  g.lineTo(-d * 12, 9);
+      g.stroke();
+      g.restore();
+    }
+    g.restore();
+
+  } else if (kind === 'elk') {
+    // ========================================================================
+    // 8. ROCKY MOUNTAIN BULL ELK (3D 6-POINT ROYAL ANTLERS, DARK MANE & BUGLE)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 58 + (stateIdx >= 2 ? -2 : 0) + pitch * 4 + bobY;
+
+    // A. Signature Shaggy Dark-Espresso Bull Elk Neck Mane Bust
+    const neckX = cx - sinA * 4;
+    g.fillStyle = '#3a2212'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 38, S + 4);
+    g.lineTo(neckX - 31, 86); g.lineTo(neckX - 36, 81);
+    g.lineTo(hx - 19, 68);
+    g.lineTo(hx + 19, 68);
+    g.lineTo(neckX + 36, 81); g.lineTo(neckX + 31, 86);
+    g.lineTo(neckX + 38, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Shaggy dark mane chest tufts & highlight strokes
+    g.strokeStyle = '#684428'; g.lineWidth = 1.7;
+    for (let mx0 = -18; mx0 <= 18; mx0 += 9) {
+      g.beginPath(); g.moveTo(neckX + mx0, 78); g.lineTo(neckX + mx0 * 1.1, 94); g.stroke();
+    }
+
+    // B. 3D Sculpted Slender Cervine Head, Towering 6-Point Royal Antlers & Bugling Snout
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Towering 3D Multi-Point Branching Royal Stag Antlers & Leaf-Shaped Cervine Ears
+    for (const s of [-1, 1]) {
+      const drawElkRack = (lw, col) => {
+        g.strokeStyle = col; g.lineWidth = lw;
+        g.beginPath();
+        // Main sweeping antler beam
+        g.moveTo(s * 10, -19);
+        g.quadraticCurveTo(s * 28, -26, s * 42, -42);
+        // Brow tine (1st point) curving forward/up
+        g.moveTo(s * 15, -21); g.quadraticCurveTo(s * 17, -31, s * 13, -38);
+        // Bez tine (2nd point)
+        g.moveTo(s * 23, -25); g.quadraticCurveTo(s * 25, -36, s * 22, -44);
+        // Trez tine (3rd point)
+        g.moveTo(s * 31, -30); g.lineTo(s * 32, -45);
+        // Royal 4th & 5th crown fork tines
+        g.moveTo(s * 36, -35); g.lineTo(s * 47, -33);
+        g.moveTo(s * 39, -38); g.lineTo(s * 46, -24);
+        g.stroke();
+      };
+      drawElkRack(5.2, '#0d1218');
+      drawElkRack(2.7, '#e2cfa0');
+      // Polished ivory tine tips
+      g.fillStyle = '#fffdf4';
+      for (const [tx, ty] of [[13, -38], [22, -44], [32, -45], [42, -42], [47, -33]]) {
+        g.beginPath(); g.arc(s * tx, ty, 1.5, 0, Math.PI * 2); g.fill();
+      }
+
+      // Leaf-shaped buckskin cervine ears below antler burrs
+      const earCock = stateIdx >= 2 ? 0.26 : 0.05;
+      g.save();
+      g.translate(s * 17, -11);
+      g.rotate(s * earCock);
+      g.fillStyle = '#9e6e36'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(0, -3.5);
+      g.quadraticCurveTo(s * 16, -11, s * 21, -2);
+      g.quadraticCurveTo(s * 14, 6, 0, 3.5);
+      g.closePath(); g.fill(); g.stroke();
+      if (!isBack) {
+        g.fillStyle = '#e8d2ae';
+        g.beginPath(); g.ellipse(s * 10, -1, 5.5, 2.2, s * 0.15, 0, Math.PI * 2); g.fill();
+      }
+      g.restore();
+    }
+
+    // Slender Diamond-Tapered Cervine Skull & Long Tapered Nasal Bridge
+    const snX = isBack ? 0 : (isProfile ? dirSign * 23 : isFront34 ? dirSign * 11 : 0);
+    const snY = 14 + pitch * 4;
+    const traceElkHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        g.moveTo(-d * 16, -21);
+        g.quadraticCurveTo(0, -25, d * 10, -16);
+        g.lineTo(d * 30, 5);
+        g.quadraticCurveTo(d * 33, 12, d * 26, 19);
+        g.quadraticCurveTo(d * 14, 22, -d * 8, 15);
+        g.quadraticCurveTo(-d * 21, 5, -d * 16, -21);
+      } else {
+        g.moveTo(-13, -21);
+        g.quadraticCurveTo(0, -25, 13, -21);
+        g.bezierCurveTo(22, -13, 22, 0, 17, 7);
+        g.lineTo(snX + 11, snY + 5);
+        g.quadraticCurveTo(snX, snY + 12, snX - 11, snY + 5);
+        g.lineTo(-17, 7);
+        g.bezierCurveTo(-22, 0, -22, -13, -13, -21);
+      }
+      g.closePath();
+    };
+
+    traceElkHead();
+    g.fillStyle = (isBack || isRear34) ? '#8c6230' : '#b8864a';
+    g.fill();
+
+    g.save();
+    traceElkHead();
+    g.clip();
+    g.fillStyle = '#845828';
+    g.beginPath(); g.ellipse(14 - sinA * 8, 8, 20, 24, -0.2, 0, Math.PI * 2); g.fill();
+    // Darker chocolate dorsal nasal bridge & crown cap
+    if (!isBack && !isRear34) {
+      g.fillStyle = '#68421e';
+      g.beginPath();
+      g.moveTo(-11, -24); g.lineTo(11, -24);
+      g.lineTo(snX + 5.5, snY - 1); g.lineTo(snX - 5.5, snY - 1);
+      g.closePath(); g.fill();
+      // Pale buff elk eye rings
+      g.fillStyle = '#e6c896';
+      if (!isProfile) {
+        g.beginPath(); g.ellipse(-11.5 + sinA * 4, -6, 6.8, 5.8, 0, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.ellipse(11.5 + sinA * 4, -6, 6.8, 5.8, 0, 0, Math.PI * 2); g.fill();
+      }
+    }
+    g.strokeStyle = rimCol; g.globalAlpha = 0.82; g.lineWidth = 5.2;
+    traceElkHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceElkHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      // Tapered Dark-Umber Cervine Snout Pad & Iconic Bull Elk Rut Bugle O-Mouth + Breath Plumes!
+      const bugling = stateIdx === 2 || stateIdx === 3;
+      if (bugling) {
+        // Tubular open bugling O-mouth + pink tongue + twin white breath-vapor condensation plumes!
+        g.fillStyle = '#380c10'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.1;
+        g.beginPath(); g.ellipse(snX, snY + 7.5, 6.5, 5.8, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#e86070';
+        g.beginPath(); g.ellipse(snX, snY + 8.5, 4.2, 2.8, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#f8f4e8';
+        g.fillRect(snX - 3.8, snY + 10.5, 7.6, 1.8);
+        // Twin white rut-bugle vapor steam puffs!
+        g.fillStyle = 'rgba(235, 248, 255, 0.52)';
+        g.beginPath();
+        g.arc(snX - 13, snY + 4, 3.6, 0, Math.PI * 2);
+        g.arc(snX - 18, snY + 1, 4.8, 0, Math.PI * 2);
+        g.arc(snX + 13, snY + 4, 3.6, 0, Math.PI * 2);
+        g.arc(snX + 18, snY + 1, 4.8, 0, Math.PI * 2);
+        g.fill();
+      } else {
+        // Cream lower chin & calm closed lip (with purple lupine flower stem when grazing!)
+        g.fillStyle = '#efe4cc'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.9;
+        g.beginPath(); g.ellipse(snX, snY + 6.8, isProfile ? 7 : 9.2, 4.2, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        if (stateIdx === 0 && (variantIdx === 1 || variantIdx === 2)) {
+          g.strokeStyle = '#68c248'; g.lineWidth = 2.0;
+          g.beginPath(); g.moveTo(snX + 6, snY + 6); g.quadraticCurveTo(snX + 16, snY + 8, snX + 21, snY + 13); g.stroke();
+        }
+      }
+
+      // Dark Leathery Cervine Nose Pad
+      const nx = snX + (isProfile ? dirSign * 3.5 : 0);
+      const ny = snY - 0.5;
+      g.fillStyle = '#22160e'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+      g.beginPath();
+      g.ellipse(nx, ny, isProfile ? 6.8 : 9.2, 5.2, 0, 0, Math.PI * 2);
+      g.fill(); g.stroke();
+      g.fillStyle = '#0a0604';
+      if (!isProfile) {
+        g.beginPath(); g.ellipse(nx - 4.2, ny, 1.8, 2.8, -0.35, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.ellipse(nx + 4.2, ny, 1.8, 2.8, 0.35, 0, Math.PI * 2); g.fill();
+      } else {
+        g.beginPath(); g.ellipse(nx + dirSign * 2.5, ny, 2.0, 2.8, dirSign * 0.3, 0, Math.PI * 2); g.fill();
+      }
+
+      // Expressive Dark-Amber Cervine Eyes + Preorbital Scent-Gland Dimple Creases
+      const ey = -6.5 + pitch * 4;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 9, ey, 4.8, 4.3, '#583214', 'ungulate', lidTopL, dirSign < 0, browY * 0.35);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 1, ey, 5.0, 4.5, '#583214', 'ungulate', lidTopL, dirSign > 0, browY * 0.35);
+        drawAnimalEye(dirSign * 16, ey, 3.8, 4.3, '#583214', 'ungulate', lidTopR, dirSign < 0, browY * 0.35);
+      } else {
+        drawAnimalEye(-11.5, ey, 4.8, 4.4, '#583214', 'ungulate', lidTopL, true, browY * 0.35);
+        drawAnimalEye(11.5, ey, 4.8, 4.4, '#583214', 'ungulate', lidTopR, false, browY * 0.35);
+        // Preorbital tear-gland notches below inner eye corners
+        g.strokeStyle = '#321c0c'; g.lineWidth = 1.8;
+        g.beginPath();
+        g.moveTo(-7.5, ey + 3.5); g.lineTo(-5.5, ey + 6.5);
+        g.moveTo(7.5, ey + 3.5);  g.lineTo(5.5, ey + 6.5);
+        g.stroke();
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'wolverine') {
+    // ========================================================================
+    // 9. ALPINE WOLVERINE (3D LOW-SLUNG BROAD MUSTELID SKULL & BADGER MASK)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 59 + pitch * 5 + bobY;
+
+    // A. Stocky Dark-Umber Mustelid Shoulders with Cream-Gold Lateral Harness Stripes
+    const neckX = cx - sinA * 3;
+    g.fillStyle = '#3e2a18'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 45, S + 4);
+    g.lineTo(neckX - 39, 83);
+    g.lineTo(hx - 26, 68);
+    g.lineTo(hx + 26, 68);
+    g.lineTo(neckX + 39, 83);
+    g.lineTo(neckX + 45, S + 4);
+    g.closePath();
+    g.fill();
+    g.save(); g.clip();
+    // Signature cream-gold wolverine lateral shoulder stripes!
+    g.strokeStyle = '#e0cfa4'; g.lineWidth = 6.5;
+    g.beginPath();
+    g.moveTo(hx - 22, 74); g.quadraticCurveTo(neckX - 30, 88, neckX - 38, S + 2);
+    g.moveTo(hx + 22, 74); g.quadraticCurveTo(neckX + 30, 88, neckX + 38, S + 2);
+    g.stroke();
+    g.restore();
+    g.stroke();
+
+    // B. 3D Sculpted Wide Low-Slung Flat-Crowned Mustelid Skull, Frosty Badger Mask & Crushing Fang Maw
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Small Low-Set Rounded Mustelid Ears with Cream Fur Rims
+    for (const s of [-1, 1]) {
+      const ex0 = s * (isProfile ? 6 : 27) - (isProfile ? dirSign * 9 : 0);
+      const ey0 = -16;
+      g.fillStyle = '#3e2a18'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      g.beginPath(); g.arc(ex0, ey0, 8.2, 0, Math.PI * 2); g.fill(); g.stroke();
+      if (!isBack) {
+        g.fillStyle = '#e0cfa4';
+        g.beginPath(); g.arc(ex0, ey0, 4.4, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Wide, Low-Slung, Flat-Crowned Bone-Crushing Mustelid Skull Silhouette (wider than tall!)
+    const traceWolverineHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        // Flat low crown -> short blunt powerful snout -> heavy muscular jaw -> shaggy cheek ruff
+        g.moveTo(-d * 24, -18);
+        g.quadraticCurveTo(0, -23, d * 15, -14);
+        g.lineTo(d * 31, -2);
+        g.quadraticCurveTo(d * 34, 6, d * 27, 14);
+        g.lineTo(d * 10, 19);
+        g.lineTo(-d * 16, 20);
+        g.lineTo(-d * 32, 13); g.lineTo(-d * 27, 7);
+        g.lineTo(-d * 34, 1);
+        g.closePath();
+      } else {
+        // Low flat crown -> wide flaring mustelid cheek-ruff -> broad muscular jaw
+        g.moveTo(-20, -20);
+        g.quadraticCurveTo(0, -23, 20, -20);
+        g.lineTo(32, -9);
+        g.lineTo(39, -1); g.lineTo(33, 3);
+        g.lineTo(41, 10); g.lineTo(33, 15);
+        g.quadraticCurveTo(20, 23, 0, 23);
+        g.quadraticCurveTo(-20, 23, -33, 15);
+        g.lineTo(-41, 10); g.lineTo(-33, 3);
+        g.lineTo(-39, -1); g.lineTo(-32, -9);
+      }
+      g.closePath();
+    };
+
+    traceWolverineHead();
+    g.fillStyle = (isBack || isRear34) ? '#3e2a18' : '#583e26';
+    g.fill();
+
+    g.save();
+    traceWolverineHead();
+    g.clip();
+    if (!isBack && !isRear34) {
+      // Signature Wolverine Frosty Cream-Gold Forehead Band & Cheek-Ruff Mask Ring!
+      g.fillStyle = '#e2d0a4';
+      g.beginPath();
+      g.ellipse(sinA * 6, -2, 32, 18, 0, 0, Math.PI * 2);
+      g.fill();
+      // Deep soot-brown central bandit face shield & snout bridge inside the cream ring
+      g.fillStyle = '#26180e';
+      g.beginPath();
+      g.ellipse(sinA * 10, 4, 20, 14, 0, 0, Math.PI * 2);
+      g.fill();
+      // Dark chocolate crown cap dipping into a sharp V between the brows
+      g.fillStyle = '#382414';
+      g.beginPath();
+      g.moveTo(-28, -24); g.lineTo(28, -24);
+      g.lineTo(14 + sinA * 5, -13);
+      g.lineTo(sinA * 6, -7);
+      g.lineTo(-14 + sinA * 5, -13);
+      g.closePath(); g.fill();
+    } else {
+      g.fillStyle = '#2c1c10';
+      g.beginPath(); g.ellipse(0, 4, 24, 18, 0, 0, Math.PI * 2); g.fill();
+    }
+    g.strokeStyle = rimCol; g.globalAlpha = 0.85; g.lineWidth = 5.5;
+    traceWolverineHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceWolverineHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      const snX = isProfile ? dirSign * 21 : isFront34 ? dirSign * 11 : 0;
+      const snY = 7 + pitch * 4;
+      const roaring = stateIdx === 2 || stateIdx === 3;
+
+      // 3D Hinged Bone-Crushing Mustelid Fang Maw (6 interlocking white fangs!)
+      if (roaring) {
+        const mw = isProfile ? 12 : 16;
+        g.fillStyle = '#26180e'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+        g.beginPath(); g.ellipse(snX, snY + 13.5, mw * 0.9, 7.8, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#480a0e'; g.strokeStyle = '#120a08'; g.lineWidth = 2.1;
+        hudHeadRoundedRectPath(g, snX - mw + 1.5, snY + 2.5, (mw - 1.5) * 2, 13.5, 5);
+        g.fill(); g.stroke();
+        g.fillStyle = '#e03e4a';
+        g.beginPath(); g.ellipse(snX, snY + 11, mw * 0.55, 3.8, 0, 0, Math.PI * 2); g.fill();
+        // 4 Heavy Canine Fangs + Carnassial Teeth Row
+        g.fillStyle = '#ffffff'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+        const fSpan = isProfile ? 6.0 : 9.8;
+        for (const s of [-1, 1]) {
+          if (isProfile && s < 0) continue;
+          g.beginPath();
+          g.moveTo(snX + s * fSpan - 2.4, snY + 2.5);
+          g.lineTo(snX + s * fSpan, snY + 10.8);
+          g.lineTo(snX + s * fSpan + 2.4, snY + 2.5);
+          g.closePath(); g.fill(); g.stroke();
+          g.beginPath();
+          g.moveTo(snX + s * (fSpan - 1.5) - 2.0, snY + 15.2);
+          g.lineTo(snX + s * (fSpan - 1.5), snY + 9.5);
+          g.lineTo(snX + s * (fSpan - 1.5) + 2.0, snY + 15.2);
+          g.closePath(); g.fill(); g.stroke();
+        }
+        if (!isProfile) {
+          g.fillRect(snX - 5.8, snY + 2.8, 11.6, 2.2);
+          g.fillRect(snX - 4.8, snY + 13.5, 9.6, 2.0);
+        }
+      } else {
+        // Even when calm/suspicious, wolverine shows protruding lower/upper canine tips!
+        g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+        g.beginPath();
+        g.moveTo(snX - 10, snY + 5.5); g.quadraticCurveTo(snX, snY + 2.5, snX + 10, snY + 5.5);
+        g.stroke();
+        g.fillStyle = '#ffffff'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+        for (const s of (isProfile ? [dirSign * 4] : [-7.5, 7.5])) {
+          g.beginPath();
+          g.moveTo(snX + s - 1.9, snY + 4.8);
+          g.lineTo(snX + s, snY + 9.8);
+          g.lineTo(snX + s + 1.9, snY + 4.8);
+          g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Broad Blunt Soot-Black Mustelid Snout & Nose Pad
+      const nx = snX + (isProfile ? dirSign * 4 : 0);
+      const ny = snY - 2.5;
+      g.fillStyle = '#14100e'; g.strokeStyle = '#050404'; g.lineWidth = 2.0;
+      g.beginPath();
+      g.ellipse(nx, ny, isProfile ? 6.5 : 8.8, 4.8, 0, 0, Math.PI * 2);
+      g.fill(); g.stroke();
+      g.fillStyle = 'rgba(255,255,255,0.42)';
+      g.beginPath(); g.ellipse(nx - 2, ny - 1.8, 3.4, 1.1, -0.1, 0, Math.PI * 2); g.fill();
+
+      // Small Deep-Set Ferocious Amber-Orange Mustelid Predator Eyes
+      const ey = -5.8 + pitch * 4;
+      const bTilt = stateIdx >= 1 ? 0.68 : 0.42;
+      browTiltL = Math.max(browTiltL, bTilt);
+      browTiltR = Math.max(browTiltR, bTilt);
+      if (isProfile) {
+        drawAnimalEye(dirSign * 11, ey, 4.2, 3.5, '#ff9420', 'bear', lidTopL, dirSign < 0, 1.2);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 0, ey, 4.4, 3.6, '#ff9420', 'bear', lidTopL, dirSign > 0, 1.2);
+        drawAnimalEye(dirSign * 17, ey, 3.6, 3.4, '#ff9420', 'bear', lidTopR, dirSign < 0, 1.2);
+      } else {
+        drawAnimalEye(-13.0, ey, 4.4, 3.6, '#ff9420', 'bear', lidTopL, true, 1.2);
+        drawAnimalEye(13.0, ey, 4.4, 3.6, '#ff9420', 'bear', lidTopR, false, 1.2);
+      }
+    }
+    g.restore();
+  }
+
+  // Impact flash on HURT
+  if (flashAmt > 0.02) {
+    g.fillStyle = 'rgba(255, 82, 92,' + flashAmt.toFixed(2) + ')';
+    g.fillRect(0, 0, S, S);
+  }
+  // Inner depth vignette
+  const vig = g.createRadialGradient(cx, cy, medR * 0.68, cx, cy, medR + 1);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(4,8,12,0.55)');
+  g.fillStyle = vig;
+  g.fillRect(0, 0, S, S);
+  g.restore(); // end medallion clip
+
+  // Outer 3D color-coded metallic bezel ring
+  g.strokeStyle = '#060a0e'; g.lineWidth = 4.6;
+  g.beginPath(); g.arc(cx, cy, medR + 1.5, 0, Math.PI * 2); g.stroke();
+  g.strokeStyle = rimCol; g.globalAlpha = isBack ? 0.58 : 0.88; g.lineWidth = 2.4;
+  g.beginPath(); g.arc(cx, cy, medR, 0, Math.PI * 2); g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,0.45)'; g.globalAlpha = 1; g.lineWidth = 2.0; g.lineCap = 'round';
+  g.beginPath(); g.arc(cx, cy, medR - 1.4, -Math.PI * 0.82, -Math.PI * 0.28); g.stroke();
+  g.restore();
+}
+
 function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profile) {
   const prof = profile || HUD_ENEMY_PROFILES.normal;
   const S = HUD_HEAD_FRAME_SIZE;
@@ -69714,7 +76314,10 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
   const isFem = !!prof.female;
   const isRobot = prof.head === 'robot';
   const isOccult = prof.head === 'occult_hood';
-  const isAlien = prof.head === 'alien';
+  const isAlien = prof.head === 'alien' || prof.head === 'saucer_dome';
+  const isBug = prof.head === 'bug';
+  const isGator = prof.head === 'alien_gator';
+  const isZombie = prof.head === 'zombie';
 
   // Per-state color-coding & palette
   let rimCol = '#68e2ae', bgHi = '#162b30', bgLo = '#060c10';
@@ -69746,51 +76349,73 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
   let mouthKind = 0; // 0:neutral 1:bored/whistle 2:squint-frown 3:gasp 4:shout 5:grit 6:snarl 7:wince
   let winceEyes = false;
 
-  if (stateIdx === 0) { // UNAWARE
+  let enemySweat = false;
+  if (stateIdx === 0) { // UNAWARE (5 variants)
     if (variantIdx === 0) {
       lidTopL = lidTopR = isFem ? 0.16 : 0.24; mouthKind = 0;
     } else if (variantIdx === 1) {
       lidTopL = lidTopR = 0.94; pitch = 0.1; bobY = 1.8; mouthKind = 0;
-    } else {
+    } else if (variantIdx === 2) {
       lidTopL = lidTopR = isFem ? 0.26 : 0.36; gazeX = 0.4; roll = 0.05; mouthKind = 1;
+    } else if (variantIdx === 3) { // drowsy big yawn
+      lidTopL = lidTopR = 0.62; pitch = -0.12; bobY = -1.2; browY = -2.2; mouthKind = 3;
+    } else { // relaxed side-glance smirk
+      gazeX = -0.45; roll = -0.06; browTiltL = -0.22; mouthKind = 8;
     }
-  } else if (stateIdx === 1) { // SUSPICIOUS
+  } else if (stateIdx === 1) { // SUSPICIOUS (5 variants)
     browTiltL = isFem ? 0.26 : 0.38; browTiltR = isFem ? -0.22 : -0.18;
     lidTopL = 0.34; lidTopR = 0.16; mouthKind = 2;
     if (variantIdx === 0) {
       lidTopL = lidTopR = 0.42; lidBot = 0.22; browTiltL = browTiltR = isFem ? 0.3 : 0.42; browY = 1.8;
     } else if (variantIdx === 1) {
       browTiltL = isFem ? 0.36 : 0.5; browTiltR = -0.45; roll = 0.08; pitch = -0.06;
-    } else {
+    } else if (variantIdx === 2) {
       lidTopL = lidTopR = 0.32; browTiltL = browTiltR = isFem ? 0.36 : 0.52; gazeX = -0.35; pitch = 0.08;
+    } else if (variantIdx === 3) { // cocked-head skeptical squint + smirk
+      roll = -0.14; gazeX = 0.48; lidTopL = 0.14; lidTopR = 0.52;
+      browTiltL = -0.28; browTiltR = 0.48; mouthKind = 8;
+    } else { // chin-rubbing concentration tongue bite
+      pitch = 0.14; roll = 0.09; lidTopL = lidTopR = 0.44; mouthKind = 9;
     }
-  } else if (stateIdx === 2) { // ALERT
+  } else if (stateIdx === 2) { // ALERT (5 variants)
     lidTopL = lidTopR = 0.02; lidBot = 0; browY = -4.5; browTiltL = browTiltR = -0.22;
     if (variantIdx === 0) {
       pitch = -0.16; bobY = -2; mouthKind = 3;
     } else if (variantIdx === 1) {
       pitch = -0.1; browTiltL = browTiltR = isFem ? 0.24 : 0.35; browY = -1.5; mouthKind = 4;
-    } else {
+    } else if (variantIdx === 2) {
       browTiltL = browTiltR = isFem ? 0.34 : 0.46; browY = 1; mouthKind = 5;
+    } else if (variantIdx === 3) { // panicked cold-sweat double-take
+      roll = -0.09; pitch = -0.18; browY = -5.8; enemySweat = true; mouthKind = 4;
+    } else { // hostile target-spotted fang snarl
+      pitch = 0.10; browTiltL = browTiltR = 0.65; browY = 2.0; mouthKind = 6;
     }
-  } else if (stateIdx === 3) { // COMBAT
+  } else if (stateIdx === 3) { // COMBAT (5 variants)
     pitch = 0.12; browTiltL = browTiltR = isFem ? 0.52 : 0.72; browY = isFem ? 2.4 : 3.2;
     lidTopL = lidTopR = 0.24; lidBot = 0.2;
     if (variantIdx === 0) {
       mouthKind = 5; bobY = 1.2;
     } else if (variantIdx === 1) {
       roll = -0.06; mouthKind = 6;
-    } else {
+    } else if (variantIdx === 2) {
       pitch = -0.06; roll = 0.06; mouthKind = 4; bobY = -1.4;
+    } else if (variantIdx === 3) { // unhinged one-eye dead-aim battle smirk
+      lidTopL = 0.88; lidTopR = 0.14; gazeX = 0.25; roll = -0.08; mouthKind = 8;
+    } else { // berserker war-cry roar
+      pitch = -0.14; bobY = -1.8; lidTopL = lidTopR = 0.08; mouthKind = 6;
     }
-  } else { // HURT
+  } else { // HURT (5 variants)
     browTiltL = browTiltR = isFem ? 0.42 : 0.58; mouthKind = 7;
     if (variantIdx === 0) {
       roll = -0.16; pitch = -0.16; bobY = 2.2; winceEyes = true;
     } else if (variantIdx === 1) {
       roll = 0.14; pitch = -0.12; bobY = 1.6; lidTopL = 0.85; lidTopR = 0.35;
-    } else {
+    } else if (variantIdx === 2) {
       roll = -0.09; pitch = 0.18; bobY = 2.8; lidTopL = lidTopR = 0.65;
+    } else if (variantIdx === 3) { // bell-rung dazed knockout wince + tongue out
+      roll = 0.19; pitch = 0.14; bobY = 2.6; winceEyes = true; enemySweat = true; mouthKind = 9;
+    } else { // jaw-rattled teeth clench recoil
+      roll = -0.18; pitch = -0.22; bobY = -2.0; lidTopL = 0.32; lidTopR = 0.92; mouthKind = 5;
     }
   }
   if (prof.wildBrows) { browTiltL += 0.16; browTiltR += 0.16; }
@@ -69849,6 +76474,12 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
     g.beginPath(); g.moveTo(8, y); g.lineTo(S - 8, y); g.stroke();
   }
 
+  // Dedicated 100% Non-Humanoid 3D Animal Head Renderer (Passes 1–3: horse, cow, grizzly_bear, gray_wolf, mountain_lion, moose, bighorn_sheep, elk, wolverine)
+  if (prof.head === 'horse' || prof.head === 'cow' || prof.head === 'grizzly_bear' || prof.head === 'gray_wolf' || prof.head === 'mountain_lion' || prof.head === 'moose' || prof.head === 'bighorn_sheep' || prof.head === 'elk' || prof.head === 'wolverine') {
+    paintHudAnimalHead3D(g, S, cx, cy, medR, stateIdx, variantIdx, angleIdx, sinA, dirSign, isBack, isRear34, isProfile, isFront34, pitch, roll, bobY, lidTopL, lidTopR, browTiltL, browTiltR, browY, gazeX, gazeY, winceEyes, enemySweat, rimCol, flashAmt, prof);
+    return;
+  }
+
   // 2. Outfit / Shirt Collar Bust (archetype-accurate colors & trim)
   const neckX = cx + sinA * 4;
   const neckY = (isBack || isRear34) ? 90 + bobY * 0.45 : 93 + bobY * 0.45;
@@ -69900,7 +76531,7 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
 
   // 3. 3D Cel-Shaded Circular Enemy Head Sphere (earless, softer contour for female)
   const headX = cx + sinA * 4;
-  const headY = (prof.head === 'stetson' || prof.head === 'bandit_hat' || prof.head === 'cop_hat') ? (63 + pitch * 5 + bobY) : (58 + pitch * 6 + bobY);
+  const headY = prof.head === 'darchon' ? (68 + pitch * 4 + bobY * 0.6) : (prof.head === 'stetson' || prof.head === 'bandit_hat' || prof.head === 'cop_hat') ? (63 + pitch * 5 + bobY) : (58 + pitch * 6 + bobY);
   const headR = isFem ? 32 : 33;
 
   g.save();
@@ -69928,7 +76559,7 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
   }
 
   // Hat back brim drawn behind head for Stetson / Bandit Hat / Cop Hat
-  if (prof.head === 'stetson' || prof.head === 'bandit_hat' || prof.head === 'cop_hat') {
+  if (prof.head === 'stetson' || prof.head === 'bandit_hat' || prof.head === 'cop_hat' || prof.head === 'boss_brawler') {
     const brimW = prof.head === 'cop_hat' ? 43 : 48;
     const brimY = -15 + pitch * 3;
     g.fillStyle = '#141214';
@@ -70248,6 +76879,16 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
           g.fill(); g.stroke();
           g.lineWidth = 1.0;
           g.beginPath(); g.moveTo(mx - mw + 1, my + mh * 0.12); g.lineTo(mx + mw - 1, my + mh * 0.12); g.stroke();
+        } else if (mouthKind === 8) {
+          g.beginPath();
+          g.moveTo(mx - 6.0 * mScale, my + 1.0);
+          g.quadraticCurveTo(mx + 1.0, my + 2.0, mx + 7.2 * mScale, my - 2.6);
+          g.stroke();
+        } else if (mouthKind === 9) {
+          const mw = 7.4 * mScale;
+          g.beginPath(); g.moveTo(mx - mw, my + 0.5); g.lineTo(mx + mw, my + 0.5); g.stroke();
+          g.fillStyle = '#f26d7d';
+          g.beginPath(); g.ellipse(mx + 1.8 * mScale, my + 3.2, 3.4 * mScale, 3.2, 0.12, 0, Math.PI * 2); g.fill(); g.stroke();
         } else {
           const mw = 8.2 * mScale;
           const mh = 5.0;
@@ -70255,6 +76896,15 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
           hudHeadRoundedRectPath(g, mx - mw, my - mh * 0.45, mw * 2, mh * 1.3, 4);
           g.fill(); g.stroke();
         }
+      }
+      if (enemySweat && !isBack) {
+        const sx = -18 + sinA * 5, sy = -11;
+        g.fillStyle = '#9ceeff'; g.strokeStyle = '#183846'; g.lineWidth = 1.1;
+        g.beginPath();
+        g.moveTo(sx, sy - 4.2);
+        g.quadraticCurveTo(sx + 3.0, sy + 1, sx, sy + 3.4);
+        g.quadraticCurveTo(sx - 3.0, sy + 1, sx, sy - 4.2);
+        g.closePath(); g.fill(); g.stroke();
       }
 
       // Bandit face bandana kerchief covering nose & lower face
@@ -70282,7 +76932,7 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
       }
 
       // Female hair framing crown / bangs / back-of-head wrap (inside cranium clip)
-      if (prof.hair) {
+      if (prof.hair && prof.head !== 'darchon' && prof.head !== 'dad_glasses' && prof.head !== 'citizen_hair' && prof.head !== 'bartender_hair' && prof.head !== 'trainer_cap') {
         g.fillStyle = prof.hair;
         g.strokeStyle = '#0d1218';
         g.lineWidth = 2.2;
@@ -70384,6 +77034,619 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
           g.beginPath(); g.moveTo(-headR - 2, isBack ? 6 : helmBottom); g.quadraticCurveTo(0, isBack ? 12 : helmBottom + 5, headR + 2, isBack ? 6 : helmBottom); g.stroke();
         }
       }
+
+      // Bomber flight helmet + heavy amber goggles
+      if (prof.head === 'bomber_goggles') {
+        g.fillStyle = prof.helm;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, isBack ? 10 : -8);
+        g.quadraticCurveTo(0, isBack ? 16 : -2, -headR - 3, isBack ? 10 : -8);
+        g.closePath(); g.fill();
+        g.fillStyle = prof.helmHi;
+        g.beginPath(); g.ellipse(-10 + sinA * 5, -22, 13, 6, -0.3, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#181c22';
+        g.fillRect(-headR - 2, -16, (headR + 2) * 2, 7);
+        if (!isBack && !isRear34) {
+          const gx = isProfile ? dirSign * 18 : isFront34 ? dirSign * 11 : 0;
+          const drawGog = (lx, lw) => {
+            g.fillStyle = '#20262e'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+            g.beginPath(); g.ellipse(lx, -13, lw + 2.4, 7.2, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+            g.fillStyle = prof.goggleLens;
+            g.beginPath(); g.ellipse(lx, -13, lw - 0.4, 5.0, 0, 0, Math.PI * 2); g.fill();
+            g.fillStyle = 'rgba(255,255,255,0.68)';
+            g.beginPath(); g.ellipse(lx - 1.5, -14.8, lw * 0.35, 1.8, -0.3, 0, Math.PI * 2); g.fill();
+          };
+          if (isProfile) drawGog(gx, 7); else { drawGog(gx - 11, 8.2); drawGog(gx + 11, isFront34 ? 6.6 : 8.2); }
+        }
+      }
+
+      // Heavy Aerial Tank reinforced helmet + glowing twin visor
+      if (prof.head === 'tank_helmet') {
+        g.fillStyle = prof.helm;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, isBack ? 12 : 2);
+        g.quadraticCurveTo(0, isBack ? 18 : 8, -headR - 3, isBack ? 12 : 2);
+        g.closePath(); g.fill();
+        g.fillStyle = prof.helmDk;
+        g.beginPath(); g.ellipse(16 - sinA * 8, -12, 24, 18, -0.2, 0, Math.PI * 2); g.fill();
+        g.fillStyle = prof.helmHi;
+        g.beginPath(); g.ellipse(-10 + sinA * 5, -22, 13, 6, -0.3, 0, Math.PI * 2); g.fill();
+        if (!isBack && !isRear34) {
+          const vx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 11 : 0;
+          const vw = isProfile ? 13 : 21;
+          g.fillStyle = '#0e1218';
+          hudHeadRoundedRectPath(g, vx - vw, -9, vw * 2, 10, 3); g.fill();
+          g.fillStyle = stateIdx >= 2 ? '#ff3c46' : prof.visorCol;
+          g.fillRect(vx - vw + 3, -6, vw * 2 - 6, 3.8);
+        }
+      }
+
+      // Street Gang forehead bandana + knot at back
+      if (prof.head === 'gang_bandana') {
+        g.fillStyle = prof.bandCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath();
+        g.moveTo(-headR - 2, -19); g.quadraticCurveTo(0, -14, headR + 2, -19);
+        g.lineTo(headR + 2, -9); g.quadraticCurveTo(0, -5, -headR - 2, -9);
+        g.closePath(); g.fill(); g.stroke();
+        if (isBack || isRear34) {
+          const kx = isBack ? 0 : -dirSign * 12;
+          g.fillStyle = prof.bandCol;
+          g.beginPath(); g.arc(kx, -11, 5.2, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.beginPath(); g.moveTo(kx - 2, -8); g.lineTo(kx - 9, 4); g.lineTo(kx - 1, -2); g.closePath(); g.fill(); g.stroke();
+          g.beginPath(); g.moveTo(kx + 2, -8); g.lineTo(kx + 9, 4); g.lineTo(kx + 1, -2); g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Darchon 1:1 Reference PNG Facial Sculpting: gaunt cheekbones, shaded nose bridge, furrowed brows, wide Wayfarer shades & 4 reference mouths
+      if (prof.head === 'darchon') {
+        if (!isBack && !isRear34) {
+          const sx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+          const sy = pitch * 5 - 3;
+          // Clean face backdrop (masks generic eye/mouth layer so Darchon renders his exact PNG anatomy)
+          g.fillStyle = skinBase;
+          g.beginPath(); g.arc(0, 0, headR - 1, 0, Math.PI * 2); g.fill();
+          // Deep gaunt left-side shadow & lower cheek hollows matching 1000220930.png
+          g.fillStyle = '#3a3530';
+          g.beginPath(); g.ellipse(-15 + sinA * 5, 6, 18, 28, -0.18, 0, Math.PI * 2); g.fill();
+          g.fillStyle = '#24211e';
+          g.beginPath(); g.ellipse(-25 + sinA * 4, 10, 11, 24, 0.1, 0, Math.PI * 2); g.fill();
+          // Right forehead & cheekbone cel highlight planes
+          g.fillStyle = '#7c746a';
+          g.beginPath(); g.ellipse(sx + 13, sy - 11, 9.5, 5.5, 0.45, 0, Math.PI * 2); g.fill();
+          g.beginPath(); g.ellipse(sx + 15, sy + 9, 8.5, 5.0, -0.35, 0, Math.PI * 2); g.fill();
+
+          // Sculpted 3D nose bridge, dark nostril wings & nasolabial smile creases
+          g.fillStyle = '#322e29';
+          g.beginPath();
+          g.moveTo(sx - 1.5, sy + 1); g.lineTo(sx - 5.2, sy + 11.5);
+          g.quadraticCurveTo(sx, sy + 14.5, sx + 5.2, sy + 11.5);
+          g.lineTo(sx + 2.0, sy + 1); g.closePath(); g.fill();
+          g.fillStyle = '#7e766c';
+          g.beginPath();
+          g.moveTo(sx + 0.2, sy + 1.5); g.lineTo(sx + 3.4, sy + 10.2);
+          g.lineTo(sx + 0.5, sy + 11.2); g.closePath(); g.fill();
+          g.strokeStyle = '#11100f'; g.lineWidth = 1.9; g.lineCap = 'round';
+          g.beginPath();
+          g.moveTo(sx - 4.6, sy + 10.5); g.quadraticCurveTo(sx, sy + 13.8, sx + 4.8, sy + 10.5);
+          g.stroke();
+
+          // Gaunt cheekbone & nasolabial contour lines
+          g.strokeStyle = '#171513'; g.lineWidth = 1.8;
+          if (!isProfile) {
+            g.beginPath();
+            g.moveTo(-25, sy + 5); g.quadraticCurveTo(-17, sy + 14, -14, sy + 22);
+            g.moveTo(25, sy + 6); g.quadraticCurveTo(20, sy + 15, 17, sy + 24);
+            g.moveTo(sx - 8, sy + 12); g.quadraticCurveTo(sx - 13, sy + 16, sx - 11, sy + 21);
+            g.moveTo(sx + 8, sy + 12); g.quadraticCurveTo(sx + 13, sy + 16, sx + 12, sy + 20);
+            g.stroke();
+          }
+
+          // Deep furrowed V-brow creases & arched dark brow ridges above the sunglasses
+          g.strokeStyle = '#12100e'; g.lineWidth = 1.8;
+          g.beginPath();
+          g.moveTo(sx - 5.2, sy - 11.5); g.quadraticCurveTo(sx - 2.0, sy - 8.5, sx - 1.2, sy - 5.0);
+          g.moveTo(sx + 4.8, sy - 11.5); g.quadraticCurveTo(sx + 2.0, sy - 8.5, sx + 1.2, sy - 5.0);
+          g.moveTo(sx - 0.5, sy - 9.8); g.lineTo(sx - 0.2, sy - 5.2);
+          g.stroke();
+          g.lineWidth = 2.6;
+          g.beginPath();
+          g.moveTo(sx - 22, sy - 6.8); g.quadraticCurveTo(sx - 13, sy - 10.5, sx - 5, sy - 7.0);
+          g.moveTo(sx + 5, sy - 7.0); g.quadraticCurveTo(sx + 14, sy - 10.8, sx + 22, sy - 6.5);
+          g.stroke();
+
+          // 4 Exact Reference PNG Mouths:
+          // - PNG 1 (1000220930.png): Asymmetric left-side clenched teeth sneer tapering to right smirk line
+          // - PNG 2 (1000220929.png): Wide open dark mouth cavity (talking frame 1)
+          // - PNG 3 (1000220928.png): Wide open dark mouth with bright red tongue (talking frame 2)
+          // - PNG 4 (1000220927.png): Wide open gritted teeth rows with red tongue between (combat/roar frame 3)
+          const my = sy + 17.8;
+          const mMode = stateIdx === 0 ? (variantIdx < 3 ? 0 : variantIdx === 3 ? 1 : 2)
+            : stateIdx === 1 ? (variantIdx % 3 === 0 ? 0 : variantIdx % 3 === 1 ? 1 : 2)
+            : stateIdx === 2 ? (variantIdx === 0 ? 1 : variantIdx <= 2 ? 2 : 3)
+            : stateIdx === 3 ? (variantIdx === 1 ? 2 : 3)
+            : (variantIdx % 2 === 0 ? 3 : 2);
+          if (mMode === 0) {
+            // PNG 1: Asymmetric left-side exposed teeth wedge tapering into right smirk line
+            g.fillStyle = '#0f0e0d'; g.strokeStyle = '#0b0a09'; g.lineWidth = 2.0;
+            g.beginPath();
+            g.moveTo(sx - 9.8, my + 0.6);
+            g.quadraticCurveTo(sx - 8.5, my - 3.6, sx - 2.0, my - 1.2);
+            g.quadraticCurveTo(sx + 5.0, my + 0.6, sx + 10.8, my - 0.5);
+            g.quadraticCurveTo(sx + 4.0, my + 1.8, sx - 8.8, my + 1.8);
+            g.closePath();
+            g.fill(); g.stroke();
+            // Grey-white clenched left tooth block + horizontal tooth division line
+            g.fillStyle = '#b4aca2';
+            g.beginPath();
+            g.moveTo(sx - 8.4, my - 0.2);
+            g.quadraticCurveTo(sx - 7.2, my - 2.6, sx - 2.2, my - 0.7);
+            g.lineTo(sx - 1.0, my + 0.9);
+            g.lineTo(sx - 8.2, my + 1.1);
+            g.closePath();
+            g.fill();
+            g.strokeStyle = '#221f1c'; g.lineWidth = 1.1;
+            g.beginPath(); g.moveTo(sx - 8.2, my + 0.2); g.lineTo(sx + 1.5, my + 0.5); g.stroke();
+          } else {
+            // PNGs 2, 3, 4: Wide open talking / shouting mouth cavity
+            const mw = isProfile ? 7.5 : 12.2;
+            const mh = mMode === 3 ? 4.8 : 4.2;
+            g.fillStyle = '#181715'; g.strokeStyle = '#090808'; g.lineWidth = 2.0;
+            g.beginPath();
+            g.moveTo(sx - mw, my - 0.5);
+            g.quadraticCurveTo(sx - mw * 0.4, my - mh, sx + mw * 0.2, my - mh * 0.75);
+            g.quadraticCurveTo(sx + mw, my - mh * 0.35, sx + mw, my + 1.2);
+            g.quadraticCurveTo(sx + mw * 0.3, my + mh, sx - mw * 0.5, my + mh * 0.85);
+            g.quadraticCurveTo(sx - mw, my + mh * 0.5, sx - mw, my - 0.5);
+            g.closePath();
+            g.fill(); g.stroke();
+            if (mMode === 2 || mMode === 3) {
+              // PNG 3 & 4: Bright red tongue inside dark mouth cavity
+              g.fillStyle = '#ff2e2e';
+              g.beginPath();
+              g.ellipse(sx - 1.5, my + 0.8, isProfile ? 3.2 : 4.6, 2.5, 0.2, 0, Math.PI * 2);
+              g.fill();
+            }
+            if (mMode === 3) {
+              // PNG 4: Bright white top & bottom teeth bars framing the red tongue
+              g.fillStyle = '#f8f8f6';
+              hudHeadRoundedRectPath(g, sx - mw * 0.82, my - mh * 0.72, mw * 1.62, 2.4, 1.1); g.fill();
+              hudHeadRoundedRectPath(g, sx - mw * 0.78, my + mh * 0.22, mw * 1.42, 2.3, 1.1); g.fill();
+            }
+          }
+
+          // Double horizontal lower-lip / chin shadow creases from reference PNG
+          g.strokeStyle = '#0d0c0b'; g.lineWidth = 2.1;
+          g.beginPath();
+          g.moveTo(sx - 4.2, my + 5.2); g.quadraticCurveTo(sx, my + 5.8, sx + 4.2, my + 4.9);
+          g.stroke();
+          g.lineWidth = 1.4;
+          g.beginPath();
+          g.moveTo(sx - 4.6, my + 7.2); g.quadraticCurveTo(sx, my + 6.4, sx + 4.6, my + 7.2);
+          g.stroke();
+        }
+      }
+
+      // SIA Agent dark tactical sunglasses
+      if (prof.head === 'shades' && !isBack && !isRear34) {
+        const sx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+        const sy = pitch * 6 - 3;
+        g.fillStyle = '#0c1016'; g.strokeStyle = '#384454'; g.lineWidth = 1.6;
+        if (isProfile) {
+          hudHeadRoundedRectPath(g, sx - 8, sy - 5, 16, 10, 3); g.fill(); g.stroke();
+        } else {
+          hudHeadRoundedRectPath(g, sx - 21, sy - 5.5, 18, 10.5, 3); g.fill(); g.stroke();
+          hudHeadRoundedRectPath(g, sx + 3, sy - 5.5, isFront34 ? 15 : 18, 10.5, 3); g.fill(); g.stroke();
+          g.fillRect(sx - 3, sy - 3, 6, 2.4);
+          g.fillStyle = 'rgba(130, 224, 255, 0.42)';
+          g.fillRect(sx - 18, sy - 3.5, 6, 2.2); g.fillRect(sx + 6, sy - 3.5, 6, 2.2);
+        }
+      }
+
+      // Occult Zombie sunken dark hollows + eerie glowing pupils + stitched mouth
+      if (isZombie && !isBack && !isRear34) {
+        const zx = isProfile ? dirSign * 18 : isFront34 ? dirSign * 10 : 0;
+        const zy = pitch * 6 - 3;
+        const drawZEye = (ex) => {
+          g.fillStyle = '#1b221a';
+          g.beginPath(); g.ellipse(ex, zy, 6.8, 5.8, 0, 0, Math.PI * 2); g.fill();
+          g.fillStyle = stateIdx >= 2 ? '#ff5248' : prof.eyeGlow;
+          g.beginPath(); g.arc(ex + gazeX * 2, zy, stateIdx === 2 ? 3.2 : 2.5, 0, Math.PI * 2); g.fill();
+        };
+        if (isProfile) drawZEye(zx); else { drawZEye(zx - 11); drawZEye(zx + 11); }
+        g.strokeStyle = '#1c2418'; g.lineWidth = 1.8;
+        g.beginPath(); g.moveTo(zx - 10, zy + 17); g.lineTo(zx + 10, zy + 17); g.stroke();
+        for (let sx = -7; sx <= 7; sx += 4.5) {
+          g.beginPath(); g.moveTo(zx + sx, zy + 14.5); g.lineTo(zx + sx, zy + 19.5); g.stroke();
+        }
+      }
+
+      // Giant Bug faceted compound eyes & mandibles
+      if (isBug && !isBack && !isRear34) {
+        const bx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+        const by = pitch * 6 - 3;
+        const drawComp = (ex, ew) => {
+          g.fillStyle = stateIdx >= 2 ? '#ff2a38' : prof.eyeCol;
+          g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+          g.beginPath(); g.ellipse(ex, by, ew, 10.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = 'rgba(255,240,180,0.55)';
+          g.beginPath(); g.ellipse(ex - 2.5, by - 4, ew * 0.36, 3.2, -0.3, 0, Math.PI * 2); g.fill();
+        };
+        if (isProfile) drawComp(bx, 7.5); else { drawComp(bx - 13, 9.5); drawComp(bx + 13, isFront34 ? 7.8 : 9.5); }
+      }
+
+      // Alien Gator reptilian dorsal ridge + slitted gold predator pupils + jagged teeth
+      if (isGator && !isBack && !isRear34) {
+        const gx = isProfile ? dirSign * 18 : isFront34 ? dirSign * 10 : 0;
+        const gy = pitch * 6 - 4;
+        const drawSlit = (ex) => {
+          g.fillStyle = '#f8d238'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+          g.beginPath(); g.ellipse(ex, gy, 6.2, 4.6, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = '#0d1218';
+          g.beginPath(); g.ellipse(ex + gazeX * 2, gy, 1.5, 4.0, 0, 0, Math.PI * 2); g.fill();
+        };
+        if (isProfile) drawSlit(gx); else { drawSlit(gx - 11, 0); drawSlit(gx + 11, 0); }
+        // Jagged gator teeth row
+        g.fillStyle = '#f8f6ee'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+        const ty = gy + 17;
+        for (let tx = -10; tx <= 10; tx += 5) {
+          g.beginPath(); g.moveTo(gx + tx - 2.2, ty); g.lineTo(gx + tx, ty + 5.2); g.lineTo(gx + tx + 2.2, ty); g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Dad silver-templed hair, mustache & rectangular reading glasses
+      if (prof.head === 'dad_glasses' || prof.head === 'citizen_hair') {
+        g.fillStyle = prof.hair; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath();
+        g.moveTo(-headR - 2, -headR - 2); g.lineTo(headR + 2, -headR - 2);
+        g.lineTo(headR + 2, isBack ? 10 : -13);
+        g.quadraticCurveTo(0, isBack ? 16 : -19, -headR - 2, isBack ? 10 : -13);
+        g.closePath(); g.fill(); g.stroke();
+        if (prof.head === 'dad_glasses' && !isBack && !isRear34) {
+          const gx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+          const gy = pitch * 6 - 2.5;
+          g.strokeStyle = '#1e242c'; g.lineWidth = 2.0; g.fillStyle = 'rgba(180,230,255,0.22)';
+          if (isProfile) {
+            hudHeadRoundedRectPath(g, gx - 7, gy - 5, 14, 9.5, 2.5); g.fill(); g.stroke();
+          } else {
+            hudHeadRoundedRectPath(g, gx - 20, gy - 5, 16, 9.5, 2.5); g.fill(); g.stroke();
+            hudHeadRoundedRectPath(g, gx + 4, gy - 5, isFront34 ? 14 : 16, 9.5, 2.5); g.fill(); g.stroke();
+            g.beginPath(); g.moveTo(gx - 4, gy - 1); g.lineTo(gx + 4, gy - 1); g.stroke();
+          }
+          // Dad mustache
+          g.fillStyle = prof.hair; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+          g.beginPath(); g.ellipse(gx, gy + 13.5, isProfile ? 6 : 10.5, 3.2, 0, Math.PI, 0); g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Street Neutral ribbed knit beanie
+      if (prof.head === 'beanie') {
+        g.fillStyle = prof.hat; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, -10); g.quadraticCurveTo(0, -6, -headR - 3, -10);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.hatBand;
+        g.fillRect(-headR - 2, -14, (headR + 2) * 2, 4.5);
+      }
+
+      // Prospector / Blacksmith beard & Frontier Marshal handlebar mustache
+      if ((prof.beardCol || prof.mustacheCol) && !isBack && !isRear34) {
+        const bx = isProfile ? dirSign * 19 : isFront34 ? dirSign * 11 : 0;
+        const by = pitch * 6 + 13.5;
+        if (prof.beardCol) {
+          g.fillStyle = prof.beardCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.6;
+          g.beginPath();
+          g.moveTo(bx - (isProfile ? 10 : 18), by - 2);
+          g.quadraticCurveTo(bx, by + 17, bx + (isProfile ? 10 : 18), by - 2);
+          g.quadraticCurveTo(bx, by + 4, bx - (isProfile ? 10 : 18), by - 2);
+          g.closePath(); g.fill(); g.stroke();
+        }
+        if (prof.mustacheCol) {
+          g.fillStyle = prof.mustacheCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+          g.beginPath(); g.ellipse(bx, by, isProfile ? 6.5 : 11.5, 3.4, 0, Math.PI, 0); g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Saloon Bartender center-parted slick hair & Coach Trainer cap + whistle
+      if (prof.head === 'bartender_hair') {
+        g.fillStyle = prof.hair; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath();
+        g.moveTo(-headR - 2, -headR - 2); g.lineTo(headR + 2, -headR - 2);
+        g.lineTo(headR + 2, isBack ? 10 : -11);
+        g.quadraticCurveTo(8, -19, 0, -13);
+        g.quadraticCurveTo(-8, -19, -headR - 2, isBack ? 10 : -11);
+        g.closePath(); g.fill(); g.stroke();
+      }
+      if (prof.head === 'trainer_cap') {
+        g.fillStyle = prof.hat; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, -10); g.quadraticCurveTo(0, -6, -headR - 3, -10);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.hatBand;
+        g.fillRect(-headR - 2, -13, (headR + 2) * 2, 3.5);
+        if (!isBack && !isRear34) {
+          const wx = isProfile ? dirSign * 22 : isFront34 ? dirSign * 14 : 4;
+          const wy = pitch * 6 + 17;
+          g.fillStyle = '#d8e2ec'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+          g.beginPath(); g.arc(wx, wy, 3.4, 0, Math.PI * 2); g.fill(); g.stroke();
+        }
+      }
+
+      // Battle scars, Iron Jack eye patch & smoldering boss cigar
+      if (!isBack && !isRear34) {
+        const fx0 = isProfile ? dirSign * 18 : isFront34 ? dirSign * 11 : 0;
+        const fy0 = pitch * 6;
+        if (prof.scar) {
+          g.strokeStyle = '#6e2226'; g.lineWidth = 2.0; g.lineCap = 'round';
+          const sx = fx0 + (isProfile ? -2 : 11);
+          g.beginPath(); g.moveTo(sx - 3, fy0 - 11); g.lineTo(sx + 3, fy0 + 7); g.stroke();
+          g.lineWidth = 1.2;
+          g.beginPath(); g.moveTo(sx - 3.5, fy0 - 5); g.lineTo(sx + 1.5, fy0 - 6);
+          g.moveTo(sx - 1.5, fy0 + 1); g.lineTo(sx + 3.5, fy0); g.stroke();
+        }
+        if (prof.eyepath) {
+          const px = fx0 - (isProfile ? 0 : 11);
+          const py = fy0 - 1.5;
+          g.strokeStyle = '#14161a'; g.lineWidth = 2.2;
+          g.beginPath(); g.moveTo(-headR - 2, py - 8); g.lineTo(headR + 2, py + 4); g.stroke();
+          g.fillStyle = '#181a20'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+          g.beginPath(); g.ellipse(px, py, 7.5, 6.2, -0.1, 0, Math.PI * 2); g.fill(); g.stroke();
+        }
+        if (prof.cigar) {
+          const cx0 = fx0 + (isProfile ? dirSign * 6 : 6);
+          const cy0 = fy0 + 16.5;
+          g.save();
+          g.translate(cx0, cy0);
+          g.rotate(dirSign * 0.18);
+          g.fillStyle = '#6e3b1e'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+          hudHeadRoundedRectPath(g, 0, -2.4, 13, 4.8, 1.5); g.fill(); g.stroke();
+          g.fillStyle = '#ff5218';
+          g.beginPath(); g.arc(12.2, 0, 2.1, 0, Math.PI * 2); g.fill();
+          g.restore();
+        }
+      }
+
+      // Frontier Blacksmith knotted cloth work-wrap
+      if (prof.head === 'work_wrap') {
+        g.fillStyle = prof.bandCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, -9); g.quadraticCurveTo(0, -4, -headR - 3, -9);
+        g.closePath(); g.fill(); g.stroke();
+      }
+
+      // NM-0 Scientist magnified bio-teal lab goggles
+      if (prof.head === 'lab_goggles') {
+        g.fillStyle = '#1e2630';
+        g.fillRect(-headR - 2, -6, (headR + 2) * 2, 5.5);
+        if (!isBack && !isRear34) {
+          const gx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+          const gy = pitch * 6 - 3;
+          const drawLens = (lx, r) => {
+            g.fillStyle = '#2d3744'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+            g.beginPath(); g.arc(lx, gy, r + 2.2, 0, Math.PI * 2); g.fill(); g.stroke();
+            g.fillStyle = prof.goggleLens;
+            g.beginPath(); g.arc(lx, gy, r, 0, Math.PI * 2); g.fill();
+            g.fillStyle = 'rgba(255,255,255,0.75)';
+            g.beginPath(); g.arc(lx - 2, gy - 2, r * 0.35, 0, Math.PI * 2); g.fill();
+          };
+          if (isProfile) drawLens(gx, 6.2);
+          else { drawLens(gx - 11, 6.8); drawLens(gx + 11, isFront34 ? 5.6 : 6.8); }
+        }
+      }
+
+      // City Boxer padded leather sparring headgear (brow pad + cheek protectors)
+      if (prof.head === 'boxer_headgear') {
+        g.fillStyle = prof.helm; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, isBack ? 18 : -9);
+        g.quadraticCurveTo(0, isBack ? 22 : -5, -headR - 3, isBack ? 18 : -9);
+        g.closePath(); g.fill(); g.stroke();
+        if (!isBack && !isRear34) {
+          g.fillStyle = prof.helmDk;
+          g.beginPath(); g.ellipse(-headR + 5, 6, 9, 13, 0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.beginPath(); g.ellipse(headR - 5, 6, 9, 13, -0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+        }
+      }
+
+      // Dairy Cow black-and-white patches & pink snout muzzle
+      if (prof.head === 'cow') {
+        g.fillStyle = prof.spotCol;
+        g.beginPath(); g.ellipse(-16 + sinA * 5, -14, 14, 11, -0.3, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.ellipse(18 + sinA * 4, -6, 12, 10, 0.4, 0, Math.PI * 2); g.fill();
+        if (!isBack && !isRear34) {
+          const mx = isProfile ? dirSign * 19 : isFront34 ? dirSign * 11 : 0;
+          const my = pitch * 6 + 14;
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+          g.beginPath(); g.ellipse(mx, my, isProfile ? 11 : 17, 10.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = '#5c2e28';
+          g.beginPath(); g.ellipse(mx - (isProfile ? 0 : 6), my - 1, 2.4, 3.2, -0.2, 0, Math.PI * 2); g.fill();
+          if (!isProfile) { g.beginPath(); g.ellipse(mx + 6, my - 1, 2.4, 3.2, 0.2, 0, Math.PI * 2); g.fill(); }
+        }
+      }
+
+      // Frontier Horse white forehead blaze & dark nostrils muzzle
+      if (prof.head === 'horse' && !isBack && !isRear34) {
+        const mx = isProfile ? dirSign * 19 : isFront34 ? dirSign * 11 : 0;
+        const my = pitch * 6 + 14;
+        g.fillStyle = prof.blazeCol;
+        g.beginPath(); g.moveTo(mx, -22); g.lineTo(mx + 4.5, 4); g.lineTo(mx, 10); g.lineTo(mx - 4.5, 4); g.closePath(); g.fill();
+        g.fillStyle = '#4a2816'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath(); g.ellipse(mx, my, isProfile ? 10 : 14.5, 10, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#140a06';
+        g.beginPath(); g.ellipse(mx - (isProfile ? 0 : 5.5), my - 1, 2.2, 3.0, 0, 0, Math.PI * 2); g.fill();
+        if (!isProfile) { g.beginPath(); g.ellipse(mx + 5.5, my - 1, 2.2, 3.0, 0, 0, Math.PI * 2); g.fill(); }
+      }
+
+      // Cedar Hollow Forest Steward Woodland Ranger Cap & Cedar-Gold Badge
+      if (prof.head === 'steward_cap') {
+        g.fillStyle = prof.hat; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, isBack ? 12 : -11);
+        g.quadraticCurveTo(0, isBack ? 17 : -7, -headR - 3, isBack ? 12 : -11);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.hatBand;
+        g.fillRect(-headR - 2, -15, (headR + 2) * 2, 4.2);
+        if (!isBack && !isRear34 && prof.badge) {
+          const bx = isProfile ? dirSign * 16 : isFront34 ? dirSign * 10 : 0;
+          g.fillStyle = prof.badge; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+          g.beginPath(); g.moveTo(bx, -23); g.lineTo(bx + 4.5, -17); g.lineTo(bx, -13); g.lineTo(bx - 4.5, -17); g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Forest Wildlife 3D Snouts, Nose Pads, Beaks, Masks, Incisors & Fangs
+      if ((prof.head === 'grizzly_bear' || prof.head === 'gray_wolf' || prof.head === 'mountain_lion' || prof.head === 'moose' || prof.head === 'bighorn_sheep' || prof.head === 'elk' || prof.head === 'wolverine' || prof.head === 'bald_eagle' || prof.head === 'rattlesnake' || prof.head === 'raccoon' || prof.head === 'beaver') && !isBack && !isRear34) {
+        const mx = isProfile ? dirSign * 19 : isFront34 ? dirSign * 11 : 0;
+        const my = pitch * 6 + 12.5;
+        if (prof.head === 'grizzly_bear') {
+          // Protruding tan bear snout dome + wet black leathery nose + bared fangs when alert/combat
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+          g.beginPath(); g.ellipse(mx, my, isProfile ? 11 : 16, 11.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = prof.noseCol;
+          g.beginPath(); g.ellipse(mx + (isProfile ? dirSign * 3 : 0), my - 3.5, isProfile ? 5.2 : 7.5, 4.8, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          if (stateIdx >= 2) {
+            g.fillStyle = '#fffdf6';
+            for (const s of (isProfile ? [dirSign * 2] : [-6.5, 6.5])) {
+              g.beginPath(); g.moveTo(mx + s - 2.2, my + 4.5); g.lineTo(mx + s, my + 10.2); g.lineTo(mx + s + 2.2, my + 4.5); g.closePath(); g.fill(); g.stroke();
+            }
+          }
+        } else if (prof.head === 'gray_wolf') {
+          // Cream wolf cheek ruff & tapered lupine snout + black nose pad + snarling wolf fangs
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.9;
+          g.beginPath();
+          g.moveTo(mx - (isProfile ? 8 : 22), my - 4);
+          g.quadraticCurveTo(mx, my + 16, mx + (isProfile ? 12 : 22), my - 4);
+          g.quadraticCurveTo(mx, my - 11, mx - (isProfile ? 8 : 22), my - 4);
+          g.closePath(); g.fill(); g.stroke();
+          g.fillStyle = prof.noseCol;
+          g.beginPath(); g.moveTo(mx - 5.5, my - 4.5); g.lineTo(mx + 5.5, my - 4.5); g.lineTo(mx, my + 1.5); g.closePath(); g.fill(); g.stroke();
+          if (stateIdx >= 2) {
+            g.fillStyle = '#ffffff';
+            for (const s of (isProfile ? [dirSign * 2] : [-5.5, 5.5])) {
+              g.beginPath(); g.moveTo(mx + s - 1.8, my + 4.2); g.lineTo(mx + s, my + 9.2); g.lineTo(mx + s + 1.8, my + 4.2); g.closePath(); g.fill(); g.stroke();
+            }
+          }
+        } else if (prof.head === 'mountain_lion') {
+          // Cougar white dual whisker pads, pink-dark feline triangle nose & whiskers
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+          if (isProfile) {
+            g.beginPath(); g.ellipse(mx + dirSign * 2, my + 1, 8.5, 6.8, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          } else {
+            g.beginPath(); g.ellipse(mx - 5.8, my + 1, 7.2, 6.2, -0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+            g.beginPath(); g.ellipse(mx + 5.8, my + 1, 7.2, 6.2, 0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+          }
+          g.fillStyle = prof.noseCol;
+          g.beginPath(); g.moveTo(mx - 4.8, my - 4.2); g.lineTo(mx + 4.8, my - 4.2); g.lineTo(mx, my + 0.8); g.closePath(); g.fill(); g.stroke();
+          g.strokeStyle = 'rgba(255,255,255,0.65)'; g.lineWidth = 1.2;
+          for (const s of [-1, 1]) {
+            g.beginPath();
+            g.moveTo(mx + s * 8, my); g.lineTo(mx + s * 22, my - 2);
+            g.moveTo(mx + s * 8, my + 2.5); g.lineTo(mx + s * 21, my + 4);
+            g.stroke();
+          }
+        } else if (prof.head === 'moose') {
+          // Overhanging bulbous moose snout & flared nostrils
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+          g.beginPath(); g.ellipse(mx, my + 1.5, isProfile ? 12.5 : 17.5, 11.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = '#1a1008';
+          g.beginPath(); g.ellipse(mx - (isProfile ? 0 : 6.5), my, 2.5, 3.6, -0.25, 0, Math.PI * 2); g.fill();
+          if (!isProfile) { g.beginPath(); g.ellipse(mx + 6.5, my, 2.5, 3.6, 0.25, 0, Math.PI * 2); g.fill(); }
+        } else if (prof.head === 'bighorn_sheep') {
+          // Cream split alpine sheep muzzle & Y-philtrum
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.9;
+          g.beginPath(); g.ellipse(mx, my + 1, isProfile ? 10 : 14, 9.8, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.strokeStyle = '#2a2018'; g.lineWidth = 1.8;
+          g.beginPath();
+          g.moveTo(mx - 3.5, my - 3.5); g.lineTo(mx, my - 0.5); g.lineTo(mx + 3.5, my - 3.5);
+          g.moveTo(mx, my - 0.5); g.lineTo(mx, my + 5.5);
+          g.stroke();
+        } else if (prof.head === 'elk') {
+          // Tapered buckskin cervine snout + dark nose pad + cream chin patch
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.9;
+          g.beginPath(); g.ellipse(mx, my + 1, isProfile ? 9.5 : 13.5, 9.2, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = '#18120c';
+          g.beginPath(); g.ellipse(mx, my - 2.2, isProfile ? 4.5 : 6.2, 3.8, 0, 0, Math.PI * 2); g.fill();
+        } else if (prof.head === 'wolverine') {
+          // Cream-gold badger-style brow & cheek mask stripes + dark broad mustelid snout + razor fangs
+          g.fillStyle = prof.stripeCol;
+          if (!isProfile) {
+            g.beginPath(); g.ellipse(mx - 14, my - 18, 7.5, 3.5, -0.35, 0, Math.PI * 2); g.fill();
+            g.beginPath(); g.ellipse(mx + 14, my - 18, 7.5, 3.5, 0.35, 0, Math.PI * 2); g.fill();
+          }
+          g.fillStyle = '#2e2014'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+          g.beginPath(); g.ellipse(mx, my + 0.5, isProfile ? 10.5 : 15, 9.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = prof.noseCol;
+          g.beginPath(); g.ellipse(mx, my - 3, 5.8, 3.8, 0, 0, Math.PI * 2); g.fill();
+          g.fillStyle = '#ffffff';
+          for (const s of (isProfile ? [dirSign * 2] : [-5.8, 5.8])) {
+            g.beginPath(); g.moveTo(mx + s - 1.8, my + 3.8); g.lineTo(mx + s, my + 8.8); g.lineTo(mx + s + 1.8, my + 3.8); g.closePath(); g.fill(); g.stroke();
+          }
+        } else if (prof.head === 'bald_eagle') {
+          // Sculpted 3D hooked golden-yellow raptor beak with cere & nostrils
+          const bx0 = mx + (isProfile ? dirSign * 4 : 0);
+          const by0 = my - 4;
+          const bg = g.createLinearGradient(bx0, by0 - 8, bx0, by0 + 14);
+          bg.addColorStop(0, '#ffe46b');
+          bg.addColorStop(0.55, prof.beakCol);
+          bg.addColorStop(1, prof.beakDk);
+          g.fillStyle = bg; g.strokeStyle = '#0d1218'; g.lineWidth = 2.1;
+          g.beginPath();
+          g.moveTo(bx0 - (isProfile ? 6 : 11), by0 - 2);
+          g.quadraticCurveTo(bx0, by0 - 9, bx0 + (isProfile ? 9 : 11), by0 - 2);
+          g.quadraticCurveTo(bx0 + (isProfile ? dirSign * 11 : 6), by0 + 8, bx0 + (isProfile ? dirSign * 5 : 0), by0 + 14);
+          g.quadraticCurveTo(bx0 - (isProfile ? 4 : 6), by0 + 8, bx0 - (isProfile ? 6 : 11), by0 - 2);
+          g.closePath(); g.fill(); g.stroke();
+        } else if (prof.head === 'rattlesnake') {
+          // Diamond chevron viper scale markings, pit-viper slit eyes & flickering forked crimson tongue
+          g.fillStyle = prof.scaleCol;
+          g.beginPath();
+          g.moveTo(mx, -24); g.lineTo(mx + 8, -14); g.lineTo(mx, -6); g.lineTo(mx - 8, -14);
+          g.closePath(); g.fill();
+          // Flickering forked crimson viper tongue
+          g.strokeStyle = '#ff2838'; g.lineWidth = 2.0; g.lineCap = 'round';
+          g.beginPath();
+          g.moveTo(mx, my + 4); g.lineTo(mx, my + 13);
+          g.lineTo(mx - 3.8, my + 17.5);
+          g.moveTo(mx, my + 13); g.lineTo(mx + 3.8, my + 17.5);
+          g.stroke();
+          if (stateIdx >= 2) {
+            g.fillStyle = '#ffffff'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+            for (const s of (isProfile ? [dirSign * 2] : [-6.5, 6.5])) {
+              g.beginPath(); g.moveTo(mx + s - 1.8, my + 1.5); g.lineTo(mx + s, my + 8.5); g.lineTo(mx + s + 1.8, my + 1.5); g.closePath(); g.fill(); g.stroke();
+            }
+          }
+        } else if (prof.head === 'raccoon') {
+          // Iconic jet-black raccoon bandit eye mask & white-bordered pointed snout
+          const ey = pitch * 6 - 1.5;
+          g.fillStyle = prof.maskCol; g.strokeStyle = '#ece6cd'; g.lineWidth = 1.6;
+          if (isProfile) {
+            g.beginPath(); g.ellipse(mx - dirSign * 2, ey, 11, 6.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          } else {
+            g.beginPath();
+            g.ellipse(mx - 11.5, ey, 10.5, 6.2, 0.12, 0, Math.PI * 2);
+            g.ellipse(mx + 11.5, ey, 10.5, 6.2, -0.12, 0, Math.PI * 2);
+            g.fill(); g.stroke();
+          }
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+          g.beginPath(); g.ellipse(mx, my + 1, isProfile ? 9.5 : 13, 8.2, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = prof.noseCol;
+          g.beginPath(); g.arc(mx, my - 1.5, 3.6, 0, Math.PI * 2); g.fill();
+        } else if (prof.head === 'beaver') {
+          // Broad whiskered aquatic muzzle + two prominent orange wood-carving incisors
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.9;
+          g.beginPath(); g.ellipse(mx, my, isProfile ? 10.5 : 15, 9.2, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = prof.toothCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+          hudHeadRoundedRectPath(g, mx - 4.4, my + 4.5, 4.0, 6.5, 1.2); g.fill(); g.stroke();
+          hudHeadRoundedRectPath(g, mx + 0.4, my + 4.5, 4.0, 6.5, 1.2); g.fill(); g.stroke();
+          g.fillStyle = prof.noseCol;
+          g.beginPath(); g.ellipse(mx, my - 2.8, 4.6, 3.2, 0, 0, Math.PI * 2); g.fill();
+        }
+      }
     }
 
     g.restore(); // end head clip
@@ -70459,6 +77722,473 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
         const bx = isProfile ? dirSign * 16 : isFront34 ? dirSign * 10 : 0;
         g.fillStyle = prof.badge; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
         g.beginPath(); g.ellipse(bx, brimY - 9, 5, 4, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+      if (prof.crownGoggles && !isBack && !isRear34) {
+        const gx = isProfile ? dirSign * 15 : isFront34 ? dirSign * 9 : 0;
+        const gy = brimY - 8.5;
+        g.fillStyle = '#1e2228'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.6;
+        for (const ox0 of (isProfile ? [0] : [-7.5, 7.5])) {
+          g.beginPath(); g.ellipse(gx + ox0, gy, 5.6, 4.2, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = prof.crownGoggles;
+          g.beginPath(); g.ellipse(gx + ox0, gy, 3.8, 2.6, 0, 0, Math.PI * 2); g.fill();
+          g.fillStyle = '#1e2228';
+        }
+      }
+      if (prof.crownLamp && !isBack && !isRear34) {
+        const lx = isProfile ? dirSign * 16 : isFront34 ? dirSign * 9 : 0;
+        const ly = brimY - 10;
+        g.fillStyle = '#c8a654'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.7;
+        g.beginPath(); g.arc(lx, ly, 5.8, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#fff0a8';
+        g.beginPath(); g.arc(lx, ly, 3.4, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Frontier Prospector Miner Cap + Brass Headlamp, Trader Bowler & Traveler Wide Hat
+    if (prof.head === 'miner_cap' || prof.head === 'trade_hat' || prof.head === 'travel_hat') {
+      const brimY = -15 + pitch * 3;
+      const isWide = prof.head === 'travel_hat';
+      g.fillStyle = prof.hat; g.strokeStyle = '#0d1218'; g.lineWidth = 2.6;
+      // Brim
+      g.beginPath(); g.ellipse(0, brimY, isWide ? 50 : 39, isWide ? 11.5 : 9.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+      // Crown
+      g.beginPath(); g.arc(0, brimY - 1, isWide ? 26 : 24, Math.PI, 0); g.closePath(); g.fill(); g.stroke();
+      g.fillStyle = prof.hatBand;
+      g.fillRect(-23, brimY - 6, 46, 5);
+      if (prof.head === 'miner_cap' && !isBack && !isRear34) {
+        const lx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+        g.fillStyle = '#b6a15f'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+        g.beginPath(); g.arc(lx, brimY - 11, 6.2, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#fae29a';
+        g.beginPath(); g.arc(lx, brimY - 11, 3.6, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Farmer Woven Straw Sunhat & Frontier Bonnet
+    if (prof.head === 'straw_hat' || prof.head === 'bonnet') {
+      const brimY = -15 + pitch * 3;
+      g.fillStyle = prof.hat; g.strokeStyle = '#0d1218'; g.lineWidth = 2.6;
+      if (prof.head === 'straw_hat') {
+        g.beginPath(); g.ellipse(0, brimY, 50, 12, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.beginPath(); g.arc(0, brimY - 2, 26, Math.PI, 0); g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.hatBand;
+        g.fillRect(-25, brimY - 7, 50, 5.5);
+      } else {
+        g.beginPath(); g.arc(0, -4, headR + 6, Math.PI * 0.92, Math.PI * 2.08);
+        g.quadraticCurveTo(0, -14, -(headR + 6), -4); g.closePath(); g.fill(); g.stroke();
+      }
+    }
+
+    // Bug Curved Antennae
+    if (isBug) {
+      g.strokeStyle = '#0d1218'; g.lineWidth = 3.2; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(-12, -headR + 4); g.quadraticCurveTo(-22, -headR - 14, -30, -headR - 8); g.stroke();
+      g.beginPath(); g.moveTo(12, -headR + 4); g.quadraticCurveTo(22, -headR - 14, 30, -headR - 8); g.stroke();
+    }
+
+    // Snail & Snail Hybrid Bobbing Eye-Stalks
+    if (prof.head === 'snail' || prof.head === 'snail_hybrid') {
+      const sOff = isProfile ? dirSign * 10 : 0;
+      g.strokeStyle = '#0d1218'; g.lineWidth = 5.2; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(sOff - 11, -headR + 6); g.quadraticCurveTo(sOff - 16, -headR - 10, sOff - 14, -headR - 14); g.stroke();
+      g.beginPath(); g.moveTo(sOff + 11, -headR + 6); g.quadraticCurveTo(sOff + 16, -headR - 10, sOff + 14, -headR - 14); g.stroke();
+      g.strokeStyle = skinBase; g.lineWidth = 3.0;
+      g.beginPath(); g.moveTo(sOff - 11, -headR + 6); g.quadraticCurveTo(sOff - 16, -headR - 10, sOff - 14, -headR - 14); g.stroke();
+      g.beginPath(); g.moveTo(sOff + 11, -headR + 6); g.quadraticCurveTo(sOff + 16, -headR - 10, sOff + 14, -headR - 14); g.stroke();
+      const eyeFill = prof.eyeGlow || '#fffdf5';
+      for (const ex of [sOff - 14, sOff + 14]) {
+        g.fillStyle = eyeFill; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath(); g.arc(ex, -headR - 14, 5.5, 0, Math.PI * 2); g.fill(); g.stroke();
+        if (!isBack) { g.fillStyle = '#0d1218'; g.beginPath(); g.arc(ex + gazeX * 1.8, -headR - 14, 2.2, 0, Math.PI * 2); g.fill(); }
+      }
+    }
+
+    // Saucer Pilot Glossy Glass UFO Dome
+    if (prof.head === 'saucer_dome') {
+      g.save();
+      g.globalAlpha = 0.28; g.fillStyle = prof.domeCol;
+      g.beginPath(); g.arc(0, -2, headR + 8, 0, Math.PI * 2); g.fill();
+      g.globalAlpha = 0.85; g.strokeStyle = prof.domeCol; g.lineWidth = 2.6;
+      g.beginPath(); g.arc(0, -2, headR + 8, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = 'rgba(255,255,255,0.72)'; g.lineWidth = 3.0; g.lineCap = 'round';
+      g.beginPath(); g.arc(0, -2, headR + 4, -Math.PI * 0.78, -Math.PI * 0.42); g.stroke();
+      g.restore();
+    }
+
+    // Cow Curved Horns & Side Ears
+    if (prof.head === 'cow') {
+      g.fillStyle = '#e8dec4'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      for (const s of [-1, 1]) {
+        g.beginPath();
+        g.moveTo(s * 20, -headR + 6);
+        g.quadraticCurveTo(s * 34, -headR - 10, s * 28, -headR - 18);
+        g.quadraticCurveTo(s * 22, -headR - 8, s * 14, -headR + 3);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.skin;
+        g.beginPath(); g.ellipse(s * (headR + 3), -8, 7.5, 4.2, s * 0.35, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#e8dec4';
+      }
+    }
+
+    // Horse Pointed Ears & Dark Mane Crest
+    if (prof.head === 'horse') {
+      g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      for (const s of [-1, 1]) {
+        g.beginPath();
+        g.moveTo(s * 14, -headR + 4);
+        g.lineTo(s * 22, -headR - 10);
+        g.lineTo(s * 25, -headR + 8);
+        g.closePath(); g.fill(); g.stroke();
+      }
+      g.fillStyle = prof.maneCol;
+      g.beginPath(); g.ellipse(isBack ? 0 : -sinA * 6, -headR - 2, 9, 6.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+    }
+
+    // Grizzly Bear Rounded Furry Ears & Silver-Tipped Cheek Ruff Flares
+    if (prof.head === 'grizzly_bear') {
+      g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      for (const s of [-1, 1]) {
+        g.beginPath(); g.arc(s * 22, -headR + 4, 9.5, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#4e301c';
+        g.beginPath(); g.arc(s * 22, -headR + 4, 5.2, 0, Math.PI * 2); g.fill();
+        g.fillStyle = prof.skin;
+        // Cheek fur ruff flare
+        g.beginPath();
+        g.moveTo(s * (headR - 2), 2);
+        g.lineTo(s * (headR + 8), 8);
+        g.lineTo(s * (headR + 3), 13);
+        g.lineTo(s * (headR + 7), 18);
+        g.lineTo(s * (headR - 5), 20);
+        g.closePath(); g.fill(); g.stroke();
+      }
+    }
+
+    // Gray Wolf Tall Pointed Lupine Ears & Cream Cheek-Ruff Tufts
+    if (prof.head === 'gray_wolf') {
+      for (const s of [-1, 1]) {
+        g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+        g.beginPath();
+        g.moveTo(s * 12, -headR + 4);
+        g.lineTo(s * 24, -headR - 16);
+        g.lineTo(s * 28, -headR + 8);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.muzzleCol;
+        g.beginPath();
+        g.moveTo(s * 15, -headR + 3);
+        g.lineTo(s * 22, -headR - 9);
+        g.lineTo(s * 24, -headR + 6);
+        g.closePath(); g.fill();
+        // Cheek ruff spikes
+        g.fillStyle = prof.muzzleCol;
+        g.beginPath();
+        g.moveTo(s * (headR - 2), 4);
+        g.lineTo(s * (headR + 9), 10);
+        g.lineTo(s * (headR + 2), 14);
+        g.lineTo(s * (headR + 7), 20);
+        g.lineTo(s * (headR - 6), 21);
+        g.closePath(); g.fill(); g.stroke();
+      }
+    }
+
+    // Mountain Lion Rounded Dark-Tipped Cougar Ears
+    if (prof.head === 'mountain_lion') {
+      for (const s of [-1, 1]) {
+        g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+        g.beginPath();
+        g.moveTo(s * 14, -headR + 5);
+        g.quadraticCurveTo(s * 24, -headR - 12, s * 28, -headR + 7);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = '#2a1e14';
+        g.beginPath(); g.arc(s * 22, -headR - 1, 3.8, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Bull Moose Wide Palmate 3D Antlers & Ears
+    if (prof.head === 'moose') {
+      g.fillStyle = prof.antlerCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      for (const s of [-1, 1]) {
+        g.beginPath();
+        g.moveTo(s * 16, -headR + 5);
+        g.lineTo(s * 28, -headR - 8);
+        g.lineTo(s * 26, -headR - 19);
+        g.lineTo(s * 32, -headR - 11);
+        g.lineTo(s * 37, -headR - 17);
+        g.lineTo(s * 36, -headR - 5);
+        g.lineTo(s * 41, -headR - 8);
+        g.lineTo(s * 35, -headR + 2);
+        g.closePath(); g.fill(); g.stroke();
+        // Long moose ear below antler
+        g.fillStyle = prof.skin;
+        g.beginPath(); g.ellipse(s * (headR + 4), -4, 8, 4.2, s * 0.25, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = prof.antlerCol;
+      }
+    }
+
+    // Bighorn Sheep Massive Curled Ribbed 3D Ram Horns
+    if (prof.head === 'bighorn_sheep') {
+      for (const s of [-1, 1]) {
+        g.fillStyle = prof.hornCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+        g.beginPath();
+        g.moveTo(s * 12, -headR + 4);
+        g.quadraticCurveTo(s * 36, -headR - 16, s * 40, -2);
+        g.quadraticCurveTo(s * 39, 17, s * 25, 16);
+        g.quadraticCurveTo(s * 30, 4, s * 27, -8);
+        g.quadraticCurveTo(s * 22, -headR + 2, s * 12, -headR + 8);
+        g.closePath(); g.fill(); g.stroke();
+        // Ribbed horn growth ridges
+        g.strokeStyle = prof.hornDk; g.lineWidth = 1.6;
+        g.beginPath();
+        g.moveTo(s * 22, -headR - 4); g.lineTo(s * 28, -headR + 3);
+        g.moveTo(s * 30, -10); g.lineTo(s * 37, -8);
+        g.moveTo(s * 31, 2); g.lineTo(s * 38, 4);
+        g.stroke();
+      }
+    }
+
+    // Rocky Mountain Bull Elk Sweeping Branching 6-Point Stag Antlers & Ears
+    if (prof.head === 'elk') {
+      g.strokeStyle = '#0d1218'; g.lineWidth = 4.4; g.lineCap = 'round'; g.lineJoin = 'round';
+      for (const s of [-1, 1]) {
+        const drawBranch = () => {
+          g.beginPath();
+          g.moveTo(s * 13, -headR + 5);
+          g.quadraticCurveTo(s * 28, -headR - 6, s * 36, -headR - 20);
+          g.moveTo(s * 21, -headR - 1); g.lineTo(s * 20, -headR - 14);
+          g.moveTo(s * 28, -headR - 8); g.lineTo(s * 28, -headR - 21);
+          g.moveTo(s * 32, -headR - 13); g.lineTo(s * 41, -headR - 12);
+          g.stroke();
+        };
+        g.strokeStyle = '#0d1218'; g.lineWidth = 4.6; drawBranch();
+        g.strokeStyle = prof.antlerCol; g.lineWidth = 2.4; drawBranch();
+        g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath(); g.ellipse(s * (headR + 4), -5, 7.5, 3.8, s * 0.25, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+    }
+
+    // Wolverine Low Rounded Mustelid Ears & Fur Cheek Tufts
+    if (prof.head === 'wolverine') {
+      for (const s of [-1, 1]) {
+        g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath(); g.arc(s * 24, -headR + 6, 7.2, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = prof.stripeCol;
+        g.beginPath(); g.arc(s * 24, -headR + 6, 3.6, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Bald Eagle Snow-White Crown Feathers & Jagged Collar Ruff
+    if (prof.head === 'bald_eagle') {
+      g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(-10, -headR + 2);
+      g.lineTo(-4, -headR - 9); g.lineTo(1, -headR - 3);
+      g.lineTo(6, -headR - 8); g.lineTo(10, -headR + 2);
+      g.closePath(); g.fill(); g.stroke();
+    }
+
+    // Timber Rattlesnake Poised 3D Segmented Keratin Tail Rattle beside head
+    if (prof.head === 'rattlesnake') {
+      const rx = dirSign * (headR + 7);
+      for (let k = 0; k < 4; k++) {
+        const ry = 10 - k * 5.2;
+        const rw = 5.6 - k * 0.8;
+        g.fillStyle = k & 1 ? '#b29b64' : prof.rattleCol;
+        g.strokeStyle = '#0d1218'; g.lineWidth = 1.7;
+        g.beginPath(); g.ellipse(rx, ry, rw, 3.4, dirSign * 0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+    }
+
+    // Raccoon Rounded White-Tipped Bandit Ears
+    if (prof.head === 'raccoon') {
+      for (const s of [-1, 1]) {
+        g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(s * 14, -headR + 4);
+        g.quadraticCurveTo(s * 24, -headR - 12, s * 28, -headR + 7);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.muzzleCol;
+        g.beginPath(); g.arc(s * 22, -headR - 1, 3.8, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Beaver Small Rounded Waterproof Aquatic Ears
+    if (prof.head === 'beaver') {
+      for (const s of [-1, 1]) {
+        g.fillStyle = '#4e341c'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.1;
+        g.beginPath(); g.arc(s * 24, -headR + 7, 6.2, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+    }
+
+    // Darchon 1:1 Reference PNG Multi-Layered Swept Steel-Grey Spiky Locks & Protruding Wayfarer Shades (ZERO hat brim!)
+    if (prof.head === 'darchon') {
+      const hShift = sinA * 4;
+      const sx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+      const sy = pitch * 5 - 3;
+      g.lineJoin = 'round'; g.lineCap = 'round';
+
+      // A. Wide Jet-Black Wayfarer Sunglasses (drawn OUTSIDE head clip so right frame corner juts past the cheek contour like the PNG!)
+      if (!isBack && !isRear34) {
+        g.fillStyle = '#060709'; g.strokeStyle = '#020203'; g.lineWidth = 2.2;
+        // Left temple arm tapering back to ear
+        g.beginPath();
+        g.moveTo(-headR + 1, sy - 1.5);
+        g.lineTo(sx - 24, sy - 6.8);
+        g.lineTo(sx - 24, sy - 2.2);
+        g.lineTo(-headR + 1, sy + 2.0);
+        g.closePath(); g.fill();
+        const drawWayfarerOuter = (lx, lw, lh, tilt) => {
+          g.save();
+          g.translate(lx, sy + 0.5);
+          g.rotate(tilt);
+          // Outer thick black frame
+          g.fillStyle = '#050608'; g.strokeStyle = '#000000'; g.lineWidth = 2.0;
+          g.beginPath();
+          g.moveTo(-lw, -lh * 0.82);
+          g.quadraticCurveTo(0, -lh * 0.98, lw, -lh * 0.76);
+          g.quadraticCurveTo(lw * 1.04, lh * 0.65, lw * 0.38, lh * 0.96);
+          g.quadraticCurveTo(-lw * 0.55, lh * 1.02, -lw * 0.96, lh * 0.35);
+          g.closePath();
+          g.fill(); g.stroke();
+          // Subtle pale rim line inside top/bottom frame edge
+          g.strokeStyle = 'rgba(180,185,195,0.22)'; g.lineWidth = 0.9;
+          g.stroke();
+          // Crisp diagonal white-grey glass reflection slash across lens
+          g.fillStyle = 'rgba(220,228,236,0.16)';
+          g.beginPath();
+          g.moveTo(-lw * 0.42, lh * 0.78);
+          g.lineTo(lw * 0.14, -lh * 0.72);
+          g.lineTo(lw * 0.58, -lh * 0.68);
+          g.lineTo(lw * 0.04, lh * 0.80);
+          g.closePath();
+          g.fill();
+          g.restore();
+        };
+        if (isProfile) {
+          drawWayfarerOuter(sx + dirSign * 3, 12.5, 9.2, dirSign * 0.04);
+        } else {
+          drawWayfarerOuter(sx - 13.8, 13.4, 9.6, 0.03);
+          // Right lens extends slightly past the right head silhouette (headR = 33) just like 1000220930.png!
+          drawWayfarerOuter(sx + 15.6, isFront34 ? 11.8 : 13.6, 9.4, -0.04);
+          // Thick sculpted nose bridge bar + top brow bar
+          g.fillStyle = '#050608';
+          g.beginPath();
+          g.moveTo(sx - 3.5, sy - 6.8); g.lineTo(sx + 4.5, sy - 6.8);
+          g.lineTo(sx + 3.8, sy - 2.2); g.lineTo(sx - 2.8, sy - 2.2);
+          g.closePath(); g.fill();
+          // Protruding right frame wing lug
+          g.fillRect(sx + 27.5, sy - 6.2, 4.2, 4.4);
+        }
+      }
+
+      // B. Multi-Layered Sculpted Steel-Grey Hair Locks (8 distinct overlapping locks — NEVER a horizontal hat band!)
+      if (isBack || isRear34) {
+        // Sunglasses temple arms wrapping around the sides on Rear-3/4 & Back views
+        g.fillStyle = '#050608';
+        g.fillRect(-headR - 1, sy - 3.5, (headR + 1) * 2, 4.0);
+        // Sculpted layered rear hair locks tapering into a jagged V-nape hairline (never a flat cap!)
+        g.fillStyle = '#181b20'; g.strokeStyle = '#060709'; g.lineWidth = 2.3;
+        g.beginPath();
+        g.moveTo(-headR + 3, -2);
+        g.quadraticCurveTo(-headR - 3, -18, -18 + hShift, -34);
+        g.quadraticCurveTo(0 + hShift, -40, 20 + hShift, -32);
+        g.quadraticCurveTo(headR + 3, -18, headR - 3, -2);
+        g.lineTo(18, 9); g.lineTo(12, 4);
+        g.lineTo(0, 13);
+        g.lineTo(-12, 4); g.lineTo(-18, 9);
+        g.closePath(); g.fill(); g.stroke();
+        // Overlapping steel-grey rear feather locks
+        g.fillStyle = '#4c525a';
+        g.beginPath();
+        g.moveTo(-16 + hShift, -24);
+        g.quadraticCurveTo(0 + hShift, -28, 18 + hShift, -22);
+        g.lineTo(8 + hShift, 4);
+        g.lineTo(0 + hShift, -2);
+        g.lineTo(-9 + hShift, 5);
+        g.closePath(); g.fill(); g.stroke();
+      }
+
+      // Lock 1: Far-left loose dark flyaway wisps & vertical ear-flame lock
+      g.strokeStyle = '#07080a'; g.lineWidth = 2.4;
+      g.beginPath();
+      g.moveTo(-29 + hShift, -17); g.quadraticCurveTo(-36 + hShift, -13, -39 + hShift, -6);
+      g.moveTo(-27 + hShift, -21); g.quadraticCurveTo(-34 + hShift, -19, -37 + hShift, -15);
+      g.stroke();
+      g.fillStyle = '#181b20'; g.strokeStyle = '#07080a'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(-30 + hShift, -15);
+      g.quadraticCurveTo(-24 + hShift, -32, -21 + hShift, -47);
+      g.quadraticCurveTo(-16 + hShift, -48, -17 + hShift, -30);
+      g.closePath(); g.fill(); g.stroke();
+
+      // Lock 2: Tallest soaring main apex plume (sweeps from (-11, -57) down-right in a bold S-wave!)
+      const pGrad = g.createLinearGradient(-14 + hShift, -57, 22 + hShift, -20);
+      pGrad.addColorStop(0, '#16191e');
+      pGrad.addColorStop(0.38, '#464c54');
+      pGrad.addColorStop(0.78, '#7e8690');
+      pGrad.addColorStop(1, '#585f68');
+      g.fillStyle = pGrad; g.strokeStyle = '#07080a'; g.lineWidth = 2.4;
+      g.beginPath();
+      g.moveTo(-17 + hShift, -33);
+      g.quadraticCurveTo(-14 + hShift, -46, -11 + hShift, -57);
+      g.quadraticCurveTo(-1 + hShift, -43, 18 + hShift, -39);
+      g.quadraticCurveTo(26 + hShift, -33, 21 + hShift, -22);
+      g.quadraticCurveTo(6 + hShift, -24, -17 + hShift, -33);
+      g.closePath(); g.fill(); g.stroke();
+      // Internal flow contour rib inside the main plume
+      g.strokeStyle = '#0b0d10'; g.lineWidth = 1.8;
+      g.beginPath();
+      g.moveTo(-10 + hShift, -53);
+      g.quadraticCurveTo(0 + hShift, -39, 14 + hShift, -33);
+      g.quadraticCurveTo(17 + hShift, -28, 15 + hShift, -23);
+      g.stroke();
+
+      // Lock 3: Back-right curled secondary wave tiers
+      g.fillStyle = '#5c636c'; g.strokeStyle = '#07080a'; g.lineWidth = 2.1;
+      g.beginPath();
+      g.moveTo(16 + hShift, -38);
+      g.quadraticCurveTo(27 + hShift, -40, 29 + hShift, -27);
+      g.quadraticCurveTo(24 + hShift, -22, 18 + hShift, -25);
+      g.closePath(); g.fill(); g.stroke();
+      // Lower-right temple wave block (leaves right forehead skin completely exposed above the right eyebrow!)
+      g.fillStyle = '#4c525a';
+      g.beginPath();
+      g.moveTo(15 + hShift, -26);
+      g.quadraticCurveTo(28 + hShift, -26, 31 + hShift, -17);
+      g.quadraticCurveTo(30 + hShift, -11, 24 + hShift, -14);
+      g.quadraticCurveTo(18 + hShift, -19, 13 + hShift, -21);
+      g.closePath(); g.fill(); g.stroke();
+
+      // Lock 4: Deep charcoal left-temple leaf lock & lower-left silver-tipped sweep
+      if (!isBack) {
+        // Lower-left grey-tipped lock arching above the left brow
+        g.fillStyle = '#565c64'; g.strokeStyle = '#07080a'; g.lineWidth = 2.1;
+        g.beginPath();
+        g.moveTo(-29 + hShift, -14);
+        g.quadraticCurveTo(-22 + hShift, -25, -8 + hShift, -17);
+        g.quadraticCurveTo(-16 + hShift, -12, -26 + hShift, -18);
+        g.closePath(); g.fill(); g.stroke();
+
+        // Dark charcoal leaf-shaped lock overlapping left-center crown
+        g.fillStyle = '#15181d';
+        g.beginPath();
+        g.moveTo(-16 + hShift, -42);
+        g.quadraticCurveTo(-20 + hShift, -26, -10 + hShift, -17);
+        g.quadraticCurveTo(-2 + hShift, -17, -4 + hShift, -27);
+        g.quadraticCurveTo(-7 + hShift, -36, -16 + hShift, -42);
+        g.closePath(); g.fill(); g.stroke();
+
+        // Lock 5: Signature Center V-Point Forehead Lock (sweeps from (-6, -41) down to a sharp V-tip at (+9, -15) right above the bridge!)
+        const fGrad = g.createLinearGradient(-6 + hShift, -41, 12 + hShift, -15);
+        fGrad.addColorStop(0, '#484e56');
+        fGrad.addColorStop(0.55, '#6e7680');
+        fGrad.addColorStop(1, '#848c96');
+        g.fillStyle = fGrad; g.strokeStyle = '#07080a'; g.lineWidth = 2.3;
+        g.beginPath();
+        g.moveTo(-6 + hShift, -41);
+        g.quadraticCurveTo(-3 + hShift, -26, 9 + hShift, -15);
+        g.quadraticCurveTo(13 + hShift, -15, 16 + hShift, -24);
+        g.quadraticCurveTo(6 + hShift, -25, 2 + hShift, -25);
+        g.quadraticCurveTo(-1 + hShift, -34, -6 + hShift, -41);
+        g.closePath(); g.fill(); g.stroke();
       }
     }
   }
@@ -70717,7 +78447,7 @@ function updateSingleHudEnemyPopup(st, enemy, ms, inView) {
   // Live viewing angle of enemy's face from player's position + smoothed facing vector
   if (enemy && player) {
     const toPlayer = Math.atan2(player.y - enemy.y, player.x - enemy.x);
-    const enemyAim = Number.isFinite(enemy.aimAngle) ? enemy.aimAngle : 0;
+    const enemyAim = Number.isFinite(enemy.aimAngle) ? enemy.aimAngle : (Number.isFinite(enemy.angle) ? enemy.angle : 0);
     let rel = toPlayer - enemyAim;
     while (rel > Math.PI) rel -= Math.PI * 2;
     while (rel < -Math.PI) rel += Math.PI * 2;
@@ -70749,21 +78479,31 @@ function updateSingleHudEnemyPopup(st, enemy, ms, inView) {
     }
   }
 
-  // Resolve enemy reaction state (preserve last expression while fading out)
+  // Resolve enemy/wildlife reaction state (preserve last expression while fading out)
   let targetState = enemy ? HUD_ENEMY_STATE.UNAWARE : st.state;
   const s = enemy ? (enemy.stealthPerception || enemy.redMesaStealth) : null;
-  if (enemy && st.hurtMs > 0) {
+  if (enemy && (st.hurtMs > 0 || enemy.hitFlash > 0 || enemy.state === 'STUNNED')) {
     targetState = HUD_ENEMY_STATE.HURT;
+  } else if (enemy && enemy.species) {
+    if (enemy.state === 'TERRITORIAL') targetState = HUD_ENEMY_STATE.COMBAT;
+    else if (enemy.state === 'WARNING' || enemy.state === 'ALARM') targetState = HUD_ENEMY_STATE.ALERT;
+    else if (enemy.state === 'FLEE') targetState = HUD_ENEMY_STATE.SUSPICIOUS;
+    else targetState = HUD_ENEMY_STATE.UNAWARE;
   } else if (enemy) {
+    // Spotted is eyes on the player, nothing less. A soldier hunting a sound or
+    // a last-known position is searching, however alert, until he sees him.
+    const eyes = enemyEyesOnPlayer(enemy);
     const firing = enemy.muzzleFlash > 0 || enemy.meleeTimer > 0 ||
-      enemy.state === 'OCCULT_CAST' ||
-      (enemy.fireTimer > 0 && (enemy.cachedCanSee || (s && s.visible))) ||
-      (s && s.phase === 'ALERT' && s.visible);
-    if (firing) {
+      enemy.state === 'OCCULT_CAST' || (enemy.fireTimer > 0 && eyes);
+    if (firing && (eyes || enemy.state === 'OCCULT_CAST')) {
       targetState = HUD_ENEMY_STATE.COMBAT;
-    } else if ((s && s.phase === 'ALERT') || enemy.state === 'CHASE' || enemy.state === 'OCCULT_SKIRMISH') {
+    } else if (eyes) {
       targetState = HUD_ENEMY_STATE.ALERT;
-    } else if (s && (s.suspicion > 0.01 || s.phase === 'SEARCH' || s.phase === 'INVESTIGATE' || s.phase === 'CURIOUS')) {
+    } else if (firing || (s && (s.phase === 'ALERT' || s.suspicion > 0.01 || s.phase === 'SEARCH' ||
+        s.phase === 'INVESTIGATE' || s.phase === 'CURIOUS')) ||
+        enemy.state === 'CHASE' || enemy.state === 'OCCULT_SKIRMISH' ||
+        // A street thug squaring up or sizing the player up, without eyes on him.
+        enemy.cityStreetFight || enemy.cityThugHostile || enemy.cityThugChecking) {
       targetState = HUD_ENEMY_STATE.SUSPICIOUS;
     }
   }
@@ -70772,9 +78512,8 @@ function updateSingleHudEnemyPopup(st, enemy, ms, inView) {
   // - Spotted state: plays for 1.65s then fades out and stays OFF while spotted.
   // - Other states: quick fade-in -> plays 6s -> fades out until another state triggers.
   const hasEnemy = !!enemy && inView;
-  const enemyAlert = !!(enemy && ((s && s.phase === 'ALERT') || enemy.state === 'CHASE' || enemy.state === 'OCCULT_SKIRMISH' || enemy.state === 'OCCULT_CAST'));
   const isSpotted = hasEnemy && (
-    enemyAlert || targetState === HUD_ENEMY_STATE.ALERT ||
+    targetState === HUD_ENEMY_STATE.ALERT ||
     (st.wasSpotted && (targetState === HUD_ENEMY_STATE.COMBAT || targetState === HUD_ENEMY_STATE.HURT))
   );
 
@@ -70847,8 +78586,13 @@ function updateHudEnemyCameraPopups(ms) {
       const e = enemiesList[i];
       if (!e) continue;
       const existing = popups.get(e);
-      const visible = hudEnemyInCameraView(e, !!(existing && existing.inView));
-      if (!visible) continue;
+      const visible = hudEnemyInCameraView(e, !!(existing && existing.inView && !existing.edge));
+      // Off screen with eyes on the player: its head pops at the screen's edge,
+      // larger, on the side it is watching from.
+      const edge = !visible && player && hudEnemyIsHostilePopupEligible(e) &&
+        Math.abs(e.x - player.x) < HUD_ENEMY_EDGE_RANGE && Math.abs(e.y - player.y) < HUD_ENEMY_EDGE_RANGE &&
+        enemyEyesOnPlayer(e);
+      if (!visible && !edge) continue;
       let st = existing;
       if (!st) {
         st = createHudEnemyPopupState(e);
@@ -70856,7 +78600,51 @@ function updateHudEnemyCameraPopups(ms) {
       }
       st.seenFrame = frameCount;
       st.inView = true;
+      st.edge = edge;
       updateSingleHudEnemyPopup(st, e, ms, true);
+    }
+  }
+  if (typeof _frontierSaloonSession !== 'undefined' && _frontierSaloonSession) {
+    const s = _frontierSaloonSession;
+    const sList = s.mode === 'DUEL' && s.opponent ? [s.opponent] : (Array.isArray(s.fighters) ? s.fighters : []);
+    for (let i = 0; i < sList.length; i++) {
+      const e = sList[i];
+      if (!e || e.dead || e.hp <= 0 || e.knockedOut) continue;
+      let st = popups.get(e);
+      if (!st) { st = createHudEnemyPopupState(e); popups.set(e, st); }
+      st.seenFrame = frameCount;
+      st.inView = true;
+      updateSingleHudEnemyPopup(st, e, ms, true);
+    }
+  }
+  if (currentLevel === 2) {
+    if (typeof _forestHuntingSteward !== 'undefined' && _forestHuntingSteward) {
+      const stw = _forestHuntingSteward;
+      stw.isForestSteward = true;
+      const existing = popups.get(stw);
+      if (hudEnemyInCameraView(stw, !!(existing && existing.inView))) {
+        let st = existing;
+        if (!st) { st = createHudEnemyPopupState(stw); popups.set(stw, st); }
+        st.seenFrame = frameCount;
+        st.inView = true;
+        updateSingleHudEnemyPopup(st, stw, ms, true);
+      }
+    }
+    if (typeof forestWildlife !== 'undefined' && Array.isArray(forestWildlife)) {
+      for (let i = 0; i < forestWildlife.length; i++) {
+        const a = forestWildlife[i];
+        if (!a || a.harvested || a.dead || a.hp <= 0) continue;
+        const sp = typeof WILDLIFE_SPECIES !== 'undefined' && WILDLIFE_SPECIES[a.species];
+        if (!sp || (sp.size < 9 && sp.family !== 'snake' && sp.family !== 'raptor' && sp.family !== 'owl')) continue;
+        const existing = popups.get(a);
+        const visible = hudEnemyInCameraView(a, !!(existing && existing.inView));
+        if (!visible) continue;
+        let st = existing;
+        if (!st) { st = createHudEnemyPopupState(a); popups.set(a, st); }
+        st.seenFrame = frameCount;
+        st.inView = true;
+        updateSingleHudEnemyPopup(st, a, ms, true);
+      }
     }
   }
 
@@ -70946,7 +78734,7 @@ function drawHudEnemyHeadWidget(ctx, dx, dy, size) {
   );
 }
 
-function drawHudEnemyOverheadItem(ctx, sheetEntry, state, variant, angleIdx, worldX, worldY, modelR, aimX, aimY, inView, age, dur, baseAlpha) {
+function drawHudEnemyOverheadItem(ctx, sheetEntry, state, variant, angleIdx, worldX, worldY, modelR, aimX, aimY, inView, age, dur, baseAlpha, edge = false) {
   if (!sheetEntry || !sheetEntry.sheet || age >= dur || !(zoom > 0)) return;
   let alpha = 1;
   let popScale = 1;
@@ -70965,9 +78753,36 @@ function drawHudEnemyOverheadItem(ctx, sheetEntry, state, variant, angleIdx, wor
   const sx = (worldX - camX + _hudFrameShakeX) * zoom;
   const sy = (worldY - camY + _hudFrameShakeY) * zoom;
   const zFactor = Math.max(0.75, Math.min(1.18, 0.56 + zoom * 0.52));
-  const baseSize = (width < 560 ? 32 : 38) * zFactor;
+  const baseSize = (width < 560 ? 32 : 38) * zFactor * (edge ? HUD_ENEMY_EDGE_SCALE : 1);
   const drawSize = baseSize * popScale;
   const rPx = modelR * zoom;
+
+  // Off screen and watching the player: pinned inside the screen's edge on the
+  // line toward the enemy, with a pointer at it.
+  if (edge) {
+    const half = drawSize * 0.5 + 10;
+    const mx = width * 0.5, my = height * 0.5, dx = sx - mx, dy = sy - my;
+    const tx = dx !== 0 ? (mx - half) / Math.abs(dx) : Infinity, ty = dy !== 0 ? (my - half) / Math.abs(dy) : Infinity;
+    const t = Math.min(1, tx, ty);
+    const cx = mx + dx * t, cy = my + dy * t, ang = Math.atan2(dy, dx);
+    let col = Math.max(0, Math.min(sheetEntry.cols - 1, angleIdx));
+    const vCount = Math.max(1, sheetEntry.variantsPerState || 1);
+    let row = Math.min(sheetEntry.rows - 1, state * vCount + Math.max(0, variant % vCount));
+    ctx.globalAlpha = baseAlpha * alpha;
+    // Pointer toward the enemy, behind the head.
+    const pr = drawSize * 0.5 + 7;
+    ctx.fillStyle = 'rgba(255, 70, 50, 0.92)';
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(ang) * (pr + 9), cy + Math.sin(ang) * (pr + 9));
+    ctx.lineTo(cx + Math.cos(ang + 0.42) * pr, cy + Math.sin(ang + 0.42) * pr);
+    ctx.lineTo(cx + Math.cos(ang - 0.42) * pr, cy + Math.sin(ang - 0.42) * pr);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(4, 8, 12, 0.42)';
+    ctx.beginPath(); ctx.arc(cx, cy + 2, drawSize * 0.48, 0, Math.PI * 2); ctx.fill();
+    ctx.drawImage(sheetEntry.sheet, col * HUD_HEAD_FRAME_SIZE, row * HUD_HEAD_FRAME_SIZE,
+      HUD_HEAD_FRAME_SIZE, HUD_HEAD_FRAME_SIZE, cx - drawSize * 0.5, cy - drawSize * 0.5, drawSize, drawSize);
+    return;
+  }
 
   // Slightly behind (opposite smoothed facing) and above (-Y) the enemy model
   const abovePx = rPx + drawSize * 0.54 + 5;
@@ -71069,7 +78884,7 @@ function drawHudEnemyEdgePopup(ctx) {
     for (let i = 0; i < queue.length; i++) {
       const st = queue[i];
       const d = Math.hypot(st.lastX - px, st.lastY - py);
-      st._sortScore = (st.inView ? 1000 : 0) + st.state * 180 - d;
+      st._sortScore = (st.edge ? 2000 : st.inView ? 1000 : 0) + st.state * 180 - d;
     }
     queue.sort((a, b) => b._sortScore - a._sortScore);
     queue.length = HUD_ENEMY_POPUP_MAX_VISIBLE;
@@ -71085,7 +78900,7 @@ function drawHudEnemyEdgePopup(ctx) {
     drawHudEnemyOverheadItem(
       ctx, st.sheetEntry, st.state, st.variant, st.angleIdx,
       st.lastX, st.lastY, st.lastModelR, st.smoothAimX, st.smoothAimY, st.inView,
-      st.popupAgeMs, st.popupDurationMs, baseAlpha
+      st.popupAgeMs, st.popupDurationMs, baseAlpha, !!st.edge
     );
   }
   ctx.restore();
@@ -71215,9 +79030,15 @@ function resolveHudHeadState(h, ms, stealthActive, inCover, stance, light, ghost
   const shNow = player ? Math.max(0, player.shield) : 0;
   const hpRatio = hpNow / hpMax;
 
-  // Detect any HP or shield impact cleanly across all damage sources
+  // Detect any HP or shield impact OR recovery surge cleanly
   if (_hudHead.prevHp >= 0 && (hpNow < _hudHead.prevHp - 0.01 || shNow < _hudHead.prevSh - 0.5)) {
     _hudHead.hurtMs = 540;
+  } else if (_hudHead.prevHp >= 0 && (hpNow > _hudHead.prevHp + 1.5 || shNow > _hudHead.prevSh + 4.0)) {
+    _hudHead.healMs = 1350;
+  }
+  if (_hudHead.healMs > 0) {
+    _hudHead.healMs -= ms;
+    if (_hudHead.healMs < 0) _hudHead.healMs = 0;
   }
   if (player && (player.shieldFlashTimer > 0 || player.shieldBurstTimer > 0 ||
       player.hitFlash > 0 || (player._boxing && player._boxing.hitFlashMs > 0) ||
@@ -71249,18 +79070,88 @@ function resolveHudHeadState(h, ms, stealthActive, inCover, stance, light, ghost
 
   if (_hudHead.debugState >= 0) return _hudHead.debugState;
 
-  // Priority order: hurt -> critical -> combat -> alert -> suspicious -> stealth -> idle
+  // Track kill/takedown victory hype latch (zero allocations)
+  const killsNow = (typeof totalKills !== 'undefined' && Number.isFinite(totalKills)) ? totalKills
+    : (player && Number.isFinite(player.kills) ? player.kills : -1);
+  if (killsNow >= 0) {
+    if (_hudHead.prevKills >= 0 && killsNow > _hudHead.prevKills) _hudHead.victoryMs = 1750;
+    _hudHead.prevKills = killsNow;
+  }
+  if (_hudHead.victoryMs > 0) {
+    _hudHead.victoryMs -= ms;
+    if (_hudHead.victoryMs < 0) _hudHead.victoryMs = 0;
+  }
+
+  const isStunned = !!(player && (player.stunTimer > 0 || player.knockedOut || (player._boxing && player._boxing.stunMs > 0)));
+  const isReloading = !!(player && (
+    player.reloadTimer > 0 ||
+    (player.bowDrawState && player.bowDrawState.phase === 'DRAW') ||
+    player.cannonCharge > 0 || player.orbChargeTimer > 0
+  ));
+  const sneakingNow = inCover || stance === 'CROUCH' || stance === 'PRONE' ||
+    (stealthActive && (light < 0.36 || ghostMode ||
+      (typeof ninjaSuitUnlocked !== 'undefined' && ninjaSuitUnlocked)));
+  if (player && (player.meleeTimer > 0 || player.meleeCharge > 0) && (sneakingNow || h.phase !== 'ALERT')) {
+    _hudHead.takedownMs = 820;
+  }
+  if (_hudHead.takedownMs > 0) {
+    _hudHead.takedownMs -= ms;
+    if (_hudHead.takedownMs < 0) _hudHead.takedownMs = 0;
+  }
+
+  const isRampage = (typeof consecutiveKills !== 'undefined' && consecutiveKills >= 3 && typeof comboTimer !== 'undefined' && comboTimer > 0) ||
+    (typeof killStreak !== 'undefined' && killStreak >= 5) ||
+    (typeof isCooking !== 'undefined' && isCooking) ||
+    !!(player && player.particleBeamState && player.particleBeamState.active);
+  const isDeadeye = !!(
+    (typeof headAimToggle !== 'undefined' && headAimToggle) ||
+    (typeof playerAimZone === 'string' && playerAimZone === 'HEAD') ||
+    (typeof rightStick !== 'undefined' && rightStick && rightStick.active && rightStick.dist > 18)
+  );
+
+  const isBoxing = !!(player && (
+    (typeof boxingActive === 'function' && boxingActive(player)) ||
+    player.boxingHold > 0 ||
+    (typeof _frontierSaloonSession !== 'undefined' && _frontierSaloonSession && _frontierSaloonSession.brawl === 'ACTIVE')
+  ));
+  const isMounted = !!(player && player.mounted);
+  const isExcavating = !!(player && (
+    player.shovelMantle ||
+    (typeof shovelPlayerDepth === 'function' && shovelPlayerDepth(player) > 0.25) ||
+    (typeof shovelToolEquipped === 'function' && shovelToolEquipped())
+  ));
+  const isDread = !!(
+    (typeof inDarchonCall !== 'undefined' && inDarchonCall) ||
+    (typeof streetThugDialogueOpen === 'function' && streetThugDialogueOpen()) ||
+    (player && player.particleBeamState && player.particleBeamState.venting) ||
+    (player && player.shieldFlashTimer > 0 && (player.shield || 0) <= 0)
+  );
+
+  // Priority order: stunned -> hurt -> dread -> takedown -> critical -> boxing -> reload -> rampage -> deadeye -> heal -> victory -> combat -> alert -> suspicious -> excavate -> stealth -> mounted -> sprint -> idle
+  if (isStunned) return HUD_HEAD_STATE.STUNNED;
   if (_hudHead.hurtMs > 0) return HUD_HEAD_STATE.HURT;
+  if (isDread) return HUD_HEAD_STATE.DREAD;
+  if (_hudHead.takedownMs > 0) return HUD_HEAD_STATE.TAKEDOWN;
   if (hpRatio < 0.30) return HUD_HEAD_STATE.CRITICAL;
+  if (isBoxing) return HUD_HEAD_STATE.BOXING;
+  if (isReloading) return HUD_HEAD_STATE.RELOAD;
+  if (isRampage) return HUD_HEAD_STATE.RAMPAGE;
+  if (isDeadeye && (_hudHead.combatMs > 0 || h.phase === 'ALERT' || h.suspicion > 0.01)) return HUD_HEAD_STATE.DEADEYE;
+  if (_hudHead.healMs > 0 && _hudHead.combatMs <= 0) return HUD_HEAD_STATE.HEAL;
+  if (_hudHead.victoryMs > 0 && _hudHead.combatMs < 950) return HUD_HEAD_STATE.VICTORY;
   if (_hudHead.combatMs > 0 || ambushActive) return HUD_HEAD_STATE.COMBAT;
   if (h.phase === 'ALERT' || h.alertCount > 0) return HUD_HEAD_STATE.ALERT;
   if (h.suspicion > 0.01 || h.phase === 'SEARCH' || h.phase === 'INVESTIGATE' || h.phase === 'CURIOUS' || h.searchCount > 0) {
     return HUD_HEAD_STATE.SUSPICIOUS;
   }
+  if (isExcavating) return HUD_HEAD_STATE.EXCAVATE;
   const sneaking = inCover || stance === 'CROUCH' || stance === 'PRONE' ||
     (stealthActive && (light < 0.36 || ghostMode ||
       (typeof ninjaSuitUnlocked !== 'undefined' && ninjaSuitUnlocked && h.relevant && !audible && !recentNoise && light < 0.68)));
   if (sneaking) return HUD_HEAD_STATE.STEALTH;
+  if (isMounted) return HUD_HEAD_STATE.MOUNTED;
+  const pSpd = player ? Math.hypot(player.vx || 0, player.vy || 0) : 0;
+  if (pSpd > 3.8 || (player && (player.isSprinting || player.dashTimer > 0))) return HUD_HEAD_STATE.SPRINT;
   return HUD_HEAD_STATE.IDLE;
 }
 
@@ -71400,6 +79291,14 @@ function drawRedMesaStealthHud(){
         if(s){
           h.stealthRelevant=true;
           if(s.visible)h.directSeen=true;
+          // SPOTTED is a guard with eyes on the player. An alerted guard who
+          // has lost him is hunting -- the meter shows a search, not a sighting.
+          if(s.phase==='ALERT'&&!enemyEyesOnPlayer(e)){
+            h.searchCount++;
+            if(h.phase!=='ALERT'&&.95>h.suspicion){h.suspicion=.95;h.phase='SEARCH';}
+            const sc=1500+950-dist*.2;if(sc>bestScore){bestScore=sc;bestEnemy=e;}
+            continue;
+          }
           if(s.phase==='ALERT'){
             h.alertCount++;h.phase='ALERT';h.suspicion=1;
             const sc=3000-dist;if(sc>bestScore){bestScore=sc;bestEnemy=e;}
@@ -73897,6 +81796,9 @@ function drawFrontierSaloonHud() {
       noStroke(); fill(54, 37, 23, 240); rect(8, 8, gritWidth, 28, 6);
       fill(216, 149, 73); rect(10, 10, (gritWidth - 4) * constrain(s.grit / 100, 0, 1), 24, 5);
       fill(252, 227, 176); textSize(11); text('GRIT ' + s.grit + '/100', 8 + gritWidth / 2, 22);
+      if (typeof updatePlayerHudHead === 'function') updatePlayerHudHead();
+      const sCtx = typeof drawingContext !== 'undefined' ? drawingContext : null;
+      if (sCtx && typeof drawHudHeadWidget === 'function') drawHudHeadWidget(sCtx, 14 + gritWidth, 4, 36);
     }
     // Let the final strike and fall play without a victory panel appearing
     // over them. GRIT and pause remain live during this short settling beat.
@@ -77197,29 +85099,41 @@ const FRONTIER3D_HEADWEAR = Object.freeze({
 const Player3DMath = (() => {
   const clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b,Number(x)||0));
   const point=(x=0,y=0,z=0)=>({x:Number(x)||0,y:Number(y)||0,z:Number(z)||0});
-  const add=(a,b)=>point(a.x+b.x,a.y+b.y,a.z+b.z);
-  const sub=(a,b)=>point(a.x-b.x,a.y-b.y,a.z-b.z);
-  const mul=(a,k)=>point(a.x*k,a.y*k,a.z*k);
+  // The arithmetic below only ever hands point() numbers, for which
+  // Number(v)||0 is exactly v||0 (NaN and -0 still become 0). A third of all
+  // pose time was point() re-validating its own results; vec() is point()
+  // for numbers, without the conversions or the default arguments.
+  const vec=(x,y,z)=>({x:x||0,y:y||0,z:z||0});
+  const add=(a,b)=>vec(a.x+b.x,a.y+b.y,a.z+b.z);
+  const sub=(a,b)=>vec(a.x-b.x,a.y-b.y,a.z-b.z);
+  const mul=(a,k)=>vec(a.x*k,a.y*k,a.z*k);
   const dot=(a,b)=>a.x*b.x+a.y*b.y+a.z*b.z;
-  const cross=(a,b)=>point(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x);
+  const cross=(a,b)=>vec(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x);
   const norm=a=>mul(a,1/(Math.hypot(a.x,a.y,a.z)||1));
   const mix=(a,b,t)=>add(mul(a,1-t),mul(b,t));
-  const rotate=(p,a)=>point(Math.cos(a)*p.x-Math.sin(a)*p.y,Math.sin(a)*p.x+Math.cos(a)*p.y,p.z);
-  const matrix=(p,x,y,z,sx=1,sy=1,sz=1)=>new Float32Array([
-    x.x*sx,x.y*sx,x.z*sx,0,y.x*sy,y.y*sy,y.z*sy,0,z.x*sz,z.y*sz,z.z*sz,0,p.x,p.y,p.z,1]);
+  const rotate=(p,a)=>{const c=Math.cos(a),s=Math.sin(a);return vec(c*p.x-s*p.y,s*p.x+c*p.y,p.z);};
+  // Filled in place: the same sixteen values, without the temporary array.
+  const matrix=(p,x,y,z,sx=1,sy=1,sz=1)=>{
+    const m=new Float32Array(16);
+    m[0]=x.x*sx;m[1]=x.y*sx;m[2]=x.z*sx;
+    m[4]=y.x*sy;m[5]=y.y*sy;m[6]=y.z*sy;
+    m[8]=z.x*sz;m[9]=z.y*sz;m[10]=z.z*sz;
+    m[12]=p.x;m[13]=p.y;m[14]=p.z;m[15]=1;
+    return m;
+  };
   const frame=(up,forward)=>{
     const z=norm(up),raw=sub(forward,mul(z,dot(forward,z)));
-    const x=norm(Math.hypot(raw.x,raw.y,raw.z)>.001?raw:cross(point(0,1,0),z));
+    const x=norm(Math.hypot(raw.x,raw.y,raw.z)>.001?raw:cross(vec(0,1,0),z));
     return {x,y:norm(cross(z,x)),z};
   };
   const postureFrame=(heading,pitch=0)=>{
-    const forward=rotate(point(1,0,0),heading),side=rotate(point(0,1,0),heading);
-    return {x:add(mul(forward,Math.cos(pitch)),point(0,0,-Math.sin(pitch))),
-      y:side,z:add(mul(forward,Math.sin(pitch)),point(0,0,Math.cos(pitch)))};
+    const forward=rotate(vec(1,0,0),heading),side=rotate(vec(0,1,0),heading);
+    return {x:add(mul(forward,Math.cos(pitch)),vec(0,0,-Math.sin(pitch))),
+      y:side,z:add(mul(forward,Math.sin(pitch)),vec(0,0,Math.cos(pitch)))};
   };
   const segment=(a,b,w,d=w)=>{
     const v=sub(b,a),length=Math.max(.001,Math.hypot(v.x,v.y,v.z)),x=mul(v,1/length);
-    let y=norm(cross(point(0,0,1),x));if(Math.hypot(y.x,y.y,y.z)<.1)y=point(0,1,0);
+    let y=norm(cross(vec(0,0,1),x));if(Math.hypot(y.x,y.y,y.z)<.1)y=vec(0,1,0);
     const z=norm(cross(x,y));return matrix(mix(a,b,.5),x,y,z,length,w,d);
   };
   // Analytical two-bone IK. Targets carry both XY and real height. The pole
@@ -77229,8 +85143,8 @@ const Player3DMath = (() => {
     const d=Math.max(Math.abs(upper-fore)+.001,Math.min(upper+fore-.001,distance));
     const along=(upper*upper-fore*fore+d*d)/(2*d),height=Math.sqrt(Math.max(0,upper*upper-along*along));
     let bend=sub(sub(pole,shoulder),mul(axis,dot(sub(pole,shoulder),axis)));
-    if(Math.hypot(bend.x,bend.y,bend.z)<.01)bend=cross(axis,point(0,0,1));
-    if(Math.hypot(bend.x,bend.y,bend.z)<.01)bend=point(0,1,0);
+    if(Math.hypot(bend.x,bend.y,bend.z)<.01)bend=cross(axis,vec(0,0,1));
+    if(Math.hypot(bend.x,bend.y,bend.z)<.01)bend=vec(0,1,0);
     return add(add(shoulder,mul(axis,along)),mul(norm(bend),height));
   };
   const color=(value,fallback)=>{
@@ -77245,6 +85159,8 @@ const Player3DMath = (() => {
 // on every actor. Keep all distinct points, including non-AABB extrema, so
 // every rotated fit is identical to scanning the complete authored geometry.
 const _player3DFitVertices = new WeakMap();
+// fittedOval()'s fallback when a mesh has no vertices: the unit cube's corners.
+const PLAYER3D_UNIT_CUBE = new Float64Array([-1,-1,-1, -1,-1,1, -1,1,-1, -1,1,1, 1,-1,-1, 1,-1,1, 1,1,-1, 1,1,1]);
 function player3DFitVertices(mesh) {
   if(!mesh)return null;
   let vertices=_player3DFitVertices.get(mesh);
@@ -78049,12 +85965,20 @@ function player3DPose(actor, options = {}) {
     const vertices=player3DFitVertices(assetMeshes&&assetMeshes[mesh]);
     const co=Math.cos(heading),si=Math.sin(heading);
     let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
-    const scan=(vx,vy,vz)=>{
-      const x=raw[0]*vx+raw[4]*vy+raw[8]*vz,y=raw[1]*vx+raw[5]*vy+raw[9]*vz;
-      const q=x*co+y*si,r=-x*si+y*co;x0=Math.min(x0,q);x1=Math.max(x1,q);y0=Math.min(y0,r);y1=Math.max(y1,r);
-    };
-    if(vertices)for(let i=0;i<vertices.length;i+=3)scan(vertices[i],vertices[i+1],vertices[i+2]);
-    else for(const x of [-1,1])for(const y of [-1,1])for(const z of [-1,1])scan(x,y,z);
+    // Half of all pose time was this scan: a closure call and four
+    // Math.min/max per vertex, for every fitted part of every figure every
+    // frame. The same arithmetic in the same order, inline, with plain
+    // comparisons -- the extents are bit-for-bit what they were. The vertex
+    // list is the mesh's outer shell only (player3DFitVertices): a point
+    // inside the convex hull can never be an extreme in any direction.
+    const r0=raw[0],r4=raw[4],r8=raw[8],r1=raw[1],r5=raw[5],r9=raw[9];
+    const V=vertices||PLAYER3D_UNIT_CUBE;
+    for(let i=0;i<V.length;i+=3){
+      const vx=V[i],vy=V[i+1],vz=V[i+2];
+      const x=r0*vx+r4*vy+r8*vz,y=r1*vx+r5*vy+r9*vz;
+      const q=x*co+y*si,r=-x*si+y*co;
+      if(q<x0)x0=q;if(q>x1)x1=q;if(r<y0)y0=r;if(r>y1)y1=r;
+    }
     const sx=length/Math.max(.001,x1-x0),sy=width/Math.max(.001,y1-y0);
     for(const column of [0,4,8]) {
       const x=raw[column],y=raw[column+1],q=(x*co+y*si)*sx,r=(-x*si+y*co)*sy;
@@ -78668,8 +86592,13 @@ function player3DProjectPoint(p, origin = null) {
 // The Blender exporter and this renderer are embedded into game.js at build time.
 // The offscreen canvas is deliberately not a DOM overlay: its pixels are painted
 // at the existing actor/body-part slot, under that slot's transform and clip.
-const Player3D = (() => {
+// A factory, so the figures can have a second renderer: 'main' draws figures
+// one at a time as the depth pass meets them; 'atlas' renders the whole frame's
+// predicted figures ahead of that pass into one large canvas, copied to the 2D
+// side ONCE (see PLAYER3D ATLAS below).
+function createPlayer3D(role) {
   'use strict';
+  const atlasRole = role === 'atlas';
   const vertexSource = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPosition;
@@ -78817,11 +86746,29 @@ void main() {
   const pipeline={profile:'single-sample',validation:'pending',stage:'initialization',
     checks:0,gpuPixels:0,canvasPixels:0,glError:null,validationMs:0};
   let transferCanvas=null, transferContext=null, validationPixels=null;
+  // ?p3dbitmap=1: the actor canvas is an OffscreenCanvas, and a finished
+  // render is handed to the 2D canvas as an ImageBitmap (transferToImageBitmap)
+  // instead of being copied out of a preserved WebGL drawing buffer -- the
+  // copy is where the CPU waited for the GPU, once per figure, behind
+  // everything else the GPU had queued (the light rig included). The bitmap
+  // carries the same pixels in the same place; every reader of a render
+  // (frameImage) shares the one bitmap, released when the draw is done.
+  const bitmapWanted=typeof location!=='undefined'&&/[?&]p3dbitmap=1\b/.test(location.search||'')&&
+    typeof OffscreenCanvas!=='undefined';
+  let bitmapMode=false,frameBmp=null;
+  function frameImage(){
+    if(!bitmapMode)return canvas;
+    if(!frameBmp)frameBmp=canvas.transferToImageBitmap();
+    return frameBmp;
+  }
+  function releaseFrame(){if(frameBmp){try{frameBmp.close();}catch(_){}frameBmp=null;}}
   let shadowCanvas=null, shadowContext=null;
   const lightDirection=new Float32Array(3),localKeys=new Array(4),localWeights=new Float64Array(4);
   const lighting={sunWeight:0,localWeight:0,contrast:1,direction:lightDirection,localSources:0};
   const now = () => typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
-  const api = { enabled:true, maxSize:1024, stats, ensure, draw, validateAsset, dispose,
+  const api = { enabled:true, batch:true, batchStains:true, noBatch:0, renderCache:true,
+    // ?wound3d=0: corpse wounds stay flat 2D circles, for comparison.
+    wound3D:!(typeof location!=='undefined'&&/[?&]wound3d=0\b/.test(location.search||'')), maxSize:1024, stats, ensure, draw, validateAsset, dispose,
     sampleLighting,
     requestValidation(){
       if(lost||!program)return false;
@@ -78833,6 +86780,11 @@ void main() {
     get canvas(){return canvas;}, get gl(){return gl;},
     get failure(){return failure;}, get ready(){return !!program&&!lost&&!failed;},
     getDiagnostics(){return {enabled:api.enabled,ready:api.ready,failure,generation,
+      batch:{ready:!!batchProgram,failure:batchFailure},bitmap:bitmapMode,
+      atlas:atlasLink?{...atlasLink.atlasState(),prepared:atlasLink.stats.atlasPrepared,hits:stats.atlasHits,
+        misses:stats.atlasMisses,predictedMisses:stats.atlasExpectedMisses,castMisses:stats.atlasCastMisses,
+        missWhy:stats.atlasMissWhy||{},
+        full:atlasLink.stats.atlasFull,copies:atlasLink.stats.atlasCopies,failure:atlasLink.failure}:null,
       width:canvas?canvas.width:0,height:canvas?canvas.height:0,...stats,
       pipeline:{...pipeline},
       context:typeof gameGraphicsContextInfo==='function'?gameGraphicsContextInfo(gl,lost?'lost':failed&&!gl?'unavailable':null):null,
@@ -78986,6 +86938,7 @@ void main() {
       }
       if(program) gl.deleteProgram(program);
     }
+    releaseBatch();clearRenderCache();
     meshes=Object.create(null);program=null;uniforms=null;
   }
 
@@ -79031,7 +86984,7 @@ void main() {
       }
       if(!transferContext)throw Error('Character canvas-transfer: Canvas2D unavailable; using native characters');
       transferCanvas.width=pixelW;transferCanvas.height=pixelH;
-      transferContext.drawImage(canvas,0,0,pixelW,pixelH,0,0,pixelW,pixelH);
+      transferContext.drawImage(frameImage(),0,0,pixelW,pixelH,0,0,pixelW,pixelH);
       pipeline.canvasPixels=countPixels(transferContext.getImageData(0,0,pixelW,pixelH).data,length);
       checkErrors('canvas-transfer');
       if(!pipeline.canvasPixels)
@@ -79047,6 +87000,7 @@ void main() {
     invalidatePipeline();
     // Lost WebGL handles cannot be reused after restoration.
     meshes=Object.create(null);program=null;uniforms=null;
+    batchGeometry.clear();batchProgram=null;batchUniforms=null;clearRenderCache();
   }
 
   function contextRestored() {
@@ -79071,7 +87025,11 @@ void main() {
       if(!checked.ok) throw Error(checked.errors.join('; '));
       if(!canvas) {
         if(typeof document==='undefined'||!document.createElement) return false;
-        canvas=document.createElement('canvas');canvas.width=canvas.height=32;
+        if(bitmapWanted&&!atlasRole){
+          try{canvas=new OffscreenCanvas(32,32);bitmapMode=typeof canvas.transferToImageBitmap==='function';}
+          catch(_){canvas=null;bitmapMode=false;}
+        }
+        if(!canvas){canvas=document.createElement('canvas');canvas.width=canvas.height=atlasRole?ATLAS_SIZE:32;bitmapMode=false;}
         canvas.addEventListener('webglcontextlost',contextLost,false);
         canvas.addEventListener('webglcontextrestored',contextRestored,false);
       }
@@ -79079,7 +87037,9 @@ void main() {
         // These small actor images are immediately scaled/composited by p5.
         // A single-sample target avoids an MSAA resolve for every actor copy,
         // and removes that extra ANGLE/Vulkan dependency on mobile WebViews.
-        antialias:false,premultipliedAlpha:true,preserveDrawingBuffer:true,
+        // ?p3dpdb=0: off, for the same reason as the light rig's ?rigpdb=0.
+        antialias:false,premultipliedAlpha:true,
+        preserveDrawingBuffer:!(typeof location!=='undefined'&&/[?&]p3dpdb=0\b/.test(location.search||'')),
         powerPreference:'high-performance',failIfMajorPerformanceCaveat:false});
       if(!gl) throw Error('WebGL2 is unavailable for the player renderer');
       if(typeof gameGraphicsContextInfo==='function')gameGraphicsContextInfo(gl);
@@ -79116,6 +87076,7 @@ void main() {
       }
       gl.bindVertexArray(null);stats.triangles=checked.triangles;generation++;failed=false;failure='';
       checkErrors('initialization');
+      buildBatchProgram(activeFragment);
       return true;
     } catch(error) {
       failure=String(error&&error.message||error);failed=true;stats.failures++;
@@ -79203,7 +87164,272 @@ void main() {
     }
   }
 
-  function groupColor(part,mesh,group) {
+
+  // ---- one draw call per pass, not one per part ----------------------------
+  //
+  // A soldier is ~20 parts, and the per-part path makes two matrix uploads and
+  // a draw for every part, plus a colour upload and a draw for every material
+  // group inside it (a rifle alone is 13): ~44 draws and ~90 GL calls per
+  // figure, for the outline and the body. In a 95-unit battle that was ~3400
+  // draw calls a frame and 13 ms of submission on a phone -- the GPU itself
+  // was idle. Here a figure's parts are merged, once per combination of meshes,
+  // into one vertex buffer that carries each vertex's part and colour slot.
+  // The part matrices and the slot colours go up as two uniform arrays, and
+  // each pass is ONE draw. The vertex shader repeats uModel and normalMatrix()
+  // exactly; the fragment shader is the same source with uColor/uAlpha read
+  // from flat varyings, so the pixels are the per-part path's.
+  //
+  // A wounded figure is batched too: its blood caps need each wounded part's
+  // id in the stencil, which one draw cannot write, so after the batched body
+  // only the wounded parts are drawn again, colour off, to mark it (see
+  // markStainParts), and the caps follow exactly as before. Not batched: a
+  // figure with more parts or colour slots than the arrays hold (the refined
+  // player), and everything when the batch program fails to build.
+  // ?p3dbatch=0 turns it off for comparison.
+  const BATCH_MAX_PARTS=48,BATCH_MAX_SLOTS=80,BATCH_MAX_GEOMETRIES=64;
+  const batchVertexSource=`#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPosition;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec2 aRef;
+uniform vec4 uM[${BATCH_MAX_PARTS*3}];
+uniform vec4 uS[${BATCH_MAX_SLOTS}];
+uniform vec4 uBounds;
+uniform vec2 uDepth;
+uniform vec4 uView;
+uniform float uOutline;
+out vec3 vNormal;
+out vec3 vPos;
+flat out vec3 vBColor;
+flat out float vBAlpha;
+flat out float vBNeg;
+void main() {
+  vec4 slot = uS[int(aRef.y + 0.5)];
+  vBColor = slot.rgb;
+  vBAlpha = slot.a;
+  vBNeg = 0.0;
+  if (slot.a < 0.0) {
+    vNormal = vec3(0.0, 0.0, 1.0); vPos = vec3(0.0);
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  int k = int(aRef.x + 0.5) * 3;
+  vec4 r0 = uM[k], r1 = uM[k + 1], r2 = uM[k + 2];
+  vec3 a = vec3(r0.x, r1.x, r2.x), b = vec3(r0.y, r1.y, r2.y), c = vec3(r0.z, r1.z, r2.z);
+  vec3 bc = cross(b, c);
+  float det = dot(a, bc);
+  vBNeg = det < 0.0 ? 1.0 : 0.0;
+  mat3 normalM = mat3(bc, cross(c, a), cross(a, b)) / det;
+  vec3 n = normalize(normalM * aNormal);
+  vec4 q = vec4(aPosition, 1.0);
+  vec3 p = vec3(dot(r0, q), dot(r1, q), dot(r2, q)) + n * uOutline;
+  vPos = p;
+  float h = (p.z-uView.w)*uView.z;
+  float w = 1.0-h;
+  vec2 numerator = p.xy+uView.xy*h;
+  vec2 crop = (numerator-uBounds.xy*w)*uBounds.zw;
+  float t = (p.z-uDepth.x)*uDepth.y;
+  float wFar = 1.0-(uDepth.x-uView.w)*uView.z;
+  float wNear = 1.0-(uDepth.x+1.0/uDepth.y-uView.w)*uView.z;
+  gl_Position = vec4(crop.x*2.0-w,w-crop.y*2.0,mix(wFar,-wNear,t),w);
+  vNormal = n;
+}`;
+  let batchProgram=null,batchUniforms=null,batchFailure='';
+  const batchGeometry=new Map();
+  const batchM=new Float32Array(BATCH_MAX_PARTS*12),batchS=new Float32Array(BATCH_MAX_SLOTS*4);
+  const batchSkip=new Uint8Array(BATCH_MAX_PARTS);
+  stats.batchedDraws=0;stats.unbatchedDraws=0;stats.batchGeometries=0;
+  const batchWanted=!(typeof location!=='undefined'&&/[?&]p3dbatch=0\b/.test(location.search||''));
+
+  // The fragment shader with its two per-part uniforms read from the batch
+  // vertex shader instead. Null when the source does not declare them as
+  // expected, which simply leaves batching off.
+  function batchFragment(text) {
+    const col=/^uniform vec3 uColor;$/m,alpha=/^uniform float uAlpha;$/m;
+    if(!col.test(text)||!alpha.test(text))return null;
+    const main=/void main\(\) \{/;
+    if(!main.test(text))return null;
+    // Face culling, per part. The per-part path flips gl.frontFace for a
+    // mirrored part; one draw cannot, so culling is off and the same test is
+    // made here: a fragment is on its part's front when it faces the CW front
+    // XOR the part is mirrored, and the pass culls fronts (outline) or backs.
+    return text.replace(col,'flat in vec3 vBColor;\n#define uColor vBColor')
+      .replace(alpha,'flat in float vBAlpha;\nflat in float vBNeg;\nuniform float uBCullFront;\n#define uAlpha vBAlpha')
+      .replace(main,'void main() {\n  if ((gl_FrontFacing != (vBNeg > 0.5)) == (uBCullFront > 0.5)) discard;');
+  }
+  function buildBatchProgram(activeFragment) {
+    batchProgram=null;batchUniforms=null;batchFailure='';
+    if(!batchWanted){batchFailure='off (?p3dbatch=0)';return;}
+    let made=null;
+    try {
+      const need=BATCH_MAX_PARTS*3+BATCH_MAX_SLOTS+8;
+      const have=gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS)|0;
+      if(have<need)throw Error('only '+have+' vertex uniform vectors');
+      const frag=batchFragment(activeFragment);
+      if(!frag)throw Error('fragment shader does not declare uColor/uAlpha');
+      const v=shader(gl.VERTEX_SHADER,batchVertexSource),f=shader(gl.FRAGMENT_SHADER,frag);
+      made=gl.createProgram();gl.attachShader(made,v);gl.attachShader(made,f);
+      gl.linkProgram(made);gl.deleteShader(v);gl.deleteShader(f);
+      if(!gl.getProgramParameter(made,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(made)||'link failed');
+      const U={};
+      for(const name of ['uM','uS','uBCullFront','uBounds','uDepth','uView','uOutline','uLight','uBands','uThresholds','uShadeContrast','uInk','uTint','uShadeBox','uShadeTop','uShadeDir','uShadeSoft','uShadeGround','uShadeDisc','uShadeSpan','uShadeLeaf'])
+        U[name]=gl.getUniformLocation(made,name);
+      if(!U.uM||!U.uS||!U.uBCullFront)throw Error('batch uniforms were optimised away');
+      batchProgram=made;batchUniforms=U;stats.programCreates++;
+    } catch(error) {
+      if(made)gl.deleteProgram(made);
+      batchFailure=String(error&&error.message||error);
+      // A shader error must not leave an error code behind for checkErrors().
+      while(gl.getError()!==gl.NO_ERROR){}
+    }
+  }
+  function releaseBatch() {
+    if(gl&&!lost){
+      for(const g of batchGeometry.values()){for(const b of g.buffers)gl.deleteBuffer(b);gl.deleteVertexArray(g.vao);}
+      if(batchProgram)gl.deleteProgram(batchProgram);
+    }
+    batchGeometry.clear();batchProgram=null;batchUniforms=null;stats.batchGeometries=0;
+  }
+
+  // Whether this draw can go through the batch path at all.
+  function batchable(snapshot,options) {
+    // Bodies keep the per-part path, exactly as they were drawn before
+    // batching existed: player3DCorpseRender() and the falling body's cast
+    // shadow raise api.noBatch around their draws.
+    if(!batchProgram||!api.batch||api.noBatch>0)return false;
+    const parts=snapshot.parts;
+    if(parts.length>BATCH_MAX_PARTS)return false;
+    let slots=0;
+    for(let i=0;i<parts.length;i++){
+      const mesh=meshes[parts[i].mesh];
+      if(!mesh)continue;
+      if(mesh.batchOK===undefined)mesh.batchOK=batchMeshOK(mesh);
+      if(!mesh.batchOK)return false;
+      slots+=mesh.groups.length;
+    }
+    return slots<=BATCH_MAX_SLOTS;
+  }
+  // The batch path draws a mesh as the union of its material groups; the ink
+  // pass draws the whole index range. Only a mesh whose groups tile it exactly
+  // gives the same triangles both ways.
+  function batchMeshOK(mesh) {
+    const g=mesh.groups.slice().sort((p,q)=>p.start-q.start);
+    let at=0;
+    for(const x of g){if(x.start!==at)return false;at+=x.count;}
+    return at===mesh.count;
+  }
+  function det3(m){
+    return m[0]*(m[5]*m[10]-m[6]*m[9])-m[4]*(m[1]*m[10]-m[2]*m[9])+m[8]*(m[1]*m[6]-m[2]*m[5]);
+  }
+  // Merged geometry for one sequence of meshes -- mirroring is not part of
+  // it (the fragment shader culls per part), so a figure turning round or a
+  // shadow thrown the other way reuses the same buffers. Each material group
+  // gets its own copy of the vertices it uses, so a vertex belongs to exactly
+  // one colour slot.
+  function batchGeometryFor(parts,key) {
+    let g=batchGeometry.get(key);
+    if(g){batchGeometry.delete(key);batchGeometry.set(key,g);return g;}
+    let verts=0,tris=0;
+    for(let i=0;i<parts.length;i++){const m=meshes[parts[i].mesh];if(m){verts+=m.geometry.positions.length/3*m.groups.length;tris+=m.count;}}
+    const pos=new Float32Array(verts*3),nor=new Float32Array(verts*3),ref=new Float32Array(verts*2),idx=new Uint32Array(tris);
+    let v=0,t=0,slot=0;
+    for(let i=0;i<parts.length;i++){
+      const mesh=meshes[parts[i].mesh];if(!mesh)continue;
+      const G=mesh.geometry,P=G.positions,N=G.normals,I=G.indices;
+      const remap=new Int32Array(P.length/3);
+      for(const group of mesh.groups){
+        remap.fill(-1);
+        for(let j=group.start;j<group.start+group.count;j+=3){
+          for(let k=0;k<3;k++){
+            const src=I[j+k];
+            let dst=remap[src];
+            if(dst<0){
+              dst=remap[src]=v;
+              pos[v*3]=P[src*3];pos[v*3+1]=P[src*3+1];pos[v*3+2]=P[src*3+2];
+              nor[v*3]=N[src*3];nor[v*3+1]=N[src*3+1];nor[v*3+2]=N[src*3+2];
+              ref[v*2]=i;ref[v*2+1]=slot;v++;
+            }
+            idx[t++]=dst;
+          }
+        }
+        slot++;
+      }
+    }
+    const vao=gl.createVertexArray(),buffers=[];
+    gl.bindVertexArray(vao);
+    for(const [location,data,size] of [[0,pos.subarray(0,v*3),3],[1,nor.subarray(0,v*3),3],[2,ref.subarray(0,v*2),2]]){
+      const buffer=gl.createBuffer();buffers.push(buffer);
+      gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(location);gl.vertexAttribPointer(location,size,gl.FLOAT,false,0,0);
+    }
+    const ib=gl.createBuffer();buffers.push(ib);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,idx.subarray(0,t),gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    stats.bufferCreates+=4;
+    g={vao,buffers,count:t};
+    batchGeometry.set(key,g);
+    while(batchGeometry.size>BATCH_MAX_GEOMETRIES){
+      const [oldKey,old]=batchGeometry.entries().next().value;
+      for(const b of old.buffers)gl.deleteBuffer(b);gl.deleteVertexArray(old.vao);
+      batchGeometry.delete(oldKey);
+    }
+    stats.batchGeometries=batchGeometry.size;
+    return g;
+  }
+
+  // pass(), as one draw. Same selection, same skips, same colours and alpha;
+  // a skipped part's slots carry alpha -1 and its triangles are clipped away.
+  function batchPass(snapshot,options,ink,outline) {
+    const U=batchUniforms,parts=snapshot.parts;
+    const cast=ink===2?options.cast:null;
+    if(cast)ink=0;
+    gl.uniform1f(U.uInk,ink);gl.uniform1f(U.uOutline,outline);
+    gl.disable(gl.CULL_FACE);gl.uniform1f(U.uBCullFront,ink?1:0);gl.depthMask(!ink);
+    gl.disable(gl.STENCIL_TEST);gl.frontFace(gl.CW);
+    let key='',any=false;
+    for(let i=0;i<parts.length;i++){
+      const part=parts[i],mesh=meshes[part.mesh];
+      let skip=!mesh||!selected(part,options)||!validMatrix(part.matrix)||((ink||cast)&&part.noInk)||
+        (cast&&Number.isFinite(part.alpha)&&part.alpha<.5);
+      if(!skip){
+        const m=cast?castMatrix(cast.matrix,part.matrix):part.matrix;
+        const d=det3(m);
+        if(Math.abs(d)<1e-12)skip=true;
+        else {
+          const o=i*12;
+          batchM[o]=m[0];batchM[o+1]=m[4];batchM[o+2]=m[8];batchM[o+3]=m[12];
+          batchM[o+4]=m[1];batchM[o+5]=m[5];batchM[o+6]=m[9];batchM[o+7]=m[13];
+          batchM[o+8]=m[2];batchM[o+9]=m[6];batchM[o+10]=m[10];batchM[o+11]=m[14];
+          any=true;
+        }
+      }
+      batchSkip[i]=skip?1:0;
+      key+=mesh?part.mesh:'~';key+='|';
+    }
+    if(!any)return;
+    let slot=0;
+    for(let i=0;i<parts.length;i++){
+      const part=parts[i],mesh=meshes[part.mesh];if(!mesh)continue;
+      const alpha=cast?1:Number.isFinite(part.alpha)?Math.max(0,Math.min(1,part.alpha)):1;
+      for(const group of mesh.groups){
+        const o=slot*4;
+        if(batchSkip[i]){batchS[o+3]=-1;}
+        else{
+          if(cast){batchS[o]=cast.color[0];batchS[o+1]=cast.color[1];batchS[o+2]=cast.color[2];}
+          else{groupColor(part,mesh,group,true);batchS[o]=color[0];batchS[o+1]=color[1];batchS[o+2]=color[2];}
+          batchS[o+3]=alpha;
+        }
+        slot++;
+      }
+    }
+    const geometry=batchGeometryFor(parts,key);
+    gl.uniform4fv(U.uM,batchM,0,parts.length*12);
+    gl.uniform4fv(U.uS,batchS,0,slot*4);
+    gl.bindVertexArray(geometry.vao);
+    gl.drawElements(gl.TRIANGLES,geometry.count,gl.UNSIGNED_INT,0);stats.gpuDrawCalls++;
+  }
+
+  function groupColor(part,mesh,group,noUpload) {
     let value=part.materials&&part.materials[group.material],byteColor=false;
     if(!value&&part.color&&(group.material===mesh.material||part.overrideMaterials)) {
       value=part.color.levels||part.color;byteColor=true;
@@ -79214,7 +87440,7 @@ void main() {
     // Exporter palette is normalized sRGB; actor color overrides use p5 bytes.
     const k=byteColor?1/255:1;
     color[0]=value[0]*k;color[1]=value[1]*k;color[2]=value[2]*k;
-    gl.uniform3fv(uniforms.uColor,color);
+    if(!noUpload)gl.uniform3fv(uniforms.uColor,color);
   }
 
   function pass(snapshot,options,ink,outline) {
@@ -79255,9 +87481,12 @@ void main() {
 
   // Intersect the overhead ray with the exported triangles, rather than using
   // a guessed torso/head height. This is only evaluated for visible wounds.
+  // The surface normal of the triangle stainSurface() last answered with,
+  // facing up -- what a corpse wound lies flat against (stain.align).
+  const stainHitNormal=new Float64Array([0,0,1]);
   function stainSurface(part,x,y) {
     const mesh=meshes[part.mesh],geometry=mesh.geometry,p=geometry.positions,ix=geometry.indices,m=part.matrix;
-    let top=-Infinity;
+    let top=-Infinity;stainHitNormal[0]=0;stainHitNormal[1]=0;stainHitNormal[2]=1;
     for(let i=0;i<ix.length;i+=3) {
       const ai=ix[i]*3,bi=ix[i+1]*3,ci=ix[i+2]*3;
       const ax=m[0]*p[ai]+m[4]*p[ai+1]+m[8]*p[ai+2]+m[12];
@@ -79274,13 +87503,190 @@ void main() {
       const az=m[2]*p[ai]+m[6]*p[ai+1]+m[10]*p[ai+2]+m[14];
       const bz=m[2]*p[bi]+m[6]*p[bi+1]+m[10]*p[bi+2]+m[14];
       const cz=m[2]*p[ci]+m[6]*p[ci+1]+m[10]*p[ci+2]+m[14];
-      top=Math.max(top,a*az+b*bz+c*cz);
+      const z=a*az+b*bz+c*cz;
+      if(z>top){
+        top=z;
+        const ux=bx-ax,uy=by-ay,uz=bz-az,vx=cx-ax,vy=cy-ay,vz=cz-az;
+        let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
+        const l=Math.hypot(nx,ny,nz)||1;if(nz<0){nx=-nx;ny=-ny;nz=-nz;}
+        stainHitNormal[0]=nx/l;stainHitNormal[1]=ny/l;stainHitNormal[2]=nz/l;
+      }
     }
     return top;
   }
 
-  function drawStains(snapshot,options) {
+  // The per-part path writes each part's id into the stencil as it draws, so
+  // a blood cap (stencil EQUAL its part) stays on the part's visible surface.
+  // After a batched body only the parts that carry a wound are drawn again,
+  // per part, colour and depth writes off, depth-tested against the body just
+  // drawn -- pulled forward by a polygon offset so the same surface passes
+  // where the two vertex shaders round differently -- which marks exactly
+  // where that part is the visible one.
+  function markStainParts(snapshot,options) {
+    const parts=snapshot.parts;
+    gl.colorMask(false,false,false,false);gl.depthMask(false);
+    gl.enable(gl.STENCIL_TEST);gl.stencilMask(255);gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE);
+    gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(-1,-4);
+    gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);
+    gl.uniform1f(uniforms.uInk,0);gl.uniform1f(uniforms.uOutline,0);gl.uniform1f(uniforms.uAlpha,1);
+    const marked=markScratch;marked.length=0;
+    for(const stain of snapshot.stains) {
+      const partIndex=parts.findIndex(p=>(p.part||p.name||p.mesh)===(stain.part||'torso'));
+      if(partIndex<0||marked.indexOf(partIndex)>=0)continue;
+      marked.push(partIndex);
+      const part=parts[partIndex],mesh=meshes[part.mesh];
+      if(!mesh||!selected(part,options)||!validMatrix(part.matrix))continue;
+      const determinant=normalMatrix(part.matrix);if(!determinant)continue;
+      gl.frontFace(determinant<0?gl.CCW:gl.CW);
+      gl.uniformMatrix4fv(uniforms.uModel,false,part.matrix);gl.uniformMatrix3fv(uniforms.uNormal,false,normal);
+      gl.stencilFunc(gl.ALWAYS,partIndex%254+1,255);
+      gl.bindVertexArray(mesh.vao);
+      gl.drawElements(gl.TRIANGLES,mesh.count,mesh.type,0);stats.gpuDrawCalls++;stats.stainMarks=(stats.stainMarks||0)+1;
+    }
+    gl.disable(gl.POLYGON_OFFSET_FILL);gl.colorMask(true,true,true,true);
+  }
+  const markScratch=[];
+
+  // stainSurface() walks every triangle of the wounded part -- 1004 for a
+  // head -- for every wound, every frame, though a body on the ground does not
+  // move. The answer is a pure function of the part's mesh, its matrix and the
+  // wound's point, so it is remembered against exactly those and recomputed
+  // the moment any of them differs: the same height, every time.
+  const stainSurfaceCache=new Map();
+  function stainSurfaceCached(part,x,y) {
+    const m=part.matrix;
+    let h=0;
+    for(let i=0;i<16;i++)h=(Math.imul(h,31)+Math.round(m[i]*4096))|0;
+    h=(Math.imul(h,31)+Math.round(x*4096))|0;h=(Math.imul(h,31)+Math.round(y*4096))|0;
+    const key=part.mesh+':'+h,hit=stainSurfaceCache.get(key);
+    if(hit&&hit.x===x&&hit.y===y&&hit.mesh===part.mesh){
+      let same=true;for(let i=0;i<16;i++)if(hit.m[i]!==m[i]){same=false;break;}
+      if(same){
+        stats.stainSurfaceHits=(stats.stainSurfaceHits||0)+1;
+        stainHitNormal[0]=hit.n[0];stainHitNormal[1]=hit.n[1];stainHitNormal[2]=hit.n[2];
+        return hit.z;
+      }
+    }
+    const z=stainSurface(part,x,y);
+    if(stainSurfaceCache.size>=4096)stainSurfaceCache.clear();
+    stainSurfaceCache.set(key,{m:Float64Array.from(m),x,y,mesh:part.mesh,z,n:Float64Array.from(stainHitNormal)});
+    return z;
+  }
+
+  // One draw per wounded PART, not per wound. Each cap keeps its own matrix,
+  // colour and alpha (the batch program's uM/uS arrays, one entry per cap of
+  // a cached run of cap meshes) and the part's stencil id, so a cap still
+  // lands only where its part is the visible surface. Caps on different parts
+  // can never share a pixel -- each pixel holds one part id -- so only the
+  // order within a part matters, and that is kept. Same shading uniforms
+  // (common), same cull (the cap matrix is never mirrored), same blending.
+  // A cap's three axes and its centre, column-major like stainMatrix: the
+  // authored thin X goes along the surface normal, Y and Z span the disc.
+  // Flat (every living wound, as it always was): normal straight up, so this
+  // is exactly the old stainMatrix. Aligned (a corpse wound): the normal of the
+  // triangle under the wound, so a hit on the side of a head lies on the side
+  // of the head and reads foreshortened from above.
+  const capAxes=new Float64Array(12);
+  function stainCapAxes(x,y,z,size,align) {
+    let nx=0,ny=0,nz=1;
+    if(align){nx=stainHitNormal[0];ny=stainHitNormal[1];nz=stainHitNormal[2];}
+    // Tangent: world X with its normal component removed (world Y if X is
+    // nearly the normal), then the bitangent n x t, so the frame is
+    // right-handed and the cap is never mirrored.
+    let tx=1-nx*nx,ty=-nx*ny,tz=-nx*nz,tl=Math.hypot(tx,ty,tz);
+    if(tl<1e-4){tx=-ny*nx;ty=1-ny*ny;tz=-ny*nz;tl=Math.hypot(tx,ty,tz)||1;}
+    tx/=tl;ty/=tl;tz/=tl;
+    const bx=ny*tz-nz*ty,by=nz*tx-nx*tz,bz=nx*ty-ny*tx;
+    const A=capAxes;
+    A[0]=nx*.08;A[1]=ny*.08;A[2]=nz*.08;
+    A[3]=tx*size;A[4]=ty*size;A[5]=tz*size;
+    A[6]=bx*size;A[7]=by*size;A[8]=bz*size;
+    A[9]=x+nx*.08;A[10]=y+ny*.08;A[11]=z+nz*.08;
+    return A;
+  }
+
+  const STAIN_RUN=BATCH_MAX_PARTS,stainRunParts=[];
+  const stainItems=[],stainGroups=new Map();
+  function drawStainsBatched(snapshot,options,common) {
+    const cap=meshes.cap,parts=snapshot.parts;
+    if(!batchProgram||!api.batchStains||!common||!cap.batchOK&&!(cap.batchOK=batchMeshOK(cap)))return false;
+    stainGroups.clear();let n=0;
+    for(const stain of snapshot.stains) {
+      if(!Number.isFinite(stain.x)||!Number.isFinite(stain.y)||!Number.isFinite(stain.size)||stain.size<=0)continue;
+      const partIndex=parts.findIndex(p=>(p.part||p.name||p.mesh)===(stain.part||'torso'));
+      if(partIndex<0)continue;
+      const part=parts[partIndex];if(!selected(part,options)||!meshes[part.mesh]||!validMatrix(part.matrix))continue;
+      const z=stainSurfaceCached(part,stain.x,stain.y);if(!Number.isFinite(z))continue;
+      const it=stainItems[n]||(stainItems[n]={c:new Float32Array(4),a:new Float64Array(12)});n++;
+      it.a.set(stainCapAxes(stain.x,stain.y,z,stain.size,!!stain.align));
+      const value=stain.color&&(stain.color.levels||stain.color)||[102,4,14,220];
+      it.c[0]=value[0]/255;it.c[1]=value[1]/255;it.c[2]=value[2]/255;
+      it.c[3]=value[3]===undefined?1:Math.max(0,Math.min(1,value[3]/255));
+      let g=stainGroups.get(partIndex);if(!g)stainGroups.set(partIndex,g=[]);g.push(it);
+    }
+    if(!n)return true;
+    if(stainRunParts.length!==STAIN_RUN){stainRunParts.length=0;for(let i=0;i<STAIN_RUN;i++)stainRunParts.push({mesh:'cap'});}
+    const run=batchGeometryFor(stainRunParts,'stain-caps');
+    const U=batchUniforms;
+    gl.useProgram(batchProgram);common(U);
+    gl.enable(gl.STENCIL_TEST);gl.stencilMask(0);gl.stencilOp(gl.KEEP,gl.KEEP,gl.KEEP);
+    gl.depthMask(false);gl.disable(gl.CULL_FACE);gl.frontFace(gl.CW);
+    gl.uniform1f(U.uInk,0);gl.uniform1f(U.uOutline,0);gl.uniform1f(U.uBCullFront,0);
+    gl.bindVertexArray(run.vao);
+    for(const [partIndex,list] of stainGroups) {
+      gl.stencilFunc(gl.EQUAL,partIndex%254+1,255);
+      for(let at=0;at<list.length;at+=STAIN_RUN) {
+        const k=Math.min(STAIN_RUN,list.length-at);
+        for(let i=0;i<k;i++){
+          const it=list[at+i],o=i*12,q=i*4;
+          // The cap matrix (stainCapAxes columns), as rows.
+          const A=it.a;
+          batchM[o]=A[0];batchM[o+1]=A[3];batchM[o+2]=A[6];batchM[o+3]=A[9];
+          batchM[o+4]=A[1];batchM[o+5]=A[4];batchM[o+6]=A[7];batchM[o+7]=A[10];
+          batchM[o+8]=A[2];batchM[o+9]=A[5];batchM[o+10]=A[8];batchM[o+11]=A[11];
+          batchS[q]=it.c[0];batchS[q+1]=it.c[1];batchS[q+2]=it.c[2];batchS[q+3]=it.c[3];
+        }
+        gl.uniform4fv(U.uM,batchM,0,k*12);gl.uniform4fv(U.uS,batchS,0,k*4);
+        gl.drawElements(gl.TRIANGLES,k*cap.count,gl.UNSIGNED_INT,0);
+        stats.gpuDrawCalls++;stats.stainDraws+=k;stats.stainBatches=(stats.stainBatches||0)+1;
+      }
+    }
+    gl.stencilMask(255);gl.disable(gl.STENCIL_TEST);gl.enable(gl.CULL_FACE);
+    return true;
+  }
+
+  // The topmost part of a posed snapshot straight below (x, y), in the
+  // snapshot's own frame: {part, z}, or null where no part's surface is. Only
+  // a part whose name finds itself (drawStains finds a wound's part by name)
+  // can carry one. Boxes first; only a part whose box covers the point walks
+  // its triangles, and that answer is remembered while the part is still.
+  function surfaceAt(snapshot,x,y) {
+    if(!ensure())return null;
+    const parts=snapshot.parts;let best=null,bestZ=-Infinity;
+    for(let i=0;i<parts.length;i++){
+      const part=parts[i],mesh=meshes[part.mesh];
+      if(!mesh||!validMatrix(part.matrix))continue;
+      const m=part.matrix,b=mesh.box;
+      let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
+      for(let k=0;k<8;k++){
+        const px=b[k&1?3:0],py=b[k&2?4:1],pz=b[k&4?5:2];
+        const wx=m[0]*px+m[4]*py+m[8]*pz+m[12],wy=m[1]*px+m[5]*py+m[9]*pz+m[13];
+        if(wx<x0)x0=wx;if(wx>x1)x1=wx;if(wy<y0)y0=wy;if(wy>y1)y1=wy;
+      }
+      if(x<x0||x>x1||y<y0||y>y1)continue;
+      const z=stainSurfaceCached(part,x,y);
+      if(!(z>bestZ))continue;
+      const name=part.part||part.name||part.mesh;
+      if(parts.findIndex(p=>(p.part||p.name||p.mesh)===name)!==i)continue;
+      bestZ=z;best=name;
+    }
+    return best?{part:best,z:bestZ}:null;
+  }
+  api.surfaceAt=surfaceAt;
+
+  function drawStains(snapshot,options,common) {
     const cap=meshes.cap;if(!cap||!snapshot.stains||!snapshot.stains.length)return;
+    if(drawStainsBatched(snapshot,options,common))return;
     gl.enable(gl.STENCIL_TEST);gl.stencilMask(0);gl.stencilOp(gl.KEEP,gl.KEEP,gl.KEEP);
     gl.depthMask(false);gl.cullFace(gl.BACK);gl.frontFace(gl.CW);
     gl.uniform1f(uniforms.uInk,0);gl.uniform1f(uniforms.uOutline,0);gl.bindVertexArray(cap.vao);
@@ -79289,12 +87695,14 @@ void main() {
       const partIndex=snapshot.parts.findIndex(p=>(p.part||p.name||p.mesh)===(stain.part||'torso'));
       if(partIndex<0)continue;
       const part=snapshot.parts[partIndex];if(!selected(part,options)||!meshes[part.mesh]||!validMatrix(part.matrix))continue;
-      const z=stainSurface(part,stain.x,stain.y);if(!Number.isFinite(z))continue;
+      const z=stainSurfaceCached(part,stain.x,stain.y);if(!Number.isFinite(z))continue;
       // The cap is authored in the YZ plane. Rotate its thin X dimension into
       // height and retain the native wound diameter in the overhead plane.
-      stainMatrix[6]=stainMatrix[9]=0;
-      stainMatrix[2]=.08;stainMatrix[4]=stain.size;stainMatrix[9]=stain.size;
-      stainMatrix[12]=stain.x;stainMatrix[13]=stain.y;stainMatrix[14]=z+.08;
+      const A=stainCapAxes(stain.x,stain.y,z,stain.size,!!stain.align);
+      stainMatrix[0]=A[0];stainMatrix[1]=A[1];stainMatrix[2]=A[2];
+      stainMatrix[4]=A[3];stainMatrix[5]=A[4];stainMatrix[6]=A[5];
+      stainMatrix[8]=A[6];stainMatrix[9]=A[7];stainMatrix[10]=A[8];
+      stainMatrix[12]=A[9];stainMatrix[13]=A[10];stainMatrix[14]=A[11];
       normalMatrix(stainMatrix);
       gl.uniformMatrix4fv(uniforms.uModel,false,stainMatrix);gl.uniformMatrix3fv(uniforms.uNormal,false,normal);
       const value=stain.color&&(stain.color.levels||stain.color)||[102,4,14,220];
@@ -79308,8 +87716,245 @@ void main() {
     gl.stencilMask(255);gl.disable(gl.STENCIL_TEST);
   }
 
+
+  // ---- exact render cache for bodies ---------------------------------------
+  //
+  // A corpse lying still while its blood finishes is redrawn every frame by
+  // the per-part path (kept for its look): ~44 GL draws and a copy, for the
+  // same pixels as the frame before. Here everything that decides those
+  // pixels is fingerprinted -- every selected part's mesh, matrix, colour,
+  // materials and alpha, the wounds, the light and its contrast, the shade,
+  // the camera's lean, the size on screen -- and a fingerprint seen on the
+  // previous frame keeps a copy of what it rendered. The next frame with the
+  // same fingerprint draws that copy: the same pixels, laid out exactly as
+  // they were on the GL canvas (same corner, transparent margin), so even
+  // the filtering at the edges reads the same texels. Anything that differs
+  // -- a flashlight passing, a twitch, a new wound -- is a new fingerprint
+  // and renders as before. Bodies only (api.noBatch), never shadows, and
+  // only once the pipeline has verified itself. ?p3dcache=0 turns it off.
+  const RENDER_CACHE_MAX=48,RENDER_SEEN_MAX=256;
+  const renderCache=new Map(),renderSeen=new Map();
+  const cacheWanted=!(typeof location!=='undefined'&&/[?&]p3dcache=0\b/.test(location.search||''));
+  stats.renderCacheHits=0;stats.renderCacheStores=0;
+  // The fingerprint is a few hundred numbers a draw, twice a figure a frame
+  // (the atlas pass and the depth pass), so it is kept cheap: a number that
+  // a float32 holds exactly -- every pose matrix, every shade slot -- goes in
+  // as its one 32-bit word, anything else as both words of its double, under
+  // a different tag. A number hashes the same in whatever array it sits, so
+  // the atlas renderer and the main renderer agree. A string goes in as its
+  // own hash, worked out once per string (playerHashStrWords).
+  const hashBuf=new Float64Array(1),hashBits=new Uint32Array(hashBuf.buffer);
+  const hashF32=new Float32Array(1),hashW32=new Uint32Array(hashF32.buffer);
+  // A string's two fingerprint words, worked out once per string. Content
+  // only, so every renderer gets the same words for the same string.
+  const hashStrMemo=new Map();
+  function playerHashStrWords(t){
+    t=String(t);let w=hashStrMemo.get(t);if(w)return w;
+    let a=Math.imul(0x811c9dc5^t.length,16777619),b=Math.imul(0x9e3779b9^t.length,0x5bd1e995);
+    for(let i=0;i<t.length;i++){const c=t.charCodeAt(i);a=Math.imul(a^c,16777619);b=Math.imul(b^c,0x5bd1e995);b^=b>>>15;}
+    w=[a|0,b|0];if(hashStrMemo.size<4096)hashStrMemo.set(t,w);return w;
+  }
+  let hA=0,hB=0;
+  function hashNum(v){
+    v=+v;hashF32[0]=v;
+    if(hashF32[0]===v){const w=hashW32[0];
+      hA=Math.imul(hA^w,16777619);hB=Math.imul(hB^w,0x5bd1e995);hB^=hB>>>15;return;}
+    hashBuf[0]=v;const lo=hashBits[0],hi=hashBits[1];
+    hA=Math.imul(hA^0x7ff4a11d,16777619);hA=Math.imul(hA^lo,16777619);hA=Math.imul(hA^hi,16777619);
+    hB=Math.imul(hB^lo,0x5bd1e995);hB^=hB>>>15;hB=Math.imul(hB^hi,0x27d4eb2d);hB^=hB>>>13;
+  }
+  function hashStr(t){
+    const words=playerHashStrWords(t);
+    hA=Math.imul(hA^words[0],16777619);hB=Math.imul(hB^words[1],0x5bd1e995);hB^=hB>>>15;
+  }
+  function hashList(a){
+    if(!a){hashNum(-1e300);return;}
+    // Arrays and typed arrays first: asking one for .levels (a p5 colour's)
+    // walks its prototype chain on every call.
+    const v=Array.isArray(a)||ArrayBuffer.isView(a)?a:(a.levels||a);
+    if(typeof v.length!=='number'){hashStr(v);return;}
+    const n=v.length;hashNum(n);
+    for(let i=0;i<n;i++){
+      const x=+v[i];hashF32[0]=x;
+      if(hashF32[0]===x){const w=hashW32[0];
+        hA=Math.imul(hA^w,16777619);hB=Math.imul(hB^w,0x5bd1e995);hB^=hB>>>15;}
+      else hashNum(x);
+    }
+  }
+  const emptyArray=[];
+  function renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batched,withGeneration){
+    hA=0x811c9dc5|0;hB=0x9e3779b9|0;
+    hashNum(batched?1:0);
+    if(cast){hashNum(7);hashList(cast.matrix);hashList(cast.color);}else hashNum(0);
+    hashNum(pixelW);hashNum(pixelH);hashNum(x);hashNum(y);hashNum(w);hashNum(h);
+    hashNum(minZ);hashNum(maxZ);hashNum(outline);
+    hashNum(view.enabled?1:0);hashNum(view.offsetX);hashNum(view.offsetY);hashNum(view.invH);hashNum(view.pivotZ);
+    hashList(light.direction);hashNum(light.contrast);
+    if(shade){
+      hashNum(1);hashList(shade.tint);hashList(shade.boxes);hashList(shade.tops);hashList(shade.dir);hashNum(shade.soft);
+      if(shade.spans){hashList(shade.spans);hashList(shade.discs);hashNum(shade.leaf);}else hashNum(0);
+    }else hashNum(0);
+    if(withGeneration!==false)hashNum(generation);
+    const parts=snapshot.parts;hashNum(parts.length);
+    for(let i=0;i<parts.length;i++){
+      const part=parts[i],sel=selected(part,options)?1:0;hashNum(sel);if(!sel)continue;
+      hashStr(part.mesh);hashStr(part.part||part.name||'');hashList(part.matrix);
+      hashNum(Number.isFinite(part.alpha)?part.alpha:-2);hashNum(part.noInk?1:0);hashNum(part.overrideMaterials?1:0);
+      hashList(part.color);
+      const mats=part.materials;
+      if(mats){const keys=Object.keys(mats);hashNum(keys.length);for(const k of keys){hashStr(k);hashList(mats[k]);}}
+      else hashNum(-3);
+    }
+    const stains=snapshot.stains||emptyArray;hashNum(stains.length);
+    for(const st of stains){
+      hashNum(st.x);hashNum(st.y);hashNum(st.size);hashStr(st.part||'');hashList(st.color);hashNum(st.align?1:0);
+    }
+    return (hA>>>0).toString(36)+':'+(hB>>>0).toString(36);
+  }
+  // renderKey's ingredients hashed apart, for the atlas miss diagnosis: which
+  // one changed between the atlas pass and the depth pass.
+  function keyGroups(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batched){
+    const g={};
+    const grp=(name,fn)=>{hA=0x811c9dc5|0;hB=0x9e3779b9|0;fn();g[name]=(hA>>>0)+':'+(hB>>>0);};
+    grp('batched',()=>hashNum(batched?1:0));
+    grp('cast',()=>{if(cast){hashNum(7);hashList(cast.matrix);hashList(cast.color);}else hashNum(0);});
+    grp('size',()=>{hashNum(pixelW);hashNum(pixelH);hashNum(w);hashNum(h);hashNum(minZ);hashNum(maxZ);hashNum(outline);});
+    grp('pos',()=>{hashNum(x);hashNum(y);});
+    grp('view',()=>{hashNum(view.enabled?1:0);hashNum(view.offsetX);hashNum(view.offsetY);hashNum(view.invH);hashNum(view.pivotZ);});
+    grp('light',()=>{hashList(light.direction);hashNum(light.contrast);});
+    grp('shade',()=>{if(shade){hashNum(1);hashList(shade.tint);hashList(shade.boxes);hashList(shade.tops);hashList(shade.dir);hashNum(shade.soft);
+      if(shade.spans){hashList(shade.spans);hashList(shade.discs);hashNum(shade.leaf);}else hashNum(0);}else hashNum(0);});
+    grp('pose',()=>{const parts=snapshot.parts;hashNum(parts.length);
+      for(let i=0;i<parts.length;i++){const part=parts[i],sel=selected(part,options)?1:0;hashNum(sel);if(!sel)continue;
+        hashStr(part.mesh);hashStr(part.part||part.name||'');hashList(part.matrix);
+        hashNum(Number.isFinite(part.alpha)?part.alpha:-2);hashNum(part.noInk?1:0);hashNum(part.overrideMaterials?1:0);hashList(part.color);
+        const mats=part.materials;if(mats){const keys=Object.keys(mats);hashNum(keys.length);for(const k of keys){hashStr(k);hashList(mats[k]);}}else hashNum(-3);}
+      const stains=snapshot.stains||emptyArray;hashNum(stains.length);
+      for(const st of stains){hashNum(st.x);hashNum(st.y);hashNum(st.size);hashStr(st.part||'');hashList(st.color);hashNum(st.align?1:0);}});
+    return g;
+  }
+  function renderFrame(){return typeof frameCount==='number'?frameCount:0;}
+  function storeRender(key,pixelW,pixelH){
+    // The rendered region and a transparent margin beyond it, as on the GL
+    // canvas (cleared whole, drawn at its top-left corner).
+    const cw=Math.min(canvas.width,pixelW+2),ch=Math.min(canvas.height,pixelH+2);
+    let e=renderCache.get(key);
+    if(!e){
+      if(renderCache.size>=RENDER_CACHE_MAX){const old=renderCache.keys().next().value;renderCache.delete(old);}
+      const cv=document.createElement('canvas'),cx=cv.getContext('2d');
+      if(!cx)return;
+      e={cv,cx};
+    }
+    if(e.cv.width!==cw)e.cv.width=cw;if(e.cv.height!==ch)e.cv.height=ch;
+    e.cx.globalCompositeOperation='copy';e.cx.imageSmoothingEnabled=false;
+    e.cx.drawImage(frameImage(),0,0,cw,ch,0,0,cw,ch);
+    renderCache.delete(key);renderCache.set(key,e);
+    stats.renderCacheStores++;
+  }
+  function clearRenderCache(){renderCache.clear();renderSeen.clear();}
+
+
+  // ---- frame atlas (role 'atlas') ------------------------------------------
+  //
+  // One copy out of WebGL per frame instead of one per figure. Every copy out
+  // of a WebGL canvas makes the CPU wait for the GPU to finish everything
+  // queued before it -- with the light rig and ~75 figures a frame, that wait
+  // was most of the frame. The atlas renderer draws each predicted figure (and
+  // its cast shadow) into its own slot of one big canvas, nothing copied, then
+  // atlasEnd() copies the whole canvas to a 2D canvas once. The main renderer,
+  // meeting the figure in the depth pass, fingerprints the draw it was asked
+  // for exactly as it would render it (renderKey: parts, wounds, light,
+  // shade, view, size, batching, cast) and, on a slot with the same
+  // fingerprint, draws from the 2D atlas. Same shaders, same GPU, same inputs,
+  // a whole-pixel offset: the same pixels. Anything not predicted, or
+  // predicted differently, renders as before.
+  const ATLAS_SIZE=1024,ATLAS_PAD=8;
+  const atlasSlots=new Map();
+  let atlasX=0,atlasY=0,atlasRowH=0,atlasReady=false,atlasFrame=-1,atlasValidated=false,atlasBroken=false;
+  let atlas2D=null,atlas2DCtx=null,prepareMode=false,atlasLink=null;
+  // Miss diagnosis, one frame in ATLAS_DIAG_EVERY: what each figure's
+  // fingerprint was made of when it was prepared.
+  const ATLAS_DIAG_EVERY=15,atlasDiag=new Map();let atlasDiagOn=false;
+  stats.atlasPrepared=0;stats.atlasHits=0;stats.atlasMisses=0;stats.atlasCopies=0;stats.atlasExpectedMisses=0;
+  stats.atlasCastMisses=0;stats.atlasFull=0;
+  // Set by the game around the draw of a figure the atlas pass predicted. Only
+  // those draws look the atlas up: nothing else was rendered ahead (corpses,
+  // the player, wall shadows), so they skip the fingerprint altogether.
+  api.expectAtlas=false;
+  function atlasAlloc(w,h){
+    if(atlasX+w+ATLAS_PAD*2>ATLAS_SIZE){atlasY+=atlasRowH;atlasX=0;atlasRowH=0;}
+    if(atlasY+h+ATLAS_PAD*2>ATLAS_SIZE||w+ATLAS_PAD*2>ATLAS_SIZE)return null;
+    const slot={x:atlasX+ATLAS_PAD,y:atlasY+ATLAS_PAD};
+    atlasX+=w+ATLAS_PAD*2;atlasRowH=Math.max(atlasRowH,h+ATLAS_PAD*2);
+    return slot;
+  }
+  function atlasBegin(){
+    atlasReady=false;atlasSlots.clear();atlasX=0;atlasY=0;atlasRowH=0;
+    atlasDiag.clear();atlasDiagOn=(typeof frameCount==='number'?frameCount:0)%ATLAS_DIAG_EVERY===0;
+    if(!atlasRole||atlasBroken||!ensure()||gl.isContextLost())return false;
+    if(canvas.width!==ATLAS_SIZE||canvas.height!==ATLAS_SIZE){canvas.width=ATLAS_SIZE;canvas.height=ATLAS_SIZE;}
+    gl.disable(gl.SCISSOR_TEST);gl.viewport(0,0,ATLAS_SIZE,ATLAS_SIZE);
+    gl.colorMask(true,true,true,true);gl.depthMask(true);gl.stencilMask(255);
+    gl.clearColor(0,0,0,0);gl.clearDepth(1);gl.clearStencil(0);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT);
+    return true;
+  }
+  function atlasCount(data){let n=0;for(let i=3;i<data.length;i+=4)if(data[i])n++;return n;}
+  function atlasEnd(frame){
+    if(!atlasRole||atlasBroken||!atlasSlots.size){atlasReady=false;return false;}
+    try{
+      let probe=null,gpuCount=0;
+      if(!atlasValidated){
+        // Once: the GPU drew something into a slot, and the copy carried it.
+        for(const [k,v] of atlasSlots){probe=v;break;}
+        const px=new Uint8Array(probe.w*probe.h*4);
+        gl.readPixels(probe.x,ATLAS_SIZE-probe.y-probe.h,probe.w,probe.h,gl.RGBA,gl.UNSIGNED_BYTE,px);
+        gpuCount=atlasCount(px);
+      }
+      if(!atlas2D){atlas2D=document.createElement('canvas');atlas2DCtx=atlas2D.getContext('2d');}
+      if(!atlas2DCtx){atlasBroken=true;return false;}
+      if(atlas2D.width!==ATLAS_SIZE)atlas2D.width=ATLAS_SIZE;if(atlas2D.height!==ATLAS_SIZE)atlas2D.height=ATLAS_SIZE;
+      atlas2DCtx.globalCompositeOperation='copy';atlas2DCtx.imageSmoothingEnabled=false;
+      // Only the rows the slots reach (often half the canvas): every slot,
+      // with its transparent margin, lies above atlasY+atlasRowH, and nothing
+      // is ever read from below it.
+      const usedH=Math.min(ATLAS_SIZE,atlasY+atlasRowH);
+      atlas2DCtx.drawImage(canvas,0,0,ATLAS_SIZE,usedH,0,0,ATLAS_SIZE,usedH);stats.atlasCopies++;
+      stats.atlasCopyRows=usedH;
+      if(!atlasValidated&&probe){
+        const got=atlasCount(atlas2DCtx.getImageData(probe.x,probe.y,probe.w,probe.h).data);
+        if(!gpuCount||!got){atlasBroken=true;failure='atlas: GPU '+gpuCount+' / copied '+got+' pixels';return false;}
+        atlasValidated=true;
+      }
+      atlasReady=true;atlasFrame=frame;
+      return true;
+    }catch(error){atlasBroken=true;failure='atlas: '+String(error&&error.message||error);return false;}
+  }
+  function atlasPrepare(snapshot,targetContext,options){
+    prepareMode=true;
+    try{return draw(snapshot,targetContext,options);}finally{prepareMode=false;}
+  }
+  if(atlasRole){
+    api.atlasBegin=atlasBegin;api.atlasEnd=atlasEnd;api.prepare=atlasPrepare;
+    api.preparingNow=false;
+    api.atlasLookup=(key,frame)=>atlasReady&&frame===atlasFrame?atlasSlots.get(key)||null:null;
+    api.atlasImage=()=>atlas2D;
+    api.atlasDiagFor=(who)=>atlasDiagOn?(atlasDiag.get(who)||false):null;
+    api.atlasState=()=>({ready:atlasReady,broken:atlasBroken,slots:atlasSlots.size,validated:atlasValidated,
+      used:Math.round(100*(atlasY+atlasRowH)/ATLAS_SIZE)});
+  } else {
+    api.linkAtlas=(a)=>{atlasLink=a;};
+  }
+
   function draw(snapshot,targetContext,options) {
     options=options||emptyOptions;
+    // During the atlas pass every figure draw is the atlas renderer's.
+    // It renders the draw this renderer would: per part when this one is
+    // held off batching (a corpse), batched otherwise.
+    if(atlasLink&&atlasLink.preparingNow){
+      const held=atlasLink.noBatch;atlasLink.noBatch=api.noBatch;
+      try{return atlasLink.prepare(snapshot,targetContext,options);}finally{atlasLink.noBatch=held;}
+    }
     const context=targetContext&&(targetContext.drawingContext||targetContext);
     if(!api.enabled||!snapshot||!Array.isArray(snapshot.parts)||!context||typeof context.drawImage!=='function'||!ensure()) return false;
     if(gl.isContextLost()){lost=true;return false;}
@@ -79332,41 +87977,143 @@ void main() {
       // copied source rectangle and turn a previous actor into an edge line.
       let backingW=canvas.width,backingH=canvas.height;
       while(backingW<pixelW)backingW*=2;while(backingH<pixelH)backingH*=2;
-      if(backingW!==canvas.width||backingH!==canvas.height) {
-        canvas.width=backingW;canvas.height=backingH;stats.resizes++;invalidatePipeline();
+      if(!atlasRole&&(backingW!==canvas.width||backingH!==canvas.height)) {
+        canvas.width=backingW;canvas.height=backingH;stats.resizes++;invalidatePipeline();clearRenderCache();
+      }
+      const cast=options.cast||null,shade=options.shade||null;
+      const light=sampleLighting(snapshot,transform,options.lighting);
+      // The bookkeeping that follows a draw, whether it rendered or came from
+      // the render cache.
+      const finish=(tag,copyMs)=>{
+        snapshot.renderView=view.enabled?view:null;
+        const sockets=snapshot.sockets||emptyOptions,projected=snapshot.projectedSockets||(snapshot.projectedSockets={});
+        for(const name of Object.keys(sockets))projected[name]=Player3DView.project(sockets[name],view,projected[name]);
+        lastView=snapshot.renderView;if(view.enabled)stats.perspectiveDraws++;
+        stats.draws++;stats.lastDrawMs=now()-started;stats.totalDrawMs+=stats.lastDrawMs;
+        if(typeof profSub==='function'){profSub(tag,stats.lastDrawMs);profSub('p3d.copyOnly',copyMs);}
+      };
+      const batchedNow=batchable(snapshot,options);
+      let slot=null,atlasKey=null;
+      if(atlasRole){
+        // Preparing: render into a fresh slot, remember it by fingerprint.
+        if(!prepareMode)return false;
+        atlasKey=renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batchedNow,false);
+        const who=typeof window!=='undefined'?window.__p3dKeyActor:null;
+        if(atlasDiagOn&&who){
+          let rec=atlasDiag.get(who);if(!rec){rec={body:null,casts:[]};atlasDiag.set(who,rec);}
+          const g=keyGroups(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batchedNow);
+          if(cast)rec.casts.push(g);else rec.body=g;
+        }
+        if(atlasSlots.has(atlasKey))return true;
+        slot=atlasAlloc(pixelW,pixelH);
+        // Full: the figure renders in the pass as before. It still counts as
+        // drawn, as it will be there, so the crowd count stays in step.
+        if(!slot){stats.atlasFull++;return true;}
+        slot.w=pixelW;slot.h=pixelH;
+      } else if(atlasLink&&api.expectAtlas&&pipeline.validation!=='failed'){
+        // The atlas checked its own GPU-to-canvas path (atlasEnd); this
+        // renderer's check is about its own canvas, which a hit never touches.
+        const frame=typeof frameCount==='number'?frameCount:0;
+        const img=atlasLink.atlasImage();
+        const hit=img&&atlasLink.atlasLookup(
+          renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batchedNow,false),frame);
+        if(hit&&hit.w===pixelW&&hit.h===pixelH){
+          stats.atlasHits++;
+          const copyStarted=now();
+          if(cast){
+            // The cast's four taps, exactly as below, from the atlas slot.
+            const smoothing=context.imageSmoothingEnabled,quality=context.imageSmoothingQuality;
+            context.imageSmoothingEnabled=true;context.imageSmoothingQuality='high';
+            const full=context.globalAlpha,tap=1-Math.pow(1-Math.min(.98,full),.25);
+            const ox=w/pixelW*.85,oy=h/pixelH*.85;
+            context.globalAlpha=tap;
+            context.drawImage(img,hit.x,hit.y,pixelW,pixelH,x-ox,y-oy,w,h);
+            context.drawImage(img,hit.x,hit.y,pixelW,pixelH,x+ox,y-oy,w,h);
+            context.drawImage(img,hit.x,hit.y,pixelW,pixelH,x-ox,y+oy,w,h);
+            context.drawImage(img,hit.x,hit.y,pixelW,pixelH,x+ox,y+oy,w,h);
+            context.globalAlpha=full;
+            context.imageSmoothingEnabled=smoothing;if(quality)context.imageSmoothingQuality=quality;
+            stats.castDraws=(stats.castDraws||0)+1;
+            if(typeof profSub==='function')profSub('p3d.atlasCast',now()-started);
+            return true;
+          }
+          context.drawImage(img,hit.x,hit.y,pixelW,pixelH,x,y,w,h);
+          stats.lastCopyMs=now()-copyStarted;stats.lastGpuDrawCalls=0;
+          finish('p3d.atlas',stats.lastCopyMs);
+          return true;
+        }
+        if(atlasLink.atlasState().ready){stats.atlasMisses++;stats.atlasExpectedMisses++;if(cast)stats.atlasCastMisses++;
+          // Which ingredient changed (sampled frames only; see keyGroups).
+          const who=typeof window!=='undefined'?window.__p3dKeyActor:null;
+          const rec=who&&atlasLink.atlasDiagFor?atlasLink.atlasDiagFor(who):null;
+          if(rec!==null&&rec!==undefined){
+            const why=stats.atlasMissWhy||(stats.atlasMissWhy={});const tag=cast?'cast.':'body.';
+            const mine=keyGroups(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batchedNow);
+            const was=!rec?null:cast?(rec.casts.find(g=>g.cast===mine.cast)||rec.casts[0]||null):rec.body;
+            if(!was)why[tag+(rec?'notPrepared':'actorNotPrepared')]=(why[tag+(rec?'notPrepared':'actorNotPrepared')]||0)+1;
+            else{let any=false;for(const k in mine)if(mine[k]!==was[k]){any=true;why[tag+k]=(why[tag+k]||0)+1;}
+              if(!any)why[tag+'sameKeyNoSlot']=(why[tag+'sameKeyNoSlot']||0)+1;}
+            why[tag+'sampled']=(why[tag+'sampled']||0)+1;
+          }
+        }
+      }
+      let cacheKey=null;
+      if(!atlasRole&&api.noBatch>0&&api.renderCache&&cacheWanted&&!cast&&pipeline.validation==='verified'){
+        cacheKey=renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,null,batchedNow,true);
+        const hit=renderCache.get(cacheKey);
+        if(hit){
+          renderCache.delete(cacheKey);renderCache.set(cacheKey,hit);
+          const copyStarted=now();
+          context.drawImage(hit.cv,0,0,pixelW,pixelH,x,y,w,h);
+          stats.lastCopyMs=now()-copyStarted;stats.renderCacheHits++;stats.lastGpuDrawCalls=0;
+          finish('p3d.cached',stats.lastCopyMs);
+          return true;
+        }
       }
       const callsBefore=stats.gpuDrawCalls,submitStarted=now();
-      gl.useProgram(program);gl.disable(gl.SCISSOR_TEST);
-      gl.viewport(0,canvas.height-pixelH,pixelW,pixelH);
+      const batched=batchedNow,U=batched?batchUniforms:uniforms,drawPass=batched?batchPass:pass;
+      if(batched)stats.batchedDraws++;else stats.unbatchedDraws++;
+      gl.useProgram(batched?batchProgram:program);gl.disable(gl.SCISSOR_TEST);
+      // The region drawn into: the top-left corner, or an atlas slot (whose
+      // canvas atlasBegin() cleared whole -- slots never overlap).
+      const vx=slot?slot.x:0,vy=canvas.height-(slot?slot.y:0)-pixelH;
+      gl.viewport(vx,vy,pixelW,pixelH);
       gl.colorMask(true,true,true,true);gl.depthMask(true);gl.stencilMask(255);
       gl.clearColor(0,0,0,0);gl.clearDepth(1);gl.clearStencil(0);
-      gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT);
-      gl.enable(gl.SCISSOR_TEST);gl.scissor(0,canvas.height-pixelH,pixelW,pixelH);
+      if(!slot)gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT);
+      gl.enable(gl.SCISSOR_TEST);gl.scissor(vx,vy,pixelW,pixelH);
       gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.enable(gl.CULL_FACE);
       gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_ADD);
       gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
       gl.disable(gl.STENCIL_TEST);gl.disable(gl.POLYGON_OFFSET_FILL);
-      gl.uniform4f(uniforms.uBounds,x,y,1/w,1/h);
-      gl.uniform2f(uniforms.uDepth,minZ,1/Math.max(.1,maxZ-minZ));
-      gl.uniform4f(uniforms.uView,view.offsetX,view.offsetY,view.invH,view.pivotZ);
-      const cast=options.cast||null,shade=options.shade||null;
-      if(shade) {
-        gl.uniform3f(uniforms.uTint,shade.tint[0],shade.tint[1],shade.tint[2]);
-        gl.uniform4fv(uniforms.uShadeBox,shade.boxes);gl.uniform1fv(uniforms.uShadeTop,shade.tops);
-        gl.uniform3f(uniforms.uShadeDir,shade.dir[0],shade.dir[1],shade.dir[2]);
-        gl.uniform1f(uniforms.uShadeSoft,shade.soft);gl.uniform1f(uniforms.uShadeGround,cast?1:0);
-        if(shade.spans){gl.uniform4fv(uniforms.uShadeDisc,shade.discs);gl.uniform2fv(uniforms.uShadeSpan,shade.spans);
-          gl.uniform1f(uniforms.uShadeLeaf,shade.leaf);}
-        else gl.uniform2fv(uniforms.uShadeSpan,noShadeSpans);
-      } else {
-        gl.uniform3f(uniforms.uTint,1,1,1);gl.uniform1fv(uniforms.uShadeTop,noShadeTops);gl.uniform2fv(uniforms.uShadeSpan,noShadeSpans);
-        gl.uniform3f(uniforms.uShadeDir,1,1,1);gl.uniform1f(uniforms.uShadeSoft,1);gl.uniform1f(uniforms.uShadeGround,cast?1:0);
-      }
-      const light=sampleLighting(snapshot,transform,options.lighting);
-      gl.uniform3fv(uniforms.uLight,light.direction);
-      gl.uniform1f(uniforms.uShadeContrast,cast?0:light.contrast);
+      const toon=source.toon||emptyOptions,bands=toon.bands||defaultBands,thresholds=toon.thresholds||defaultThresholds;
+      // Everything both programs read, so a wounded figure's blood caps (drawn
+      // by the per-part program after a batched body) see the same frame.
+      const setCommon=U=>{
+        gl.uniform4f(U.uBounds,x,y,1/w,1/h);
+        gl.uniform2f(U.uDepth,minZ,1/Math.max(.1,maxZ-minZ));
+        gl.uniform4f(U.uView,view.offsetX,view.offsetY,view.invH,view.pivotZ);
+        if(shade) {
+          gl.uniform3f(U.uTint,shade.tint[0],shade.tint[1],shade.tint[2]);
+          gl.uniform4fv(U.uShadeBox,shade.boxes);gl.uniform1fv(U.uShadeTop,shade.tops);
+          gl.uniform3f(U.uShadeDir,shade.dir[0],shade.dir[1],shade.dir[2]);
+          gl.uniform1f(U.uShadeSoft,shade.soft);gl.uniform1f(U.uShadeGround,cast?1:0);
+          if(shade.spans){gl.uniform4fv(U.uShadeDisc,shade.discs);gl.uniform2fv(U.uShadeSpan,shade.spans);
+            gl.uniform1f(U.uShadeLeaf,shade.leaf);}
+          else gl.uniform2fv(U.uShadeSpan,noShadeSpans);
+        } else {
+          gl.uniform3f(U.uTint,1,1,1);gl.uniform1fv(U.uShadeTop,noShadeTops);gl.uniform2fv(U.uShadeSpan,noShadeSpans);
+          gl.uniform3f(U.uShadeDir,1,1,1);gl.uniform1f(U.uShadeSoft,1);gl.uniform1f(U.uShadeGround,cast?1:0);
+        }
+        gl.uniform3fv(U.uLight,light.direction);
+        gl.uniform1f(U.uShadeContrast,cast?0:light.contrast);
+        gl.uniform3f(U.uBands,bands[0],bands[1],bands[2]);
+        gl.uniform2f(U.uThresholds,thresholds[0],thresholds[1]);
+      };
+      setCommon(U);
       if(cast) {
-        pass(snapshot,options,2,0);gl.bindVertexArray(null);gl.depthMask(true);
+        drawPass(snapshot,options,2,0);gl.bindVertexArray(null);gl.depthMask(true);
+        if(slot){atlasSlots.set(atlasKey,slot);stats.atlasPrepared++;return true;}
         if(pipeline.validation==='failed')return false;
         // The stretch IS the penumbra, so it must be filtered whatever the
         // sketch has set for sprites.
@@ -79388,9 +88135,15 @@ void main() {
           if(shadowCanvas.height!==canvas.height)shadowCanvas.height=canvas.height;
           shadowContext.globalCompositeOperation='copy';
           shadowContext.imageSmoothingEnabled=false;
-          shadowContext.drawImage(canvas,0,0);
+          // Only the drawn region and a margin past it: 'copy' clears the rest
+          // of the shadow canvas, and the rest of the GL canvas is cleared
+          // anyway, so the taps read exactly what they did -- without moving
+          // the whole backing buffer (sized for the biggest figure ever drawn,
+          // the player at 1.5x) for every soldier's shadow.
+          const cw=Math.min(canvas.width,pixelW+4),ch=Math.min(canvas.height,pixelH+4);
+          shadowContext.drawImage(frameImage(),0,0,cw,ch,0,0,cw,ch);
           shadowSource=shadowCanvas;
-        }
+        } else shadowSource=frameImage();
         context.globalAlpha=tap;
         context.drawImage(shadowSource,0,0,pixelW,pixelH,x-ox,y-oy,w,h);
         context.drawImage(shadowSource,0,0,pixelW,pixelH,x+ox,y-oy,w,h);
@@ -79398,14 +88151,20 @@ void main() {
         context.drawImage(shadowSource,0,0,pixelW,pixelH,x+ox,y+oy,w,h);
         context.globalAlpha=full;
         context.imageSmoothingEnabled=smoothing;if(quality)context.imageSmoothingQuality=quality;
+        releaseFrame();
         stats.castDraws=(stats.castDraws||0)+1;
+        if(typeof profSub==='function')profSub('p3d.cast',now()-started);
         return true;
       }
-      const toon=source.toon||emptyOptions,bands=toon.bands||defaultBands,thresholds=toon.thresholds||defaultThresholds;
-      gl.uniform3f(uniforms.uBands,bands[0],bands[1],bands[2]);
-      gl.uniform2f(uniforms.uThresholds,thresholds[0],thresholds[1]);
-      if(outline) pass(snapshot,options,1,outline);
-      pass(snapshot,options,0,0);drawStains(snapshot,options);gl.bindVertexArray(null);gl.depthMask(true);
+      if(outline) drawPass(snapshot,options,1,outline);
+      drawPass(snapshot,options,0,0);
+      if(!batched)drawStains(snapshot,options,setCommon);
+      else if(snapshot.stains&&snapshot.stains.length&&meshes.cap){
+        gl.useProgram(program);setCommon(uniforms);
+        markStainParts(snapshot,options);drawStains(snapshot,options,setCommon);
+      }
+      gl.bindVertexArray(null);gl.depthMask(true);
+      if(slot){atlasSlots.set(atlasKey,slot);stats.atlasPrepared++;return true;}
       stats.lastGpuDrawCalls=stats.gpuDrawCalls-callsBefore;stats.lastSubmitMs=now()-submitStarted;
       // Transparent snapshots (including alpha below RGBA8 precision) can
       // legitimately be empty. Wait for a visible selection before checking.
@@ -79415,17 +88174,22 @@ void main() {
       // Immediate copy is required: another actor/part can reuse this canvas in
       // the same frame, including an offscreen p5.Graphics corpse stamp.
       const copyStarted=now();
-      context.drawImage(canvas,0,0,pixelW,pixelH,x,y,w,h);
+      context.drawImage(frameImage(),0,0,pixelW,pixelH,x,y,w,h);
       stats.lastCopyMs=now()-copyStarted;
+      // Seen on the frame before as well: worth keeping a copy of.
+      if(cacheKey){
+        const f=renderFrame(),seen=renderSeen.get(cacheKey);
+        if(seen!==undefined&&f-seen<=1)storeRender(cacheKey,pixelW,pixelH);
+        if(renderSeen.size>=RENDER_SEEN_MAX)renderSeen.clear();
+        renderSeen.set(cacheKey,f);
+      }
+      releaseFrame();
       // Retain this draw's camera for Canvas attachments. Canonical sockets,
       // pose joints and simulation coordinates remain in their original frame.
-      snapshot.renderView=view.enabled?view:null;
-      const sockets=snapshot.sockets||emptyOptions,projected=snapshot.projectedSockets||(snapshot.projectedSockets={});
-      for(const name of Object.keys(sockets))projected[name]=Player3DView.project(sockets[name],view,projected[name]);
-      lastView=snapshot.renderView;if(view.enabled)stats.perspectiveDraws++;
-      stats.draws++;stats.lastDrawMs=now()-started;stats.totalDrawMs+=stats.lastDrawMs;
+      finish(shade?'p3d.shaded':'p3d.body',stats.lastCopyMs);
       return true;
     } catch(error) {
+      releaseFrame();
       failure=String(error&&error.message||error);stats.failures++;
       // Silent WebGL/transfer failures are persistent for this generation.
       // Stop submitting invisible actors and let the existing native pose run.
@@ -79446,7 +88210,8 @@ void main() {
     transferCanvas=null;transferContext=null;validationPixels=null;shadowCanvas=null;shadowContext=null;invalidatePipeline();
   }
   return api;
-})();
+}
+const Player3D = createPlayer3D('main');
 // Source: tools/player3d/fall.js
 // A death fall on the model, between the living figure's last drawn pose and
 // the corpse's own resting pose. The timing is Blender's: the two actions on
@@ -79803,7 +88568,10 @@ function player3DFallRenderOptions(r, c, snapshot) {
   if(typeof celFigureCast3D==='function'&&!(c.fall&&c.fall.done)&&!c.isSwordHalf) {
     const s=c.fall3D,actor=s.castActor||(s.castActor={x:0,y:0});
     actor.x=c.x;actor.y=c.y;
+    const hold=!PLAYER3D_CORPSE_BATCH;
+    if(hold)Player3D.noBatch++;
     try{shade=celFigureCast3D(actor,snapshot,ctx,{});}catch(_){shade=null;}
+    finally{if(hold)Player3D.noBatch--;}
   }
   return shade?{view:true,shade}:{view:true};
 }
@@ -80229,6 +88997,11 @@ function player3DCorpseSkeleton(c, options = {}) {
 }
 
 function player3DCorpsePose(c, options = {}) {
+  if (!FrameProf.live) return _player3DCorpsePoseImpl(c, options);
+  const t0 = _profNow();
+  try { return _player3DCorpsePoseImpl(c, options); } finally { profSub('corpse.pose', _profNow() - t0); }
+}
+function _player3DCorpsePoseImpl(c, options = {}) {
   const scale=options.scale===undefined?(typeof RAG_SCALE==='number'?RAG_SCALE:.8):options.scale;
   const floorFn=options.floorHeightFn!==undefined?options.floorHeightFn:corpseFloorHeightFn(c);
   const pose=player3DCorpseSkeleton(c,{...options,floorHeightFn:floorFn});
@@ -80261,28 +89034,77 @@ function player3DCorpsePartIs(p, region) {
   return tag===region;
 }
 
+// ?corpsebatch=1: draw bodies through the batched path too, so their look
+// can be compared on the device. Off by default -- bodies keep the per-part
+// path their look was approved on.
+const PLAYER3D_CORPSE_BATCH = typeof location !== 'undefined' && /[?&]corpsebatch=1\b/.test(location.search || '');
 function player3DCorpseRender(r, snapshot, options) {
   if(_player3DCorpseOrigin)snapshot={...snapshot,worldOrigin:_player3DCorpseOrigin};
-  return !snapshot.parts.length || Player3D.draw(snapshot,r.drawingContext,options||_player3DCorpseView||{});
+  if(!snapshot.parts.length)return true;
+  // Corpses are drawn per part, never batched: the original look of a body
+  // on the ground is kept exactly (see Player3D batchable()).
+  const hold=!PLAYER3D_CORPSE_BATCH;
+  if(hold)Player3D.noBatch++;
+  try { return Player3D.draw(snapshot,r.drawingContext,options||_player3DCorpseView||{}); }
+  finally { if(hold)Player3D.noBatch--; }
 }
 
-function player3DCorpseDecals(r,c,snapshot) {
+function player3DCorpseDecals(r,c,snapshot,skip) {
+  if (!FrameProf.live) return _player3DCorpseDecalsImpl(r,c,snapshot,skip);
+  const t0 = _profNow();
+  try { return _player3DCorpseDecalsImpl(r,c,snapshot,skip); } finally { profSub('corpse.decals', _profNow() - t0); }
+}
+// Where a corpse's wound is painted, in world coordinates, with its scale:
+// the one rule both the flat 2D circle and the 3D wound use.
+function player3DCorpseDecalFrame(c,snapshot) {
+  const playerSockets=c&&c.id&&c.id.isPlayer&&snapshot&&snapshot.sockets?snapshot.sockets:null;
+  const yaw=playerSockets?(c.fall?figureFallYaw(c.fall,c.rag):(c.aA||0)+(c.rag&&c.rag.ang||0)):0;
+  return {playerSockets,co:Math.cos(yaw),si:Math.sin(yaw)};
+}
+function player3DCorpseDecalPoint(c,d,f) {
+  if((c.swordHeadless||c.dT===4||c.dT===9)&&d.isHead)return null;
+  let p=fatalWoundPoint(c,d);
+  if(f.playerSockets&&!d.isLeg&&!c.blast&&!c.wallSit&&!c.sword){
+    const anchor=d.isHead?f.playerSockets.head:f.playerSockets.chest;
+    if(anchor){
+      const lx=(Number(d.x)||0)*.62,ly=(Number(d.y)||0)*.62;
+      p={x:c.x+anchor.x+(f.co*lx-f.si*ly),y:c.y+anchor.y+(f.si*lx+f.co*ly),scale:d.isHead?.78:.86};
+    }
+  }
+  return p&&Number.isFinite(p.x)&&Number.isFinite(p.y)?p:null;
+}
+
+// A corpse's wounds as 3D wounds on the body itself. Each keeps the flat
+// circle's point, diameter and colour; it goes on whichever part of the body
+// is topmost at that point -- what the circle stood for, seen from above --
+// and lies against that part's surface. A wound with no body under it (a
+// piece mid-flight, a point off the silhouette) and a particle-beam burn keep
+// the flat circle: `converted` is what the 3D body now carries.
+function player3DCorpseWoundStains(c,snapshot) {
+  if(!c||!c.dec||!c.dec.length||typeof Player3D==='undefined'||!Player3D||!Player3D.wound3D||
+     typeof Player3D.surfaceAt!=='function')return null;
+  const f=player3DCorpseDecalFrame(c,snapshot),stains=[],converted=new Set();
+  for(const d of c.dec){
+    if(d.particleBeam)continue;
+    const p=player3DCorpseDecalPoint(c,d,f);if(!p)continue;
+    const size=(Number(d.sz)||0)*(p.scale||1);if(!(size>0))continue;
+    const x=p.x-c.x,y=p.y-c.y,hit=Player3D.surfaceAt(snapshot,x,y);
+    if(!hit)continue;
+    stains.push({x,y,part:hit.part,size,color:d.col||[90,0,0,220],align:true});
+    converted.add(d);
+  }
+  if(!stains.length)return null;
+  return {snapshot:{...snapshot,stains:(snapshot.stains||[]).concat(stains)},converted};
+}
+
+function _player3DCorpseDecalsImpl(r,c,snapshot,skip) {
   r.push();r.noStroke();
   try{
-    const playerSockets=c&&c.id&&c.id.isPlayer&&snapshot&&snapshot.sockets?snapshot.sockets:null;
-    const yaw=playerSockets?(c.fall?figureFallYaw(c.fall,c.rag):(c.aA||0)+(c.rag&&c.rag.ang||0)):0;
-    const co=Math.cos(yaw),si=Math.sin(yaw);
+    const f=player3DCorpseDecalFrame(c,snapshot);
     for(const d of c.dec||[]){
-      if((c.swordHeadless||c.dT===4||c.dT===9)&&d.isHead)continue;
-      let p=fatalWoundPoint(c,d);
-      if(playerSockets&&!d.isLeg&&!c.blast&&!c.wallSit&&!c.sword){
-        const anchor=d.isHead?playerSockets.head:playerSockets.chest;
-        if(anchor){
-          const lx=(Number(d.x)||0)*.62,ly=(Number(d.y)||0)*.62;
-          p={x:c.x+anchor.x+(co*lx-si*ly),y:c.y+anchor.y+(si*lx+co*ly),scale:d.isHead?.78:.86};
-        }
-      }
-      if(!p||!Number.isFinite(p.x)||!Number.isFinite(p.y))continue;
+      if(skip&&skip.has(d))continue;
+      const p=player3DCorpseDecalPoint(c,d,f);
+      if(!p)continue;
       if(typeof drawParticleBeamWound==='function'&&drawParticleBeamWound(r,d,p.x,p.y,d.sz*(p.scale||1)))continue;
       r.fill(...(d.col||[90,0,0,220]));r.ellipse(p.x,p.y,d.sz*(p.scale||1),d.sz*(p.scale||1));
     }
@@ -80290,6 +89112,11 @@ function player3DCorpseDecals(r,c,snapshot) {
 }
 
 function player3DCorpseSpray(r,c,snapshot) {
+  if (!FrameProf.live) return _player3DCorpseSprayImpl(r,c,snapshot);
+  const t0 = _profNow();
+  try { return _player3DCorpseSprayImpl(r,c,snapshot); } finally { profSub('corpse.spray', _profNow() - t0); }
+}
+function _player3DCorpseSprayImpl(r,c,snapshot) {
   if(!c.spray&&!c.headSpatter)return;
   const yaw=c.fall?figureFallYaw(c.fall,c.rag):(c.aA||0)+(c.rag&&c.rag.ang||0);
   const co=Math.cos(yaw),si=Math.sin(yaw),sc=typeof RAG_SCALE==='number'?RAG_SCALE:.8;
@@ -80591,6 +89418,25 @@ function drawPlayer3DFallLimb(r,rig,rg,i,f,shirt,pants,skin,boot,faceDown,id) {
   return player3DCorpseRender(r,player3DCorpseFilter(s,p=>player3DCorpsePartIs(p,region)));
 }
 
+// A body's pose, built once a frame: the corpse atlas pass (_corpseDryRun)
+// builds it and the real draw that follows in the same frame takes it, as
+// a figure's does (drawEnemy3DLiving). Nothing after this changes the pose
+// it is handed -- the hat, head, wounds and weapons all copy it -- so the
+// draw is the same. Kept off the corpse, whose state stays its own.
+const _corpsePoseMemo = new Map();
+function player3DCorpseBaseSnapshot(c, falling) {
+  const f = typeof frameCount === 'number' ? frameCount : 0;
+  if (!_corpseDryRun) {
+    const m = _corpsePoseMemo.get(c);
+    if (m) {
+      _corpsePoseMemo.delete(c);
+      if (m.frame === f && m.falling === falling) return m.snap;
+    }
+  }
+  const snap = falling ? player3DFallSnapshot(c) : player3DCorpseDroppedWeapons(c, player3DCorpsePose(c));
+  if (_corpseDryRun) _corpsePoseMemo.set(c, { frame: f, falling, snap });
+  return snap;
+}
 function drawPlayer3DCorpse(r,c) {
   if(!player3DCorpseReady(r,c))return false;
   const previousOrigin=_player3DCorpseOrigin;
@@ -80646,8 +89492,7 @@ function drawPlayer3DCorpse(r,c) {
   const falling=typeof player3DFallActive==='function'&&player3DFallActive(c);
   // A body cut down the middle: both halves leave the living pose together.
   const halving=c.dT===14&&pieces&&player3DPieceActive(c);
-  let snapshot=halving?player3DPieceSnapshot(c,c.lH,c.splitA||0,'whole'):
-    falling?player3DFallSnapshot(c):player3DCorpseDroppedWeapons(c,player3DCorpsePose(c));
+  let snapshot=halving?player3DPieceSnapshot(c,c.lH,c.splitA||0,'whole'):player3DCorpseBaseSnapshot(c,falling);
   // Its fallen hat lies inside the halves, where the cut divides it too.
   if(c.dT===14&&!halving){const hat=player3DCorpseHatPart(c,snapshot.sockets&&snapshot.sockets.head);
     if(hat)snapshot={...snapshot,parts:snapshot.parts.concat(hat),bounds:player3DCorpseSnapshot(snapshot.parts.concat(hat)).bounds};}
@@ -80655,6 +89500,7 @@ function drawPlayer3DCorpse(r,c) {
   if(c.swordHeadless||c.dT===4||c.dT===9)snapshot=player3DCorpseFilter(snapshot,p=>!player3DCorpsePartIs(p,'head'));
   if(c._drawWallOverlay)snapshot=player3DCorpseFilter(snapshot,p=>!player3DCorpsePartIs(p,'legs'));
   if(!halving)player3DCorpseCloseEyes(c,snapshot);
+  let wounds=null;
   r.push();r.translate(c.x,c.y);
   try{
     if(falling)_player3DCorpseView=player3DFallRenderOptions(r,c,snapshot);
@@ -80668,17 +89514,20 @@ function drawPlayer3DCorpse(r,c) {
       if(c.dT===2||c.dT===4){const p=c.separatedTorso;
         if(p){const t=corpsePiecePose(p);r.translate(p.x+t.dx,p.y+t.dy);if(p.wallImpact){r.rotate(t.rot-((c.aA||0)+(c.rag&&c.rag.ang||0)));r.scale(t.sx,t.sy);}}
         else r.translate(Math.cos(c.bA||0)*(c.sep||0),Math.sin(c.bA||0)*(c.sep||0));}
-      if(c.dT===1||c.dT===6||c.dT===8){
-        player3DCorpseRender(r,player3DCorpseFilter(snapshot,p=>!player3DCorpsePartIs(p,'head')));
-        player3DCorpseDamagedHead(r,c,snapshot);
-      }else player3DCorpseRender(r,snapshot);
+      // The body as drawn -- without its head where the head is drawn damaged
+      // on its own -- carries the wounds that land on it.
+      const damagedHead=c.dT===1||c.dT===6||c.dT===8;
+      const body=damagedHead?player3DCorpseFilter(snapshot,p=>!player3DCorpsePartIs(p,'head')):snapshot;
+      if(c.dT!==2&&c.dT!==4)wounds=player3DCorpseWoundStains(c,body);
+      player3DCorpseRender(r,wounds?wounds.snapshot:body);
+      if(damagedHead)player3DCorpseDamagedHead(r,c,snapshot);
       if(c.dT===4||c.dT===9){const head=snapshot.sockets.head;
         if(head)player3DCorpseRender(r,player3DCorpseSnapshot([player3DCorpsePrimitive('head',head.x,head.y,head.z-2,5,4.8,1.3,[90,0,0],0,'neck_cut')]));}
       if(!falling)player3DCorpseHeadwear(r,c,snapshot);
       player3DCorpseHead(r,c,snapshot,falling);
     }
   }finally{r.pop();_player3DCorpseView=null;}
-  player3DCorpseSpray(r,c,snapshot);player3DCorpseDecals(r,c,snapshot);
+  player3DCorpseSpray(r,c,snapshot);player3DCorpseDecals(r,c,snapshot,wounds&&wounds.converted);
   return true;
   } finally { _player3DCorpseOrigin=previousOrigin; }
 }
