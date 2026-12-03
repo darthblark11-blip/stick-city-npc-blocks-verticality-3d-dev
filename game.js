@@ -71042,8 +71042,8 @@ function redMesaUpdateEnemy(e,spd=1){return redMesaStealthActor(e)?stealthUpdate
 //     with zero per-frame allocations.
 // ============================================================================
 const HUD_HEAD_FRAME_SIZE = 128;
-const HUD_HEAD_STATE_COUNT = 7;
-const HUD_HEAD_DEFAULT_VARIANTS = 3;
+const HUD_HEAD_STATE_COUNT = 19;
+const HUD_HEAD_DEFAULT_VARIANTS = 5;
 const HUD_HEAD_DEFAULT_FRAMES = 4;
 const HUD_HEAD_MAX_VARIANTS = 8;
 const HUD_HEAD_STATE = {
@@ -71053,13 +71053,25 @@ const HUD_HEAD_STATE = {
   ALERT: 3,
   COMBAT: 4,
   HURT: 5,
-  CRITICAL: 6
+  CRITICAL: 6,
+  VICTORY: 7,
+  SPRINT: 8,
+  RELOAD: 9,
+  STUNNED: 10,
+  HEAL: 11,
+  TAKEDOWN: 12,
+  DEADEYE: 13,
+  RAMPAGE: 14,
+  BOXING: 15,
+  MOUNTED: 16,
+  EXCAVATE: 17,
+  DREAD: 18
 };
-const HUD_HEAD_STATE_NAMES = ['idle', 'stealth', 'suspicious', 'alert', 'combat', 'hurt', 'critical'];
+const HUD_HEAD_STATE_NAMES = ['idle', 'stealth', 'suspicious', 'alert', 'combat', 'hurt', 'critical', 'victory', 'sprint', 'reload', 'stunned', 'heal', 'takedown', 'deadeye', 'rampage', 'boxing', 'mounted', 'excavate', 'dread'];
 // Per-state randomized hold intervals between clips (ms) & clip frame cadence (ms).
-const HUD_HEAD_HOLD_MIN_MS = new Int16Array([1400, 1100, 650, 350, 300, 180, 500]);
-const HUD_HEAD_HOLD_MAX_MS = new Int16Array([3400, 2600, 1500, 900, 800, 420, 1200]);
-const HUD_HEAD_FRAME_MS    = new Int16Array([130, 120, 105, 85, 80, 70, 115]);
+const HUD_HEAD_HOLD_MIN_MS = new Int16Array([1400, 1100, 650, 350, 300, 180, 500, 420, 550, 380, 240, 440, 280, 360, 260, 320, 480, 380, 340]);
+const HUD_HEAD_HOLD_MAX_MS = new Int16Array([3400, 2600, 1500, 900, 800, 420, 1200, 950, 1300, 860, 540, 980, 620, 820, 580, 740, 1100, 880, 780]);
+const HUD_HEAD_FRAME_MS    = new Int16Array([130, 120, 105, 85, 80, 70, 115, 95, 90, 85, 80, 95, 75, 85, 70, 78, 88, 84, 80]);
 
 // Pre-allocated HUD color tuples & panel/bar options (zero per-frame allocations).
 const _HUD_COL_ALERT    = [255, 78, 88];
@@ -71120,6 +71132,10 @@ const _hudHead = {
   prevSh: -1,
   hurtMs: 0,
   combatMs: 0,
+  victoryMs: 0,
+  healMs: 0,
+  takedownMs: 0,
+  prevKills: -1,
   hostileEngaged: false,
   lastLevel: null,
   lastUpdateFrame: -1,
@@ -71200,6 +71216,10 @@ function resetHudHeadState() {
   _hudHead.prevSh = -1;
   _hudHead.hurtMs = 0;
   _hudHead.combatMs = 0;
+  _hudHead.victoryMs = 0;
+  _hudHead.healMs = 0;
+  _hudHead.takedownMs = 0;
+  _hudHead.prevKills = -1;
   _hudHead.hostileEngaged = false;
   _hudHead.lastLevel = null;
   _hudHead.rng = 0x51a7c3d9;
@@ -71262,6 +71282,52 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     rimCol = '#e82438'; bgHi = '#330d14'; bgLo = '#0a0406';
     skinBase = '#d9a487'; skinMid = '#b67d64'; skinDark = '#824d3f'; skinHi = '#efc7b0';
     rimStrength = 0.7 + 0.3 * env;
+  } else if (stateIdx === 7) { // victory / kill hype
+    rimCol = '#54f2b2'; bgHi = '#133a2e'; bgLo = '#06120e';
+    skinBase = '#f2be96'; skinMid = '#d49a74'; skinDark = '#9e684c'; skinHi = '#ffebd4';
+    rimStrength = 0.96;
+  } else if (stateIdx === 8) { // sprint / adrenaline dash
+    rimCol = '#58d8ff'; bgHi = '#102e42'; bgLo = '#050e16';
+    rimStrength = 0.92;
+  } else if (stateIdx === 9) { // reload / tactical focus
+    rimCol = '#a67cff'; bgHi = '#22183c'; bgLo = '#090612';
+    rimStrength = 0.92;
+  } else if (stateIdx === 10) { // stunned / dazed
+    rimCol = '#ffe054'; bgHi = '#3a3010'; bgLo = '#100c04';
+    skinBase = '#e2b692'; skinMid = '#c2906c'; skinDark = '#8e5c42'; skinHi = '#f7dec8';
+    rimStrength = 0.95;
+  } else if (stateIdx === 11) { // heal / shield surge
+    rimCol = '#34f596'; bgHi = '#0e3622'; bgLo = '#04100a';
+    skinBase = '#f2be96'; skinMid = '#d49a74'; skinDark = '#9e684c'; skinHi = '#ffedd8';
+    rimStrength = 0.98;
+  } else if (stateIdx === 12) { // stealth takedown / melee execution
+    rimCol = '#00f0ff'; bgHi = '#082430'; bgLo = '#02080c';
+    skinBase = '#d6a484'; skinMid = '#b07c60'; skinDark = '#784c3a'; skinHi = '#e8c4a8';
+    rimStrength = 1.0; shadowVeil = 0.56;
+  } else if (stateIdx === 13) { // deadeye / precision head-aim lock
+    rimCol = '#ff2a6d'; bgHi = '#320b1a'; bgLo = '#0c0307';
+    skinBase = '#e8ad86'; skinMid = '#c48560'; skinDark = '#8c523a'; skinHi = '#ffdcc0';
+    rimStrength = 0.98; shadowVeil = 0.24;
+  } else if (stateIdx === 14) { // rampage / unstoppable killstreak
+    rimCol = '#ffaa00'; bgHi = '#421c08'; bgLo = '#120602';
+    skinBase = '#f2ae80'; skinMid = '#d08458'; skinDark = '#985234'; skinHi = '#ffe8c8';
+    rimStrength = 1.0;
+  } else if (stateIdx === 15) { // boxing / 8oz ring brawler & saloon fistfight
+    rimCol = '#ff4438'; bgHi = '#3c1210'; bgLo = '#0e0404';
+    skinBase = '#eeae84'; skinMid = '#cc855e'; skinDark = '#94543a'; skinHi = '#ffe2c4';
+    rimStrength = 0.98;
+  } else if (stateIdx === 16) { // mounted / frontier horseback outrider
+    rimCol = '#f4b844'; bgHi = '#362410'; bgLo = '#0c0803';
+    skinBase = '#ecc29a'; skinMid = '#ca9870'; skinDark = '#946246'; skinHi = '#ffebd2';
+    rimStrength = 0.94; shadowVeil = 0.22;
+  } else if (stateIdx === 17) { // excavate / trench shovel sapper & tunnel digger
+    rimCol = '#e8a838'; bgHi = '#32220e'; bgLo = '#0b0703';
+    skinBase = '#e4ae86'; skinMid = '#c08660'; skinDark = '#8a563c'; skinHi = '#fae0c4';
+    rimStrength = 0.96; shadowVeil = 0.28;
+  } else if (stateIdx === 18) { // dread / Darchon comms interference & shield-break overload
+    rimCol = '#c848ff'; bgHi = '#260e38'; bgLo = '#08030e';
+    skinBase = '#d4b4a8'; skinMid = '#ac8880'; skinDark = '#745452'; skinHi = '#f0dcd6';
+    rimStrength = 1.0; shadowVeil = 0.36;
   }
 
   // 3D pose & facial expression parameters per (state, variant, frame)
@@ -71269,11 +71335,11 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   let gazeX = 0, gazeY = 0;
   let lidTopL = 0.14, lidTopR = 0.14, lidBotL = 0.08, lidBotR = 0.08;
   let browTiltL = 0, browTiltR = 0, browY = 0; // tilt > 0 = furrowed inward
-  let mouthKind = 0; // 0:neutral 1:smirk 2:tight 3:pursed 4:gasp 5:grit 6:snarl 7:wince 8:pant
+  let mouthKind = 0; // 0:neutral 1:smirk 2:tight 3:pursed 4:gasp 5:grit 6:snarl 7:wince 8:pant 9:whistle 10:grin 11:tongue 12:wavy
   let mouthAmt = 0.25;
-  let winceEyes = false, muzzleGlow = 0, sweatT = 0;
+  let winceEyes = false, dizzyEyes = false, muzzleGlow = 0, sweatT = 0;
 
-  if (stateIdx === 0) { // IDLE
+  if (stateIdx === 0) { // IDLE (5 variants)
     if (variantIdx === 0) { // calm blink & gentle breath
       bobY = env * 1.4;
       lidTopL = lidTopR = frameIdx === 2 ? 0.98 : frameIdx === 1 ? 0.56 : frameIdx === 3 ? 0.34 : 0.14;
@@ -71281,11 +71347,17 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     } else if (variantIdx === 1) { // casual left glance
       yaw = -0.34 * env; roll = -0.05 * env; gazeX = -0.75 * env;
       mouthKind = 0; mouthAmt = 0.25;
-    } else { // casual right glance + subtle confident smirk
+    } else if (variantIdx === 2) { // casual right glance + subtle confident smirk
       yaw = 0.34 * env; roll = 0.05 * env; gazeX = 0.72 * env;
       browTiltR = -0.18 * env; mouthKind = 1; mouthAmt = 0.35 + 0.55 * env;
+    } else if (variantIdx === 3) { // cool eyebrow raise + relaxed whistle
+      roll = -0.07 * env; pitch = -0.08 * env; browTiltL = -0.32 * env; browY = -2.0 * env;
+      mouthKind = 9; mouthAmt = 0.35 + 0.55 * env;
+    } else { // sleepy half-lid stretch & big yawn
+      pitch = -0.18 * env; bobY = -1.5 * env; lidTopL = lidTopR = 0.55 + 0.32 * env;
+      browY = -2.4 * env; mouthKind = 4; mouthAmt = 0.3 + 0.65 * env;
     }
-  } else if (stateIdx === 1) { // STEALTH
+  } else if (stateIdx === 1) { // STEALTH (5 variants)
     pitch = 0.18; lidTopL = lidTopR = 0.42; lidBotL = lidBotR = 0.24;
     browTiltL = browTiltR = 0.28; browY = 2.5; mouthKind = 2;
     if (variantIdx === 0) { // deep shadow brow dip + focused narrow
@@ -71295,11 +71367,17 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     } else if (variantIdx === 1) { // covert left perimeter sweep
       yaw = -0.44 * env; roll = -0.06 * env; gazeX = -0.92 * env;
       lidTopL = lidTopR = 0.46;
-    } else { // covert right perimeter sweep
+    } else if (variantIdx === 2) { // covert right perimeter sweep
       yaw = 0.44 * env; roll = 0.06 * env; gazeX = 0.92 * env;
       lidTopL = lidTopR = 0.46;
+    } else if (variantIdx === 3) { // silent whisper / tense pursed focus
+      pitch = 0.22 * env; lidTopL = lidTopR = 0.52; gazeY = -0.3 * env;
+      mouthKind = 9; mouthAmt = 0.45 * env;
+    } else { // sharp breath-hold predator squint
+      bobY = 1.8 * env; lidTopL = lidTopR = 0.58; lidBotL = lidBotR = 0.36;
+      browTiltL = browTiltR = 0.52; mouthKind = 2;
     }
-  } else if (stateIdx === 2) { // SUSPICIOUS
+  } else if (stateIdx === 2) { // SUSPICIOUS (5 variants)
     browTiltL = 0.36; browTiltR = -0.18; lidTopL = 0.34; lidTopR = 0.16; mouthKind = 3;
     if (variantIdx === 0) { // skeptical asymmetric brow raise + squint
       browTiltL = 0.36 + 0.26 * env; browTiltR = -0.18 - 0.35 * env;
@@ -71308,11 +71386,17 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     } else if (variantIdx === 1) { // sharp left dart
       yaw = -0.42 * env; roll = 0.08 * env; gazeX = -0.95 * env;
       browTiltL = browTiltR = 0.34 + 0.15 * env;
-    } else { // sharp right dart + pursed frown
+    } else if (variantIdx === 2) { // sharp right dart + pursed frown
       yaw = 0.42 * env; roll = -0.08 * env; gazeX = 0.95 * env;
       browTiltL = browTiltR = 0.34 + 0.15 * env; mouthAmt = 0.4 + 0.45 * env;
+    } else if (variantIdx === 3) { // puzzled head-tilt "hmm?"
+      roll = 0.18 * env; pitch = -0.06 * env; browTiltL = -0.24 * env; browTiltR = 0.44 * env;
+      gazeY = -0.4 * env; mouthKind = 3; mouthAmt = 0.55 + 0.35 * env;
+    } else { // narrowed side-eye glare
+      yaw = -0.26 * env; gazeX = 0.85 * env; lidTopL = lidTopR = 0.48; lidBotL = lidBotR = 0.28;
+      browTiltL = browTiltR = 0.52; mouthKind = 2;
     }
-  } else if (stateIdx === 3) { // ALERT (spotted!)
+  } else if (stateIdx === 3) { // ALERT (spotted! 5 variants)
     lidTopL = lidTopR = 0.02; lidBotL = lidBotR = 0.0; browY = -4.5; browTiltL = browTiltR = -0.22;
     mouthKind = 4; mouthAmt = 0.42;
     if (variantIdx === 0) { // startled wide-eyed snap back
@@ -71321,11 +71405,17 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     } else if (variantIdx === 1) { // urgent left threat lock
       yaw = -0.38 * env; roll = -0.06 * env; gazeX = -0.88 * env;
       browTiltL = browTiltR = 0.24 * env; mouthKind = 5; mouthAmt = 0.35 + 0.45 * env;
-    } else { // urgent right threat lock
+    } else if (variantIdx === 2) { // urgent right threat lock
       yaw = 0.38 * env; roll = 0.06 * env; gazeX = 0.88 * env;
       browTiltL = browTiltR = 0.28 * env; mouthKind = 5; mouthAmt = 0.35 + 0.45 * env;
+    } else if (variantIdx === 3) { // shocked cold-sweat jaw drop
+      pitch = -0.18 * env; roll = -0.08 * env; sweatT = 0.3 + 0.65 * env;
+      browY = -6.2; mouthKind = 4; mouthAmt = 0.65 + 0.35 * env;
+    } else { // sharp battle-ready snap glare
+      pitch = 0.14 * env; browTiltL = browTiltR = 0.58 * env; browY = 1.8 * env;
+      mouthKind = 6; mouthAmt = 0.4 + 0.45 * env;
     }
-  } else if (stateIdx === 4) { // COMBAT
+  } else if (stateIdx === 4) { // COMBAT (5 variants)
     pitch = 0.14; browTiltL = browTiltR = 0.62; browY = 3.2;
     lidTopL = lidTopR = 0.28; lidBotL = lidBotR = 0.22;
     mouthKind = 5; mouthAmt = 0.55;
@@ -71336,12 +71426,18 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     } else if (variantIdx === 1) { // fierce firing snarl + warm muzzle bounce
       yaw = -0.18 * env; roll = -0.06 * env; bobY = -1.6 * env;
       mouthKind = 6; mouthAmt = 0.5 + 0.5 * env; muzzleGlow = env;
-    } else { // aggressive right side-glare + recoil
+    } else if (variantIdx === 2) { // aggressive right side-glare + recoil
       yaw = 0.28 * env; roll = 0.07 * env; gazeX = 0.65 * env;
       browTiltL = browTiltR = 0.72; mouthKind = 6; mouthAmt = 0.45 + 0.45 * env;
       muzzleGlow = 0.55 * env;
+    } else if (variantIdx === 3) { // hyped adrenaline battle grin
+      roll = -0.08 * env; pitch = 0.08 * env; browTiltL = browTiltR = 0.55;
+      mouthKind = 10; mouthAmt = 0.55 + 0.45 * env; muzzleGlow = 0.4 * env;
+    } else { // intense dead-eye aim squint (left eye shut, right locked)
+      yaw = 0.16 * env; lidTopL = 0.92; lidTopR = 0.22; browTiltL = 0.55; browTiltR = 0.72;
+      mouthKind = 5; mouthAmt = 0.4 + 0.35 * env;
     }
-  } else if (stateIdx === 5) { // HURT
+  } else if (stateIdx === 5) { // HURT (5 variants)
     browTiltL = browTiltR = 0.55; mouthKind = 7; mouthAmt = 0.5 + 0.5 * env;
     if (variantIdx === 0) { // recoil snap left + tight >< wince
       yaw = -0.46 * env; roll = -0.17 * env; pitch = -0.14 * env; bobY = 2.2 * env;
@@ -71349,11 +71445,17 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     } else if (variantIdx === 1) { // chin-back impact flinch
       pitch = -0.3 * env; roll = 0.08 * env; bobY = -2.4 * env;
       winceEyes = frameIdx > 0; lidTopL = lidTopR = 0.68;
-    } else { // recoil snap right + one-eye pain squint
+    } else if (variantIdx === 2) { // recoil snap right + one-eye pain squint
       yaw = 0.46 * env; roll = 0.17 * env; pitch = -0.12 * env; bobY = 2.2 * env;
       winceEyes = frameIdx === 2; lidTopL = 0.85; lidTopR = 0.36;
+    } else if (variantIdx === 3) { // rattled stun + sweat drop
+      roll = (frameIdx & 1 ? 0.2 : -0.2) * env; bobY = 2.6 * env; sweatT = 0.4 + 0.5 * env;
+      lidTopL = 0.74; lidTopR = 0.24; gazeY = -0.55 * env; mouthKind = 4; mouthAmt = 0.7;
+    } else { // clenched-teeth tough-it-out grimace
+      pitch = 0.16 * env; bobY = 2.0 * env; browTiltL = browTiltR = 0.78;
+      winceEyes = frameIdx === 1 || frameIdx === 2; mouthKind = 5; mouthAmt = 0.85;
     }
-  } else { // CRITICAL (low HP)
+  } else if (stateIdx === 6) { // CRITICAL (low HP, 5 variants)
     lidTopL = lidTopR = 0.54; lidBotL = lidBotR = 0.2;
     browTiltL = browTiltR = -0.26; browY = 1.5;
     mouthKind = 8; mouthAmt = 0.4; sweatT = frameIdx / 3;
@@ -71365,10 +71467,236 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
       yaw = -0.26 * env; roll = -0.12 * env; bobY = 1.6 * env;
       gazeX = -0.45 * env; gazeY = 0.25 * env;
       mouthKind = 5; mouthAmt = 0.45 + 0.35 * env;
-    } else { // defiant low glare through heavy lids
+    } else if (variantIdx === 2) { // defiant low glare through heavy lids
       pitch = 0.22 + 0.08 * env; roll = 0.07 * env; gazeY = -0.35 * env;
       browTiltL = browTiltR = 0.42 * env;
       mouthKind = 8; mouthAmt = 0.35 + 0.4 * env;
+    } else if (variantIdx === 3) { // cold-sweat desperate grit
+      yaw = 0.24 * env; roll = 0.11 * env; sweatT = 0.5 + 0.48 * env;
+      browTiltL = browTiltR = 0.55; mouthKind = 7; mouthAmt = 0.65;
+    } else { // exhausted slow blink
+      pitch = 0.2 * env; bobY = 3.0 * env;
+      lidTopL = lidTopR = 0.72 + 0.24 * env; mouthKind = 8; mouthAmt = 0.5;
+    }
+  } else if (stateIdx === 7) { // VICTORY / KILL HYPE (5 new player faces!)
+    browY = -2.2; browTiltL = browTiltR = -0.18; lidTopL = lidTopR = 0.10;
+    if (variantIdx === 0) { // cocky wink + big grin
+      roll = -0.10 * env; bobY = -1.8 * env; lidTopR = 0.96 * env + 0.10 * (1 - env);
+      mouthKind = 10; mouthAmt = 0.55 + 0.45 * env;
+    } else if (variantIdx === 1) { // hyped victorious laugh
+      pitch = -0.16 * env; bobY = -2.6 * env; lidBotL = lidBotR = 0.45 * env;
+      mouthKind = 10; mouthAmt = 0.75 + 0.25 * env;
+    } else if (variantIdx === 2) { // cool side-smirk nod
+      yaw = 0.24 * env; pitch = 0.12 * env; browTiltL = -0.28 * env;
+      lidTopL = lidTopR = 0.28; mouthKind = 1; mouthAmt = 0.8 + 0.2 * env;
+    } else if (variantIdx === 3) { // confident brow-pop smile
+      bobY = -1.6 * env; browY = -4.2 * env; mouthKind = 10; mouthAmt = 0.45 + 0.45 * env;
+    } else { // relieved exhale grin
+      pitch = -0.08 * env; roll = 0.08 * env; lidTopL = lidTopR = 0.42 * env;
+      mouthKind = 1; mouthAmt = 0.65 + 0.3 * env;
+    }
+  } else if (stateIdx === 8) { // SPRINT / FULL-TILT DASH (5 player faces)
+    pitch = 0.12; browTiltL = browTiltR = 0.34; browY = 1.4;
+    lidTopL = lidTopR = 0.24; lidBotL = lidBotR = 0.18;
+    if (variantIdx === 0) { // wind-swept intense forward focus
+      bobY = -1.8 * env; pitch = 0.16 * env; mouthKind = 5; mouthAmt = 0.35 + 0.35 * env;
+    } else if (variantIdx === 1) { // determined open-mouth sprint breath
+      bobY = 2.0 * env; mouthKind = 8; mouthAmt = 0.35 + 0.45 * env;
+    } else if (variantIdx === 2) { // sharp aerodynamic squint
+      lidTopL = lidTopR = 0.44; lidBotL = lidBotR = 0.32; browTiltL = browTiltR = 0.48;
+      mouthKind = 2;
+    } else if (variantIdx === 3) { // cocky speed smirk
+      roll = -0.08 * env; yaw = 0.16 * env; mouthKind = 1; mouthAmt = 0.6 + 0.35 * env;
+    } else { // quick shoulder-check glance
+      yaw = -0.44 * env; gazeX = -0.9 * env; roll = 0.06 * env; mouthKind = 2;
+    }
+  } else if (stateIdx === 9) { // RELOAD / TACTICAL FOCUS (5 new player faces!)
+    pitch = 0.22; browTiltL = browTiltR = 0.42; browY = 1.8;
+    if (variantIdx === 0) { // mag-check downward glance + concentration tongue bite
+      pitch = 0.22 + 0.18 * env; bobY = 2.0 * env; gazeY = 0.78 * env;
+      lidTopL = lidTopR = 0.38; mouthKind = 11; mouthAmt = 0.55 + 0.45 * env;
+    } else if (variantIdx === 1) { // one-eye sniper dead-eye squint
+      yaw = 0.18 * env; roll = 0.06 * env; lidTopL = 0.94; lidTopR = 0.16;
+      browTiltL = 0.62; browTiltR = 0.72; mouthKind = 2;
+    } else if (variantIdx === 2) { // chamber-rack chin snap + tight grit
+      pitch = 0.26 - 0.38 * env; bobY = -2.2 * env;
+      browTiltL = browTiltR = 0.58; mouthKind = 5; mouthAmt = 0.65 * env;
+    } else if (variantIdx === 3) { // bow-draw breath hold + corner tongue
+      yaw = -0.28 * env; gazeX = -0.65 * env; lidTopL = lidTopR = 0.34;
+      lidBotL = lidBotR = 0.26; mouthKind = 11; mouthAmt = 0.7;
+    } else { // tactical perimeter scan while seating mag
+      yaw = (frameIdx === 1 ? -0.34 : frameIdx === 2 ? 0.34 : 0);
+      gazeX = yaw * 2.1; gazeY = 0.45; mouthKind = 3; mouthAmt = 0.6;
+    }
+  } else if (stateIdx === 10) { // STUNNED / DAZED (5 player faces)
+    dizzyEyes = true; browTiltL = -0.28; browTiltR = 0.28; browY = -2.5;
+    if (variantIdx === 0) { // spiral-eye head wobble + wavy daze mouth
+      yaw = (frameIdx === 1 ? -0.28 : frameIdx === 2 ? 0.28 : 0);
+      roll = (frameIdx === 1 ? -0.18 : frameIdx === 2 ? 0.18 : 0.05);
+      bobY = 2.4 * env; mouthKind = 12; mouthAmt = 0.65 + 0.35 * env;
+    } else if (variantIdx === 1) { // knockout chin-drop + tongue out
+      pitch = 0.26 * env; roll = -0.14 * env; bobY = 3.0 * env;
+      mouthKind = 11; mouthAmt = 0.8 + 0.2 * env;
+    } else if (variantIdx === 2) { // concussed backward sway + slack O-gasp
+      pitch = -0.26 * env; roll = 0.16 * env; bobY = -2.2 * env;
+      mouthKind = 4; mouthAmt = 0.55 + 0.35 * env;
+    } else if (variantIdx === 3) { // bell-rung shake off
+      dizzyEyes = frameIdx !== 3; winceEyes = frameIdx === 3;
+      yaw = (frameIdx & 1 ? -0.36 : 0.36) * env; mouthKind = 12; mouthAmt = 0.8;
+    } else { // groggy cross-eyed blink recovery
+      dizzyEyes = frameIdx === 1 || frameIdx === 2;
+      lidTopL = 0.62; lidTopR = 0.22; gazeX = isFinite(env) ? 0.45 : 0;
+      roll = -0.12 * env; mouthKind = 12; mouthAmt = 0.5;
+    }
+  } else if (stateIdx === 11) { // HEAL / SHIELD SURGE (5 new player faces!)
+    browY = -1.8; browTiltL = browTiltR = -0.15;
+    if (variantIdx === 0) { // deep soothing closed-eye recovery breath
+      pitch = -0.16 * env; bobY = -2.0 * env; lidTopL = lidTopR = 0.94;
+      mouthKind = 9; mouthAmt = 0.35 + 0.45 * env;
+    } else if (variantIdx === 1) { // energized second-wind grin
+      bobY = -2.2 * env; roll = -0.06 * env; lidTopL = lidTopR = 0.12;
+      mouthKind = 10; mouthAmt = 0.5 + 0.45 * env;
+    } else if (variantIdx === 2) { // shield-charge confident brow raise + smirk
+      yaw = 0.22 * env; browTiltL = -0.34 * env; browTiltR = 0.14 * env;
+      mouthKind = 1; mouthAmt = 0.65 + 0.35 * env;
+    } else if (variantIdx === 3) { // neck-roll tension release
+      roll = (frameIdx === 1 ? -0.16 : frameIdx === 2 ? 0.16 : 0);
+      lidTopL = lidTopR = 0.45 * env; mouthKind = 0;
+    } else { // fresh vitality wink
+      lidTopL = 0.95 * env + 0.12 * (1 - env); lidTopR = 0.12;
+      roll = 0.08 * env; mouthKind = 10; mouthAmt = 0.45 + 0.35 * env;
+    }
+  } else if (stateIdx === 12) { // TAKEDOWN / SILENT EXECUTION (5 player faces)
+    pitch = 0.22; browTiltL = browTiltR = 0.72; browY = 3.2;
+    lidTopL = lidTopR = 0.36; lidBotL = lidBotR = 0.28;
+    if (variantIdx === 0) { // cold predator lock-on + lethal smirk
+      pitch = 0.24 + 0.12 * env; bobY = 1.6 * env;
+      mouthKind = 1; mouthAmt = 0.7 + 0.3 * env;
+    } else if (variantIdx === 1) { // shadow-hooded execution slash lunge
+      yaw = -0.26 * env; roll = -0.12 * env; bobY = -2.0 * env;
+      mouthKind = 5; mouthAmt = 0.6 + 0.4 * env;
+    } else if (variantIdx === 2) { // ghost-step side-eye + silent shush pucker
+      yaw = 0.34 * env; gazeX = -0.82 * env; mouthKind = 9; mouthAmt = 0.35;
+    } else if (variantIdx === 3) { // ruthless one-eye assassin glare
+      lidTopL = 0.94; lidTopR = 0.20; browTiltL = 0.62; browTiltR = 0.82;
+      mouthKind = 2;
+    } else { // feral ambush fang grin
+      pitch = 0.18 + 0.1 * env; browTiltL = browTiltR = 0.78;
+      mouthKind = 10; mouthAmt = 0.55 + 0.4 * env;
+    }
+  } else if (stateIdx === 13) { // DEADEYE / PRECISION HEAD-AIM LOCK (5 new player faces!)
+    pitch = 0.14; browTiltL = 0.55; browTiltR = 0.74; browY = 2.6;
+    if (variantIdx === 0) { // left eye clamped shut, right eye reticle lock
+      lidTopL = 0.96; lidTopR = 0.12; lidBotR = 0.26;
+      yaw = 0.16 * env; mouthKind = 2;
+    } else if (variantIdx === 1) { // marksman breath-hold tongue bite
+      lidTopL = 0.95; lidTopR = 0.14; pitch = 0.18 + 0.08 * env;
+      mouthKind = 11; mouthAmt = 0.55 + 0.35 * env;
+    } else if (variantIdx === 2) { // dual-eye narrow laser lock + cold smirk
+      lidTopL = lidTopR = 0.42; lidBotL = lidBotR = 0.34;
+      browTiltL = browTiltR = 0.72; mouthKind = 1; mouthAmt = 0.65 + 0.3 * env;
+    } else if (variantIdx === 3) { // recoil recovery re-center snap
+      pitch = 0.14 - 0.22 * env; bobY = -1.8 * env;
+      lidTopL = 0.94; lidTopR = 0.10; mouthKind = 5; mouthAmt = 0.45;
+    } else { // quick windage target lead tracking
+      yaw = (frameIdx === 1 ? -0.24 : frameIdx === 2 ? 0.24 : 0);
+      gazeX = yaw * 1.8; lidTopL = 0.94; lidTopR = 0.14; mouthKind = 3; mouthAmt = 0.5;
+    }
+  } else if (stateIdx === 14) { // RAMPAGE / UNSTOPPABLE KILLSTREAK (5 player faces)
+    pitch = 0.10; browTiltL = browTiltR = 0.85; browY = 3.4; muzzleGlow = 0.45 + 0.45 * env;
+    lidTopL = lidTopR = 0.12; lidBotL = lidBotR = 0.18;
+    if (variantIdx === 0) { // berserker battle roar
+      pitch = -0.14 * env; bobY = -2.2 * env;
+      mouthKind = 6; mouthAmt = 0.8 + 0.2 * env;
+    } else if (variantIdx === 1) { // unhinged rampage manic grin
+      roll = (frameIdx & 1 ? -0.10 : 0.10) * env; bobY = 1.6 * env;
+      mouthKind = 10; mouthAmt = 0.85 + 0.15 * env;
+    } else if (variantIdx === 2) { // Terminator lock-on scowl
+      pitch = 0.22 + 0.08 * env; lidTopL = lidTopR = 0.32;
+      mouthKind = 5; mouthAmt = 0.8 + 0.2 * env;
+    } else if (variantIdx === 3) { // grenade-cook mad smirk + eyebrow arch
+      browTiltL = 0.88; browTiltR = -0.35 * env; roll = -0.12 * env;
+      mouthKind = 1; mouthAmt = 0.95;
+    } else { // war-cry head shake
+      yaw = (frameIdx === 1 ? -0.28 : frameIdx === 2 ? 0.28 : 0);
+      mouthKind = 6; mouthAmt = 0.75 + 0.25 * env;
+    }
+  } else if (stateIdx === 15) { // BOXING / 8OZ RING BRAWLER (5 new player faces!)
+    pitch = 0.20; browTiltL = browTiltR = 0.72; browY = 2.8;
+    lidTopL = lidTopR = 0.28; lidBotL = lidBotR = 0.22;
+    mouthKind = 13; mouthAmt = 0.65; // protective mouthguard clench
+    if (variantIdx === 0) { // peek-a-boo guard bob & weave
+      bobY = (frameIdx === 1 ? 2.4 : frameIdx === 2 ? -1.8 : 0.8) * env;
+      roll = (frameIdx === 1 ? -0.09 : frameIdx === 2 ? 0.09 : 0);
+      mouthKind = 13; mouthAmt = 0.65 + 0.3 * env;
+    } else if (variantIdx === 1) { // left slip & counter hook lunge
+      yaw = -0.34 * env; roll = -0.15 * env; pitch = 0.22 + 0.08 * env;
+      gazeX = 0.68 * env; mouthKind = 13; mouthAmt = 0.85;
+    } else if (variantIdx === 2) { // right slip & uppercut grit + flying sweat
+      yaw = 0.34 * env; roll = 0.15 * env; bobY = -2.2 * env;
+      gazeX = -0.68 * env; sweatT = 0.35 + 0.6 * env; mouthKind = 13; mouthAmt = 0.9;
+    } else if (variantIdx === 3) { // clinch snarl & mouthguard bite
+      pitch = 0.26 + 0.10 * env; browTiltL = browTiltR = 0.86;
+      lidTopL = lidTopR = 0.18; mouthKind = 13; mouthAmt = 0.95;
+    } else { // corner breather / ring-steam exhale
+      pitch = 0.08 - 0.12 * env; lidTopL = lidTopR = 0.46;
+      mouthKind = 9; mouthAmt = 0.55 + 0.35 * env;
+    }
+  } else if (stateIdx === 16) { // MOUNTED / HORSEBACK FRONTIER OUTRIDER (5 player faces)
+    pitch = 0.08; browTiltL = browTiltR = 0.32; browY = 1.4;
+    lidTopL = lidTopR = 0.26; lidBotL = lidBotR = 0.18;
+    bobY = (frameIdx === 1 ? -2.4 : frameIdx === 2 ? 1.8 : frameIdx === 3 ? -1.2 : 0);
+    if (variantIdx === 0) { // saddle canter bounce & trail squint
+      lidTopL = lidTopR = 0.36; mouthKind = 1; mouthAmt = 0.55 + 0.35 * env;
+    } else if (variantIdx === 1) { // left flank outrider scan
+      yaw = -0.40 * env; roll = -0.06 * env; gazeX = -0.88 * env;
+      browTiltL = -0.22 * env; mouthKind = 1; mouthAmt = 0.65;
+    } else if (variantIdx === 2) { // right flank saddle check
+      yaw = 0.40 * env; roll = 0.06 * env; gazeX = 0.88 * env;
+      browTiltL = browTiltR = 0.48; mouthKind = 2;
+    } else if (variantIdx === 3) { // full-gallop spur charge war-cry
+      pitch = 0.18 + 0.10 * env; browTiltL = browTiltR = 0.64;
+      mouthKind = 10; mouthAmt = 0.75 + 0.25 * env;
+    } else { // rein-pull dust squint & grit
+      pitch = 0.16 * env; lidTopL = lidTopR = 0.48; lidBotL = lidBotR = 0.32;
+      mouthKind = 5; mouthAmt = 0.55 + 0.3 * env;
+    }
+  } else if (stateIdx === 17) { // EXCAVATE / TRENCH SAPPER & TUNNEL DIGGER (5 new player faces!)
+    pitch = 0.18; browTiltL = browTiltR = 0.54; browY = 2.2;
+    lidTopL = lidTopR = 0.30; lidBotL = lidBotR = 0.22;
+    if (variantIdx === 0) { // spade drive & dirt toss heave
+      pitch = 0.18 + 0.18 * env; bobY = 2.6 * env;
+      mouthKind = 5; mouthAmt = 0.65 + 0.35 * env;
+    } else if (variantIdx === 1) { // tunnel periscope left overhead peek
+      yaw = -0.35 * env; pitch = -0.14 * env; gazeX = -0.78 * env; gazeY = -0.68 * env;
+      lidTopL = lidTopR = 0.16; mouthKind = 2;
+    } else if (variantIdx === 2) { // tunnel periscope right overhead peek
+      yaw = 0.35 * env; pitch = -0.14 * env; gazeX = 0.78 * env; gazeY = -0.68 * env;
+      lidTopL = lidTopR = 0.16; mouthKind = 3; mouthAmt = 0.55;
+    } else if (variantIdx === 3) { // bedrock leverage grit + temple sweat
+      pitch = 0.24 * env; roll = -0.09 * env; sweatT = 0.35 + 0.6 * env;
+      browTiltL = browTiltR = 0.78; mouthKind = 6; mouthAmt = 0.85;
+    } else { // breach mantle upward climb smirk
+      pitch = -0.18 * env; bobY = -2.4 * env; browTiltL = -0.22 * env;
+      mouthKind = 1; mouthAmt = 0.75 + 0.25 * env;
+    }
+  } else { // DREAD / DARCHON COMMS INTERFERENCE & SHIELD-BREAK OVERLOAD (5 new player faces!)
+    lidTopL = lidTopR = 0.04; lidBotL = lidBotR = 0.0;
+    browTiltL = browTiltR = -0.28; browY = -4.2;
+    if (variantIdx === 0) { // Darchon comms cold stare + sweat bead
+      sweatT = 0.4 + 0.55 * env; mouthKind = 2;
+    } else if (variantIdx === 1) { // hologram static glitch recoil
+      yaw = (frameIdx & 1 ? -0.22 : 0.22) * env; roll = -0.08 * env;
+      browTiltL = browTiltR = 0.42; mouthKind = 5; mouthAmt = 0.65;
+    } else if (variantIdx === 2) { // defiant jaw clench against transmission
+      pitch = 0.20 + 0.08 * env; browTiltL = browTiltR = 0.76; browY = 2.6;
+      lidTopL = lidTopR = 0.32; mouthKind = 6; mouthAmt = 0.75 + 0.25 * env;
+    } else if (variantIdx === 3) { // rapid perimeter ambush eye dart
+      gazeX = (frameIdx === 1 ? -0.92 : frameIdx === 2 ? 0.92 : 0);
+      yaw = gazeX * 0.25; mouthKind = 4; mouthAmt = 0.55;
+    } else { // shield-break electric arc wince
+      winceEyes = frameIdx === 1 || frameIdx === 2;
+      roll = (frameIdx & 1 ? -0.14 : 0.14) * env; mouthKind = 7; mouthAmt = 0.75;
     }
   }
 
@@ -71597,6 +71925,25 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   const drawEye = (ex, isLeft, topLid, botLid) => {
     const ew = (isLeft ? (yaw > 0 ? 6.6 : 5.9) : (yaw < 0 ? 6.6 : 5.9)) * faceScaleX;
     const eh = stateIdx === 3 ? 6.8 : 5.4;
+    if (dizzyEyes) {
+      g.save();
+      g.beginPath(); g.ellipse(ex, eyeY, ew, eh, 0, 0, Math.PI * 2);
+      g.fillStyle = '#fcfbfa'; g.fill(); g.clip();
+      g.strokeStyle = '#11161d'; g.lineWidth = 1.9; g.lineCap = 'round';
+      const spin = (frameIdx * 1.57) * (isLeft ? 1 : -1);
+      g.beginPath();
+      for (let t = 0; t <= 12; t++) {
+        const a = spin + t * 0.72;
+        const r = (t / 12) * (ew * 0.78);
+        const sx = ex + Math.cos(a) * r, sy = eyeY + Math.sin(a) * r * 0.85;
+        if (t === 0) g.moveTo(sx, sy); else g.lineTo(sx, sy);
+      }
+      g.stroke();
+      g.restore();
+      g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      g.beginPath(); g.ellipse(ex, eyeY, ew, eh, 0, 0, Math.PI * 2); g.stroke();
+      return;
+    }
     if (winceEyes) {
       // Tightly slammed >< impact wince
       g.strokeStyle = '#0d1218';
@@ -71639,10 +71986,20 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     const px = ex + gazeX * (ew * 0.48);
     const py = eyeY + gazeY * (eh * 0.42);
     const pr = stateIdx === 3 ? 2.5 : stateIdx === 4 ? 3.2 : 3.4;
-    g.fillStyle = '#11161d';
+    g.fillStyle = stateIdx === 12 ? '#00e5ff' : stateIdx === 13 ? '#ff2a6d' : stateIdx === 14 ? '#ffb700' : '#11161d';
     g.beginPath();
     g.arc(px, py, pr, 0, Math.PI * 2);
     g.fill();
+    if (stateIdx === 12 || stateIdx === 14) {
+      g.fillStyle = stateIdx === 14 ? '#ff2a00' : '#071218';
+      g.beginPath(); g.arc(px, py, pr * 0.48, 0, Math.PI * 2); g.fill();
+    } else if (stateIdx === 13) {
+      g.strokeStyle = '#ffffff'; g.lineWidth = 1.0;
+      g.beginPath();
+      g.moveTo(px - pr - 1.5, py); g.lineTo(px + pr + 1.5, py);
+      g.moveTo(px, py - pr - 1.5); g.lineTo(px, py + pr + 1.5);
+      g.stroke();
+    }
     // Specular catchlight dot
     g.fillStyle = '#ffffff';
     g.beginPath();
@@ -71775,6 +72132,52 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     g.fillRect(mx - mw + 2, my - mh * 0.4, mw * 2 - 4, 2.6);
     hudHeadRoundedRectPath(g, mx - mw, my - mh * 0.45, mw * 2, mh * 1.3, 4);
     g.stroke();
+  } else if (mouthKind === 9) { // cool whistle / focused o-pucker
+    const mw = (3.4 + 1.0 * mouthAmt) * faceScaleX;
+    const mh = 3.0 + 1.0 * mouthAmt;
+    g.fillStyle = '#2d0c10';
+    g.beginPath();
+    g.ellipse(mx + 1.6 * faceScaleX, my + 0.8, mw, mh, 0, 0, Math.PI * 2);
+    g.fill(); g.stroke();
+  } else if (mouthKind === 11) { // concentration / dazed corner tongue bite
+    g.beginPath();
+    g.moveTo(mx - 6.2 * faceScaleX, my + 0.5);
+    g.lineTo(mx + 6.2 * faceScaleX, my + 0.5);
+    g.stroke();
+    g.fillStyle = '#f26d7d';
+    g.beginPath();
+    g.ellipse(mx + 2.4 * faceScaleX, my + 2.6, 3.2 * faceScaleX, 2.4 + mouthAmt * 1.2, 0.15, 0, Math.PI * 2);
+    g.fill(); g.stroke();
+  } else if (mouthKind === 12) { // wavy stunned / concussed mouth
+    const mw = 6.8 * faceScaleX;
+    g.beginPath();
+    g.moveTo(mx - mw, my + 0.8);
+    g.bezierCurveTo(mx - mw * 0.35, my - 2.6, mx + mw * 0.35, my + 4.0, mx + mw, my - 0.6);
+    g.stroke();
+  } else if (mouthKind === 13) { // boxing protective cyan-white rubber mouthguard clench
+    const mw = (8.6 + 1.8 * mouthAmt) * faceScaleX;
+    const mh = 3.6 + 1.4 * mouthAmt;
+    g.fillStyle = '#38d4ff';
+    hudHeadRoundedRectPath(g, mx - mw, my - mh * 0.6, mw * 2, mh * 1.38, 3.2);
+    g.fill(); g.stroke();
+    g.fillStyle = '#e8fbff';
+    g.fillRect(mx - mw + 2, my - mh * 0.42, mw * 2 - 4, mh * 0.52);
+    g.lineWidth = 1.2;
+    g.beginPath();
+    g.moveTo(mx - mw + 1.5, my + mh * 0.15);
+    g.lineTo(mx + mw - 1.5, my + mh * 0.15);
+    g.stroke();
+  } else if (mouthKind === 10) { // big hyped victory toothy grin
+    const mw = (9.2 + 2.2 * mouthAmt) * faceScaleX;
+    const mh = 5.4 + 2.8 * mouthAmt;
+    g.fillStyle = '#f8f5ef';
+    g.beginPath();
+    g.moveTo(mx - mw, my - 1.4);
+    g.quadraticCurveTo(mx, my - 0.2, mx + mw, my - 1.4);
+    g.quadraticCurveTo(mx + mw * 0.72, my + mh, mx, my + mh);
+    g.quadraticCurveTo(mx - mw * 0.72, my + mh, mx - mw, my - 1.4);
+    g.closePath();
+    g.fill(); g.stroke();
   } else { // critical panting breath
     const mw = (6.6 + 1.8 * mouthAmt) * faceScaleX;
     const mh = 2.8 + 3.2 * mouthAmt;
@@ -71793,6 +72196,275 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   g.strokeStyle = '#0d1218';
   g.lineWidth = 3.2;
   g.stroke();
+
+  // Orbiting golden stun stars above head in STUNNED state
+  if (stateIdx === 10) {
+    for (let k = 0; k < 3; k++) {
+      const a = (frameIdx * 0.55) + k * 2.094;
+      const sx = Math.cos(a) * 26;
+      const sy = -25 + Math.sin(a) * 5.5;
+      g.fillStyle = k === 1 ? '#fff4a8' : '#ffd43b';
+      g.strokeStyle = '#0d1218';
+      g.lineWidth = 1.4;
+      g.beginPath();
+      g.moveTo(sx, sy - 4.5); g.lineTo(sx + 1.4, sy - 1.4);
+      g.lineTo(sx + 4.5, sy); g.lineTo(sx + 1.4, sy + 1.4);
+      g.lineTo(sx, sy + 4.5); g.lineTo(sx - 1.4, sy + 1.4);
+      g.lineTo(sx - 4.5, sy); g.lineTo(sx - 1.4, sy - 1.4);
+      g.closePath();
+      g.fill(); g.stroke();
+    }
+  }
+
+  // DEADEYE holographic crimson reticle ring over aiming eye
+  if (stateIdx === 13) {
+    const rx = fx + eyeSep, ry = eyeY;
+    g.save();
+    g.strokeStyle = 'rgba(255, 42, 109, 0.85)';
+    g.lineWidth = 1.5;
+    g.beginPath(); g.arc(rx, ry, 10.5, 0, Math.PI * 2); g.stroke();
+    for (let a = 0; a < 4; a++) {
+      const ang = a * Math.PI * 0.5 + (frameIdx * 0.22);
+      g.beginPath();
+      g.moveTo(rx + Math.cos(ang) * 7.5, ry + Math.sin(ang) * 7.5);
+      g.lineTo(rx + Math.cos(ang) * 13.0, ry + Math.sin(ang) * 13.0);
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  // RAMPAGE pulsing forehead anger vein & rising golden embers
+  if (stateIdx === 14) {
+    const vx = -14 + yaw * 6, vy = -17 + pitch * 4;
+    g.strokeStyle = '#b81d2a'; g.lineWidth = 1.8; g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(vx - 3.5, vy - 2); g.quadraticCurveTo(vx - 0.5, vy - 0.5, vx - 3.5, vy + 2.5);
+    g.moveTo(vx + 3.5, vy - 2); g.quadraticCurveTo(vx + 0.5, vy - 0.5, vx + 3.5, vy + 2.5);
+    g.stroke();
+    const ePos = [[-29, 4], [29, -4], [-24, -24], [25, -22]];
+    for (let k = 0; k < 4; k++) {
+      const ex0 = ePos[k][0], ey0 = ePos[k][1] - ((frameIdx + k) % 4) * 3.0;
+      g.fillStyle = (k & 1) ? '#ffe066' : '#ff6b18';
+      g.beginPath(); g.arc(ex0, ey0, 2.4, 0, Math.PI * 2); g.fill();
+    }
+  }
+
+  // BOXING crimson fighter sweatband, flying ring sweat/steam & 3D 8oz leather boxing gloves in guard
+  if (stateIdx === 15) {
+    // Forehead crimson fighter headband with gold stripe
+    g.save();
+    g.fillStyle = '#c81e1c'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+    g.beginPath();
+    g.moveTo(-headR + 1, -15);
+    g.quadraticCurveTo(yaw * 6, -11, headR - 1, -15);
+    g.lineTo(headR - 3, -23);
+    g.quadraticCurveTo(yaw * 6, -19, -headR + 3, -23);
+    g.closePath();
+    g.fill(); g.stroke();
+    g.fillStyle = '#f4c430';
+    g.fillRect(-14 + yaw * 5, -19.5, 28, 2.2);
+    // Side headband knot tails
+    const kx = yaw >= 0 ? -headR - 1 : headR + 1;
+    const kDir = yaw >= 0 ? -1 : 1;
+    g.fillStyle = '#a81614';
+    g.beginPath();
+    g.moveTo(kx, -18);
+    g.lineTo(kx + kDir * 10, -14 - env * 3);
+    g.lineTo(kx + kDir * 8, -9 - env * 2);
+    g.closePath(); g.fill(); g.stroke();
+    // 3D 8oz Crimson Leather Boxing Gloves raised in Peek-a-Boo Guard framing the lower chin/cheeks
+    const drawBoxingGlove = (gx, gy, sc, isLeft) => {
+      g.save();
+      g.translate(gx, gy);
+      g.scale(sc * (isLeft ? 1 : -1), sc);
+      // White wrist tape cuff
+      g.fillStyle = '#f2ede4'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+      hudHeadRoundedRectPath(g, -9, 9, 18, 9, 2.5);
+      g.fill(); g.stroke();
+      // Main padded 8oz crimson leather glove dome
+      const gg = g.createRadialGradient(-3, -4, 2, 0, 0, 16);
+      gg.addColorStop(0, '#ff5c52');
+      gg.addColorStop(0.55, '#c81e1a');
+      gg.addColorStop(1, '#780e0c');
+      g.fillStyle = gg;
+      g.beginPath();
+      g.moveTo(-13, 8);
+      g.quadraticCurveTo(-15, -9, -2, -12);
+      g.quadraticCurveTo(13, -12, 13, 2);
+      g.quadraticCurveTo(13, 11, -13, 8);
+      g.closePath();
+      g.fill(); g.stroke();
+      // Curled inner thumb bolster
+      g.fillStyle = '#a41612';
+      g.beginPath();
+      g.ellipse(8, 2, 5.5, 7.2, -0.25, 0, Math.PI * 2);
+      g.fill(); g.stroke();
+      // Specular leather knuckle highlight
+      g.fillStyle = 'rgba(255,240,235,0.45)';
+      g.beginPath();
+      g.ellipse(-3, -6, 6.2, 2.6, -0.2, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    };
+    const lPunch = variantIdx === 1 ? env * 6 : 0;
+    const rPunch = variantIdx === 2 ? env * 6 : 0;
+    const dropY = variantIdx === 4 ? 7 : 0;
+    drawBoxingGlove(-24 + yaw * 6 - lPunch * 0.4, 27 + dropY - lPunch, 0.92 + (variantIdx === 1 ? env * 0.14 : 0), true);
+    drawBoxingGlove(24 + yaw * 6 + rPunch * 0.4, 27 + dropY - rPunch, 0.92 + (variantIdx === 2 ? env * 0.14 : 0), false);
+    // Kinetic golden punch-streak arc or corner breath steam
+    if (variantIdx === 1 || variantIdx === 2) {
+      const sDir = variantIdx === 1 ? -1 : 1;
+      g.strokeStyle = 'rgba(255, 214, 72, 0.85)'; g.lineWidth = 2.2; g.lineCap = 'round';
+      g.beginPath();
+      g.arc(sDir * 14, 16, 22, sDir < 0 ? -2.6 : -0.5, sDir < 0 ? -1.4 : -1.7, sDir > 0);
+      g.stroke();
+    } else if (variantIdx === 4) {
+      g.fillStyle = 'rgba(225, 245, 255, 0.48)';
+      for (let k = 0; k < 2; k++) {
+        const bx = mx + (k === 0 ? -6 : 6), by = my + 2 - ((frameIdx + k) % 4) * 3.2;
+        g.beginPath(); g.arc(bx, by, 2.8 + k * 1.1, 0, Math.PI * 2); g.fill();
+      }
+    }
+    g.restore();
+  }
+
+  // MOUNTED frontier horseback rider Stetson hat, neck bandana & gallop wind-stream streaks
+  if (stateIdx === 16) {
+    g.save();
+    // Crimson neck bandana above shirt collar
+    g.fillStyle = '#a82020'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+    g.beginPath();
+    g.moveTo(-18, 28);
+    g.quadraticCurveTo(yaw * 5, 32, 18, 28);
+    g.lineTo(0, 41);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Sculpted 3D Frontier Outrider Stetson Hat (curved brim + pinched cattleman crown + brass buckle band)
+    const brimY = -17 + pitch * 3;
+    g.fillStyle = '#5c3e26'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.5;
+    g.beginPath();
+    g.ellipse(yaw * 4, brimY, 45, 10.5, 0, 0, Math.PI * 2);
+    g.fill(); g.stroke();
+    g.beginPath();
+    g.moveTo(-26 + yaw * 4, brimY - 1);
+    g.quadraticCurveTo(-24 + yaw * 4, brimY - 23, -8 + yaw * 4, brimY - 20);
+    g.quadraticCurveTo(yaw * 4, brimY - 16, 8 + yaw * 4, brimY - 20);
+    g.quadraticCurveTo(24 + yaw * 4, brimY - 23, 26 + yaw * 4, brimY - 1);
+    g.quadraticCurveTo(yaw * 4, brimY + 4, -26 + yaw * 4, brimY - 1);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Leather hatband + gold buckle
+    g.fillStyle = '#2a1a10';
+    g.fillRect(-24 + yaw * 4, brimY - 6, 48, 4.5);
+    g.fillStyle = '#f4c430';
+    g.fillRect(-4 + yaw * 5, brimY - 6.5, 8, 5.2);
+    // Gallop wind-stream streaks whipping across the medallion
+    g.strokeStyle = 'rgba(255, 236, 185, 0.55)'; g.lineWidth = 1.8; g.lineCap = 'round';
+    const wShift = (frameIdx % 4) * 3.5;
+    g.beginPath();
+    g.moveTo(-46 + wShift, -4); g.lineTo(-32 + wShift, -4);
+    g.moveTo(30 + wShift * 0.7, 8); g.lineTo(45 + wShift * 0.7, 8);
+    g.stroke();
+    g.restore();
+  }
+
+  // EXCAVATE steel-reinforced trench sapper hardhat, glowing carbide headlamp, cheek dirt smudges & flying earth clods
+  if (stateIdx === 17) {
+    g.save();
+    // Subterranean soil smudge marks on cheeks
+    g.fillStyle = 'rgba(78, 52, 32, 0.46)';
+    g.beginPath();
+    g.ellipse(-15 + yaw * 6, 9 + pitch * 4, 6.8, 3.6, 0.22, 0, Math.PI * 2);
+    g.ellipse(14 + yaw * 6, 11 + pitch * 4, 5.8, 3.2, -0.18, 0, Math.PI * 2);
+    g.fill();
+    // 3D Amber-Gold Trench Sapper Hardhat with front brim & steel crown rib
+    const brimY = -16 + pitch * 3;
+    g.fillStyle = '#c88c20'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+    g.beginPath();
+    g.ellipse(yaw * 4, brimY, 39, 9.2, 0, 0, Math.PI * 2);
+    g.fill(); g.stroke();
+    const hg = g.createLinearGradient(-22, brimY - 22, 22, brimY);
+    hg.addColorStop(0, '#ffd264');
+    hg.addColorStop(0.55, '#d49624');
+    hg.addColorStop(1, '#7c520c');
+    g.fillStyle = hg;
+    g.beginPath();
+    g.arc(yaw * 4, brimY - 1, 25.5, Math.PI, 0);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Dark steel reinforcement band + glowing carbide miner headlamp
+    g.fillStyle = '#262a30';
+    g.fillRect(-24 + yaw * 4, brimY - 6, 48, 4.6);
+    const lx = yaw * 8, ly = brimY - 10.5;
+    g.fillStyle = '#a89252'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+    g.beginPath(); g.arc(lx, ly, 6.4, 0, Math.PI * 2); g.fill(); g.stroke();
+    g.fillStyle = '#fff8b8';
+    g.beginPath(); g.arc(lx, ly, 3.8, 0, Math.PI * 2); g.fill();
+    // Flying excavated dirt clods & pebbles around the medallion
+    const clods = [[-33, 18], [32, 14], [-28, -4], [30, -8]];
+    for (let k = 0; k < 4; k++) {
+      const cx0 = clods[k][0], cy0 = clods[k][1] - ((frameIdx + k) % 4) * 3.5;
+      g.fillStyle = (k & 1) ? '#8c6238' : '#5c3e20';
+      g.strokeStyle = '#0d1218'; g.lineWidth = 1.2;
+      g.beginPath(); g.arc(cx0, cy0, 2.6 + (k & 1) * 0.8, 0, Math.PI * 2); g.fill(); g.stroke();
+    }
+    g.restore();
+  }
+
+  // DREAD Darchon holographic comms interference bars, cold cyan under-glow & electric shield-break arcs
+  if (stateIdx === 18) {
+    g.save();
+    // Cold cyan-violet holographic transmission under-glow on chin/cheeks
+    const hg = g.createRadialGradient(0, 24, 2, 0, 18, 34);
+    hg.addColorStop(0, 'rgba(0, 238, 255, 0.36)');
+    hg.addColorStop(0.6, 'rgba(200, 72, 255, 0.18)');
+    hg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    g.fillStyle = hg;
+    g.beginPath(); g.arc(0, 0, headR, 0, Math.PI * 2); g.fill();
+    // Cold sweat droplet on temple
+    const sx = -21 + yaw * 5, sy = -7 + (frameIdx % 4) * 2.4;
+    g.fillStyle = '#9ceeff'; g.strokeStyle = '#142c38'; g.lineWidth = 1.1;
+    g.beginPath();
+    g.moveTo(sx, sy - 4.2);
+    g.quadraticCurveTo(sx + 3.0, sy + 1, sx, sy + 3.4);
+    g.quadraticCurveTo(sx - 3.0, sy + 1, sx, sy - 4.2);
+    g.closePath(); g.fill(); g.stroke();
+    // Holographic cyan & magenta chromatic glitch ticks / lightning arcs
+    const gY = -18 + ((frameIdx * 11) % 34);
+    g.fillStyle = 'rgba(0, 240, 255, 0.55)';
+    g.fillRect(-38, gY, 16, 2.2);
+    g.fillStyle = 'rgba(255, 42, 140, 0.55)';
+    g.fillRect(22, -gY, 15, 2.2);
+    if (variantIdx === 4 || frameIdx === 2) {
+      g.strokeStyle = '#58f8ff'; g.lineWidth = 1.7; g.lineCap = 'round';
+      g.beginPath();
+      g.moveTo(-34, -14); g.lineTo(-27, -8); g.lineTo(-32, -3); g.lineTo(-24, 4);
+      g.moveTo(34, -10); g.lineTo(26, -4); g.lineTo(31, 2); g.lineTo(24, 9);
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  // Rising emerald recovery '+' crosses around head in HEAL state
+  if (stateIdx === 11) {
+    const cPos = [[-28, -6], [28, -12], [-22, -26]];
+    for (let k = 0; k < 3; k++) {
+      const cx0 = cPos[k][0];
+      const cy0 = cPos[k][1] - ((frameIdx + k) % 4) * 3.2;
+      g.fillStyle = k === 1 ? '#a8ffcf' : '#34f596';
+      g.strokeStyle = '#062012';
+      g.lineWidth = 1.3;
+      g.beginPath();
+      g.moveTo(cx0 - 1.6, cy0 - 4.8); g.lineTo(cx0 + 1.6, cy0 - 4.8);
+      g.lineTo(cx0 + 1.6, cy0 - 1.6); g.lineTo(cx0 + 4.8, cy0 - 1.6);
+      g.lineTo(cx0 + 4.8, cy0 + 1.6); g.lineTo(cx0 + 1.6, cy0 + 1.6);
+      g.lineTo(cx0 + 1.6, cy0 + 4.8); g.lineTo(cx0 - 1.6, cy0 + 4.8);
+      g.lineTo(cx0 - 1.6, cy0 + 1.6); g.lineTo(cx0 - 4.8, cy0 + 1.6);
+      g.lineTo(cx0 - 4.8, cy0 - 1.6); g.lineTo(cx0 - 1.6, cy0 - 1.6);
+      g.closePath();
+      g.fill(); g.stroke();
+    }
+  }
   g.restore(); // end head transform
 
   // Impact flash wash inside medallion during HURT peak
@@ -71877,7 +72549,7 @@ function buildHudHeadFallbackSheet() {
 // ============================================================================
 const HUD_ENEMY_HEAD_ANGLES = 8;
 const HUD_ENEMY_HEAD_STATES = 5;
-const HUD_ENEMY_HEAD_VARIANTS = 3;
+const HUD_ENEMY_HEAD_VARIANTS = 5;
 const HUD_ENEMY_STATE = {
   UNAWARE: 0,
   SUSPICIOUS: 1,
@@ -71917,17 +72589,104 @@ const HUD_ENEMY_PROFILES = {
   cowboy:         { shirt: '#9e7a54', shirtDk: '#684e34', shirtHi: '#c8a27a', head: 'stetson', hat: '#60482e', hatBand: '#2c1e14' },
   cowgirl:        { shirt: '#c49c76', shirtDk: '#8a6646', shirtHi: '#e6c29e', head: 'stetson', hat: '#7e603e', hatBand: '#3a2618', female: true, hair: '#683e22', hairHi: '#96603a', pony: true },
   cop:            { shirt: '#4a4e5c', shirtDk: '#2c303a', shirtHi: '#747a8c', head: 'cop_hat', hat: '#2e2c34', badge: '#d8be6a' },
-  thug:           { shirt: '#2e323c', shirtDk: '#181a20', shirtHi: '#505664', head: 'bare', collarTrim: '#b83232' }
+  police:         { shirt: '#1e3a6e', shirtDk: '#112244', shirtHi: '#3d64aa', head: 'cop_hat', hat: '#182848', hatBand: '#0c1628', badge: '#f4d458' },
+  thug:           { shirt: '#2e323c', shirtDk: '#181a20', shirtHi: '#505664', head: 'bare', collarTrim: '#b83232' },
+  nm0:            { shirt: '#526460', shirtDk: '#2c3836', shirtHi: '#7c928c', head: 'nm0_helmet', helm: '#54665f', helmDk: '#2d3934', helmHi: '#829a90', rim: '#1c2626' },
+  aerial_bomber:  { shirt: '#c25418', shirtDk: '#78300a', shirtHi: '#f08240', head: 'bomber_goggles', helm: '#3c424c', helmDk: '#20242c', helmHi: '#687280', goggleLens: '#ffb838', wildBrows: true },
+  aerial_tank:    { shirt: '#4e5462', shirtDk: '#282c36', shirtHi: '#7c8496', head: 'tank_helmet', helm: '#323846', helmDk: '#181c24', helmHi: '#626c82', visorCol: '#ff6438' },
+  occult_zombie:  { shirt: '#343a32', shirtDk: '#1c201b', shirtHi: '#525c4e', skin: '#8fa880', skinMid: '#6d8462', skinDk: '#45573e', skinHi: '#b4cc9e', head: 'zombie', eyeGlow: '#d8ff48' },
+  alien_gator:    { shirt: '#2a5834', shirtDk: '#18361f', shirtHi: '#4a8856', skin: '#3b8c42', skinMid: '#26662c', skinDk: '#153e1a', skinHi: '#76c86e', head: 'alien_gator', scaleCol: '#1f5224' },
+  bug:            { shirt: '#3d2438', shirtDk: '#22121f', shirtHi: '#643c5c', skin: '#442b42', skinMid: '#2e1b2d', skinDk: '#190e18', skinHi: '#745270', head: 'bug', eyeCol: '#ff5238' },
+  snail:          { shirt: '#8a623c', shirtDk: '#54381e', shirtHi: '#b88a5c', skin: '#c4b078', skinMid: '#9c8854', skinDk: '#685834', skinHi: '#e6d6a2', head: 'snail', shellCol: '#9a5e32' },
+  snail_hybrid:   { shirt: '#2d5c4e', shirtDk: '#18362e', shirtHi: '#4c8e7a', skin: '#58b46e', skinMid: '#3a864e', skinDk: '#205430', skinHi: '#92e2a0', head: 'snail_hybrid', shellCol: '#6e329a', eyeGlow: '#7eff9a' },
+  saucer:         { shirt: '#546474', shirtDk: '#2e3844', shirtHi: '#8498ac', skin: '#68b86a', skinMid: '#48904c', skinDk: '#2c6030', skinHi: '#a4e8a4', head: 'saucer_dome', domeCol: '#7ce8ff' },
+  saucer_red:     { shirt: '#7a262c', shirtDk: '#4a1216', shirtHi: '#b44850', skin: '#74c068', skinMid: '#4e9446', skinDk: '#2c6228', skinHi: '#b0ec9e', head: 'saucer_dome', domeCol: '#ff6e78' },
+  sia:            { shirt: '#1e222b', shirtDk: '#0f1218', shirtHi: '#3d4454', head: 'shades', collarTrim: '#58d8ff' },
+  farmer_m:       { shirt: '#3b6ca8', shirtDk: '#22446e', shirtHi: '#6698d4', head: 'straw_hat', hat: '#deb85c', hatBand: '#9c3628' },
+  farmer_f:       { shirt: '#c85a48', shirtDk: '#843428', shirtHi: '#f08c7a', head: 'straw_hat', hat: '#e4c26a', hatBand: '#3b6ca8', female: true, hair: '#8c4e24', hairHi: '#be7640', pony: true },
+  villager_m:     { shirt: '#6a8264', shirtDk: '#3e523a', shirtHi: '#94ae8e', head: 'bare' },
+  villager_f:     { shirt: '#9c68a8', shirtDk: '#643d6e', shirtHi: '#ca98d6', head: 'bare', female: true, hair: '#683e22', hairHi: '#96603a', pony: true },
+  frontier_f:     { shirt: '#b87654', shirtDk: '#784830', shirtHi: '#e2a482', head: 'bonnet', hat: '#ece2cf', hatBand: '#8c3b32', female: true, hair: '#5a361e', hairHi: '#8c5a38' },
+  gang_1:         { shirt: '#6b21a8', shirtDk: '#3b0764', shirtHi: '#9333ea', head: 'gang_bandana', bandCol: '#eab308', bandDk: '#a16207', collarTrim: '#facc15' },
+  gang_2:         { shirt: '#1c1f26', shirtDk: '#0b0d12', shirtHi: '#3c424f', skin: '#9a684a', skinMid: '#784d35', skinDk: '#523222', skinHi: '#be8a68', head: 'gang_bandana', bandCol: '#dc2626', bandDk: '#7f1d1d', collarTrim: '#ef4444' },
+  gang_3:         { shirt: '#4d6436', shirtDk: '#2e3e1e', shirtHi: '#749254', head: 'gang_bandana', bandCol: '#e5d8b8', bandDk: '#a89672', collarTrim: '#f5ebd0' },
+  dad:            { shirt: '#3a5a78', shirtDk: '#22384e', shirtHi: '#628ab0', head: 'dad_glasses', hair: '#747a82', hairHi: '#a6aeb8' },
+  city_citizen_m: { shirt: '#288ba3', shirtDk: '#175868', shirtHi: '#56b8d0', head: 'citizen_hair', hair: '#4c2d1e', hairHi: '#7a4d36' },
+  city_neutral_m: { shirt: '#bc523b', shirtDk: '#7a3020', shirtHi: '#e67c64', skin: '#b07953', skinMid: '#8e5d3b', skinDk: '#5e3b24', skinHi: '#d4a07a', head: 'beanie', hat: '#2c343e', hatBand: '#e4ab3b' },
+  cow:            { shirt: '#f4f0e6', shirtDk: '#c8c2b4', shirtHi: '#ffffff', skin: '#f4f0e6', skinMid: '#dcd6c8', skinDk: '#b4ae9e', skinHi: '#ffffff', head: 'cow', spotCol: '#2b2623', muzzleCol: '#f2b8ad' },
+  horse:          { shirt: '#8c5230', shirtDk: '#5c321a', shirtHi: '#b8744c', skin: '#8c5230', skinMid: '#6e3e22', skinDk: '#482612', skinHi: '#b8744c', head: 'horse', maneCol: '#2a180e', blazeCol: '#f5efe6' },
+  frontier_prospector: { shirt: '#a68f63', shirtDk: '#6c5b3b', shirtHi: '#cfc096', head: 'miner_cap', hat: '#77653e', hatBand: '#3a342c', beardCol: '#b8b2a2' },
+  frontier_ranchhand:  { shirt: '#a16345', shirtDk: '#6b3e28', shirtHi: '#cc8a68', head: 'straw_hat', hat: '#b29556', hatBand: '#9b3e2d', collarTrim: '#9b3e2d' },
+  frontier_trader:     { shirt: '#d0ba8b', shirtDk: '#8e7b54', shirtHi: '#eee0bc', head: 'trade_hat', hat: '#805230', hatBand: '#492b1e' },
+  frontier_smith:      { shirt: '#637377', shirtDk: '#3b4649', shirtHi: '#8fa2a6', skin: '#c48c64', skinMid: '#a06c48', skinDk: '#6e462c', skinHi: '#e2b28c', head: 'work_wrap', bandCol: '#82352a', beardCol: '#38261c' },
+  frontier_traveler:   { shirt: '#89977c', shirtDk: '#55604b', shirtHi: '#b2c2a4', head: 'travel_hat', hat: '#887551', hatBand: '#3a4a3e' },
+  frontier_marshal:    { shirt: '#3b3530', shirtDk: '#1e1b18', shirtHi: '#625850', head: 'stetson', hat: '#4a3623', hatBand: '#8c2820', badge: '#ffd448', mustacheCol: '#4a3222' },
+  nm0_scientist:       { shirt: '#ecf0f2', shirtDk: '#aeb8c0', shirtHi: '#ffffff', head: 'lab_goggles', goggleLens: '#5ce6c4', collarTrim: '#3a4452' },
+  city_boxer:          { shirt: '#b82832', shirtDk: '#74141c', shirtHi: '#e8525c', skin: '#c28c62', skinMid: '#9e6a44', skinDk: '#6c4428', skinHi: '#e4b48c', head: 'boxer_headgear', helm: '#c8242e', helmDk: '#7c1218', helmHi: '#f45c64' },
+  mae_barkeep:         { shirt: '#8c3828', shirtDk: '#541e14', shirtHi: '#b85642', head: 'bartender_hair', hair: '#3e2618', hairHi: '#6e462c', mustacheCol: '#3e2618', collarTrim: '#f2eadc' },
+  boxing_trainer:      { shirt: '#34484f', shirtDk: '#1e2c30', shirtHi: '#56727c', head: 'trainer_cap', hat: '#26343a', hatBand: '#e2b848', hair: '#787e86', collarTrim: '#e2e8f0' },
+  iron_jack:           { shirt: '#3a2420', shirtDk: '#1e1210', shirtHi: '#62403a', skin: '#c8926c', skinMid: '#a4704c', skinDk: '#70482e', skinHi: '#e6b490', head: 'boss_brawler', hat: '#1e1a1a', hatBand: '#b82420', eyepath: true, scar: true, wildBrows: true },
+  big_hank:            { shirt: '#4e2e24', shirtDk: '#2c1812', shirtHi: '#784c3e', skin: '#be8660', skinMid: '#9a6442', skinDk: '#683e26', skinHi: '#dea882', head: 'bandit_hat', hat: '#281e1c', hatBand: '#941c18', beardCol: '#2a1c16', cigar: true, wildBrows: true },
+  quickhand_reed:      { shirt: '#2b2628', shirtDk: '#141112', shirtHi: '#4c4448', skin: '#d6a27c', skinMid: '#b4805c', skinDk: '#80543a', skinHi: '#f2c4a0', head: 'stetson', hat: '#1c181a', hatBand: '#d4af37',mustacheCol: '#241c18', cigar: true, scar: true },
+  darchon:             { shirt: '#1c1e24', shirtDk: '#0b0c10', shirtHi: '#3c404a', skin: '#676058', skinMid: '#4c4640', skinDk: '#262320', skinHi: '#8a8278', head: 'darchon', hair: '#4a5058', hairDk: '#1a1d22', hairHi: '#7e8690', collarTrim: '#525866', wildBrows: true },
+  frontier_bandit:     { shirt: '#5c2c28', shirtDk: '#361614', shirtHi: '#884640', skin: '#cfa07c', skinMid: '#ad7c5a', skinDk: '#7a5036', skinHi: '#ecc09e', head: 'bandit_hat', hat: '#362822', hatBand: '#a82420', kerchief: '#94221e', kerchiefDk: '#58100e', scar: true },
+  city_guard:          { shirt: '#2e3e4e', shirtDk: '#18222c', shirtHi: '#4e667e', head: 'nm0_helmet', helm: '#384c5e', helmDk: '#1e2a36', helmHi: '#62809c', rim: '#121a22', collarTrim: '#eab308' },
+  scarlet_jack:        { shirt: '#74261f', shirtDk: '#46120e', shirtHi: '#a83c32', skin: '#cfa07c', skinMid: '#ad7c5a', skinDk: '#784e34', skinHi: '#ecc29e', head: 'bandit_hat', hat: '#74261f', hatBand: '#cda05b', kerchief: '#cda05b', kerchiefDk: '#8c6830', scar: true, wildBrows: true },
+  iron_ada:            { shirt: '#3a404a', shirtDk: '#1e2228', shirtHi: '#606a78', skin: '#e2b290', skinMid: '#c08e6c', skinDk: '#8c5c42', skinHi: '#fae0c8', head: 'bandit_hat', hat: '#2c3038', hatBand: '#cda05b', kerchief: '#cda05b', kerchiefDk: '#8c6830', crownGoggles: '#ff9e38', female: true, hair: '#2c1e18', hairHi: '#5c4234', pony: true, scar: true },
+  coyote_cole:         { shirt: '#584432', shirtDk: '#34261a', shirtHi: '#82684e', skin: '#c49068', skinMid: '#a06c48', skinDk: '#6c442a', skinHi: '#e2b28c', head: 'stetson', hat: '#3e2c1e', hatBand: '#cda05b', crownLamp: true, beardCol: '#54483e', mustacheCol: '#3c322a', collarTrim: '#cda05b', cigar: true, scar: true, wildBrows: true },
+  grizzly_bear:        { shirt: '#82593a', shirtDk: '#52341e', shirtHi: '#a87852', skin: '#82593a', skinMid: '#644228', skinDk: '#3e2614', skinHi: '#aa7c56', head: 'grizzly_bear', muzzleCol: '#cda87e', noseCol: '#181412', wildBrows: true },
+  gray_wolf:           { shirt: '#8d938b', shirtDk: '#545a52', shirtHi: '#b8c0b6', skin: '#8d938b', skinMid: '#6c726a', skinDk: '#424840', skinHi: '#c4ccc2', head: 'gray_wolf', muzzleCol: '#dcd8c8', noseCol: '#141618', eyeGlow: '#f6c438', wildBrows: true },
+  mountain_lion:       { shirt: '#b08e52', shirtDk: '#745a2e', shirtHi: '#d6b476', skin: '#b08e52', skinMid: '#8e6e3a', skinDk: '#5c4420', skinHi: '#d8b87c', head: 'mountain_lion', muzzleCol: '#eee6d2', noseCol: '#8c423e', eyeGlow: '#b8e848' },
+  moose:               { shirt: '#604831', shirtDk: '#3a2a1a', shirtHi: '#886a4c', skin: '#604831', skinMid: '#4a3622', skinDk: '#2e1e10', skinHi: '#86684a', head: 'moose', antlerCol: '#c8b484', muzzleCol: '#483422' },
+  bighorn_sheep:       { shirt: '#a49072', shirtDk: '#6c5c44', shirtHi: '#c8b698', skin: '#a49072', skinMid: '#847256', skinDk: '#564834', skinHi: '#cab89a', head: 'bighorn_sheep', hornCol: '#d5c698', hornDk: '#8e7e58', muzzleCol: '#ece4ce' },
+  cedar_steward:       { shirt: '#518967', shirtDk: '#366f56', shirtHi: '#74b28c', skin: '#c88e64', skinMid: '#9f6f4c', skinDk: '#6e482e', skinHi: '#e6b48e', head: 'steward_cap', hat: '#2d2924', hatBand: '#518967', badge: '#e2b76a', beardCol: '#3d322a', collarTrim: '#e2b76a' },
+  street_thug_leader:  { shirt: '#1a1d24', shirtDk: '#0c0e12', shirtHi: '#383e4c', skin: '#c48e68', skinMid: '#9e6c48', skinDk: '#6c442a', skinHi: '#e2b28e', head: 'gang_bandana', bandCol: '#1e2028', bandDk: '#c82024', collarTrim: '#f4c430', cigar: true, scar: true, wildBrows: true },
+  elk:                 { shirt: '#4e321c', shirtDk: '#2e1c0e', shirtHi: '#785232', skin: '#af8147', skinMid: '#8c6230', skinDk: '#5c3e1c', skinHi: '#d4a668', head: 'elk', antlerCol: '#dec896', muzzleCol: '#5c3e22' },
+  wolverine:           { shirt: '#675036', shirtDk: '#3e2e1c', shirtHi: '#8e704e', skin: '#675036', skinMid: '#4e3a24', skinDk: '#2e2012', skinHi: '#8e7252', head: 'wolverine', stripeCol: '#d8c8a0', noseCol: '#161210', wildBrows: true },
+  bald_eagle:          { shirt: '#523f2c', shirtDk: '#322416', shirtHi: '#785e44', skin: '#f2ede0', skinMid: '#d6cebc', skinDk: '#a89e88', skinHi: '#ffffff', head: 'bald_eagle', beakCol: '#f4c430', beakDk: '#c88e14', eyeGlow: '#ffe048', wildBrows: true },
+  rattlesnake:         { shirt: '#85703d', shirtDk: '#524420', shirtHi: '#b09858', skin: '#85703d', skinMid: '#68562c', skinDk: '#423618', skinHi: '#b49c5c', head: 'rattlesnake', scaleCol: '#3e3014', rattleCol: '#cdb781', eyeGlow: '#f8d238' },
+  raccoon:             { shirt: '#7e8071', shirtDk: '#4e5044', shirtHi: '#a6a898', skin: '#7e8071', skinMid: '#626456', skinDk: '#3e4036', skinHi: '#a8aa9a', head: 'raccoon', maskCol: '#202624', muzzleCol: '#ece6cd', noseCol: '#141618' },
+  beaver:              { shirt: '#7e5b38', shirtDk: '#4e361e', shirtHi: '#a67c52', skin: '#7e5b38', skinMid: '#624426', skinDk: '#3e2814', skinHi: '#a47a50', head: 'beaver', muzzleCol: '#a67c52', toothCol: '#f08a24', noseCol: '#1c1410' }
 };
 const HUD_ENEMY_PROFILE_KEYS = Object.keys(HUD_ENEMY_PROFILES);
 const _hudEnemySheets = Object.create(null);
 
 function hudEnemyArchetypeKey(e) {
   if (!e) return 'normal';
-  const t = e.eType;
+  const t = e.eType || e.species;
+  const nm = typeof e.name === 'string' ? e.name : (typeof e.frontierBountyName === 'string' ? e.frontierBountyName : '');
+  const nmUp = nm.toUpperCase();
+  if (nmUp.indexOf('SCARLET JACK') !== -1 || (e.frontierBountyId === 'RED_MESA' && e.frontierBountySlot === 0)) return 'scarlet_jack';
+  if (nmUp.indexOf('IRON ADA') !== -1 || (e.frontierBountyId === 'DUST_RAIL' && e.frontierBountySlot === 0)) return 'iron_ada';
+  if (nmUp.indexOf('COYOTE COLE') !== -1 || (e.frontierBountyId === 'COYOTE_MINE' && e.frontierBountySlot === 0)) return 'coyote_cole';
+  if (nmUp.indexOf('IRON JACK') !== -1) return 'iron_jack';
+  if (nmUp.indexOf('BIG HANK') !== -1) return 'big_hank';
+  if (nmUp.indexOf('QUICKHAND') !== -1) return 'quickhand_reed';
+  if (nmUp.indexOf('MAE') !== -1) return 'mae_barkeep';
+  if (nmUp.indexOf('TRAINER') !== -1 || nmUp.indexOf('COACH') !== -1) return 'boxing_trainer';
+  if (e.isForestSteward || nmUp.indexOf('STEWARD') !== -1 || t === 'CEDAR_STEWARD') return 'cedar_steward';
+  if (e.cityThugChecking || e.cityStreetFight || (typeof _streetThugActive !== 'undefined' && _streetThugActive && _streetThugActive.leader === e)) return 'street_thug_leader';
+  if (t === 'GRIZZLY_BEAR' || t === 'BLACK_BEAR') return 'grizzly_bear';
+  if (t === 'WOLVERINE') return 'wolverine';
+  if (t === 'GRAY_WOLF' || t === 'COYOTE' || t === 'RED_FOX') return 'gray_wolf';
+  if (t === 'MOUNTAIN_LION' || t === 'CANADA_LYNX') return 'mountain_lion';
+  if (t === 'ELK' || t === 'MULE_DEER' || t === 'WHITE_TAILED_DEER') return 'elk';
+  if (t === 'MOOSE') return 'moose';
+  if (t === 'BIGHORN_SHEEP') return 'bighorn_sheep';
+  if (t === 'BALD_EAGLE' || t === 'PEREGRINE_FALCON' || t === 'RED_TAILED_HAWK' || t === 'RED_SHOULDERED_HAWK' || t === 'BARRED_OWL') return 'bald_eagle';
+  if (t === 'TIMBER_RATTLESNAKE' || t === 'COPPERHEAD') return 'rattlesnake';
+  if (t === 'RACCOON' || t === 'VIRGINIA_OPOSSUM') return 'raccoon';
+  if (t === 'BEAVER' || t === 'GROUNDHOG' || t === 'YELLOW_BELLIED_MARMOT') return 'beaver';
+  if (t === 'DARCHON' || e.isDarchon) return 'darchon';
+  if (t === 'FRONTIER_BANDIT' || t === 'FRONTIER_HOSTILE') return 'frontier_bandit';
+  if (t === 'CITY_GUARD') return 'city_guard';
+  if (e.gangId === 1) return 'gang_1';
+  if (e.gangId === 2) return 'gang_2';
+  if (e.gangId === 3) return 'gang_3';
   if (t === 'FEMALE_PISTOL') return 'female';
   if (t === 'NM0_CITY_GUARD') return 'nm0_guard';
   if (t === 'NM0_GREY_FATIGUE') return 'nm0_grey';
+  if (t === 'NM0') return 'nm0';
   if (t === 'NM0_ROOKIE') return 'rookie_m';
   if (t === 'NM0_ROOKIE_F') return 'rookie_f';
   if (t === 'BANDIT') return 'bandit';
@@ -71936,18 +72695,46 @@ function hudEnemyArchetypeKey(e) {
   if (t === 'MOLOTOV') return 'molotov';
   if (t === 'AERIAL') return 'aerial';
   if (t === 'AERIAL_PISTOL') return 'aerial_pistol';
+  if (t === 'AERIAL_BOMBER') return 'aerial_bomber';
+  if (t === 'AERIAL_TANK') return 'aerial_tank';
   if (t === 'OCCULT_BLACK') return 'occult_black';
   if (t === 'OCCULT_RED') return 'occult_red';
   if (t === 'OCCULT_BLUE') return 'occult_blue';
+  if (t === 'OCCULT_ZOMBIE') return 'occult_zombie';
   if (t === 'ROBOT') return 'robot';
-  if (t === 'ALIEN_GATOR' || t === 'SNAIL_HYBRID' || t === 'SAUCER' || t === 'SAUCER_RED') return 'alien';
+  if (t === 'ALIEN_GATOR') return 'alien_gator';
+  if (t === 'BUG') return 'bug';
+  if (t === 'SNAIL') return 'snail';
+  if (t === 'SNAIL_HYBRID') return 'snail_hybrid';
+  if (t === 'SAUCER') return 'saucer';
+  if (t === 'SAUCER_RED') return 'saucer_red';
+  if (t === 'SIA') return 'sia';
   if (t === 'MILITARY_NEUTRAL') return 'military_tan';
   if (e.isMilitary) return 'military_olive';
   if (t === 'COWGIRL') return 'cowgirl';
   if (t === 'COWBOY') return 'cowboy';
+  if (t === 'POLICE') return 'police';
   if (t === 'LOCAL_COP') return 'cop';
+  if (t === 'FARMER_MALE') return 'farmer_m';
+  if (t === 'FARMER_FEMALE') return 'farmer_f';
+  if (t === 'VILLAGER_MALE') return 'villager_m';
+  if (t === 'VILLAGER_FEMALE') return 'villager_f';
+  if (t === 'NM0_SCIENTIST' || e.isNM0Scientist) return 'nm0_scientist';
+  if (t === 'CITY_BOXER' || e.cityBoxer) return 'city_boxer';
+  if (t === 'FRONTIER_MARSHAL') return 'frontier_marshal';
+  if (t === 'FRONTIER_PROSPECTOR') return 'frontier_prospector';
+  if (t === 'FRONTIER_RANCHHAND') return 'frontier_ranchhand';
+  if (t === 'FRONTIER_TRADER') return 'frontier_trader';
+  if (t === 'FRONTIER_SMITH') return 'frontier_smith';
+  if (t === 'FRONTIER_TRAVELER') return 'frontier_traveler';
+  if (t === 'DAD') return 'dad';
+  if (t === 'COW') return 'cow';
+  if (t === 'HORSE') return 'horse';
+  if (t === 'FRONTIER_TOWNSWOMAN' || e.frontierFemale) return 'frontier_f';
   if (t === 'CITY_THUG_M' || e.cityClass === 'THUG') return 'thug';
-  if (t === 'VILLAGER_FEMALE' || t === 'FARMER_FEMALE' || t === 'FRONTIER_TOWNSWOMAN' || e.frontierFemale || e.bodyW === 16) return 'female';
+  if (t === 'CITY_NEUTRAL_M' || e.cityClass === 'NEUTRAL') return 'city_neutral_m';
+  if (t === 'CITY_CITIZEN_M') return 'city_citizen_m';
+  if (t === 'CITY_CITIZEN_F' || e.bodyW === 16) return 'female';
   return 'normal';
 }
 
@@ -72087,6 +72874,1982 @@ function resetHudEnemyHeadState() {
   hudEnemySyncSourceRect();
 }
 
+// ============================================================================
+// SPECIES-AUTHENTIC NON-HUMANOID 3D ANIMAL HEAD RENDERER (PASS 1: HORSE, COW, GRIZZLY BEAR)
+// Completely bypasses human shirt collar, cylinder neck, circular ball head & human mouth.
+// ============================================================================
+function paintHudAnimalHead3D(g, S, cx, cy, medR, stateIdx, variantIdx, angleIdx, sinA, dirSign, isBack, isRear34, isProfile, isFront34, pitch, roll, bobY, lidTopL, lidTopR, browTiltL, browTiltR, browY, gazeX, gazeY, winceEyes, enemySweat, rimCol, flashAmt, prof) {
+  const kind = prof.head;
+  g.lineJoin = 'round';
+  g.lineCap = 'round';
+
+  // Helper to draw species-authentic animal eye (horizontal pupil for ungulates, amber predator eye for bear)
+  const drawAnimalEye = (ex, ey, rx, ry, irisCol, pupilMode, topLid, isLeft, browShift) => {
+    if (winceEyes) {
+      g.strokeStyle = '#0d1218'; g.lineWidth = 2.8;
+      g.beginPath();
+      if (isLeft) { g.moveTo(ex - rx, ey - 3); g.lineTo(ex + rx * 0.7, ey); g.lineTo(ex - rx, ey + 3); }
+      else { g.moveTo(ex + rx, ey - 3); g.lineTo(ex - rx * 0.7, ey); g.lineTo(ex + rx, ey + 3); }
+      g.stroke();
+      return;
+    }
+    if (topLid >= 0.88) {
+      g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      g.beginPath(); g.moveTo(ex - rx, ey); g.quadraticCurveTo(ex, ey + 3.2, ex + rx, ey); g.stroke();
+      return;
+    }
+    g.save();
+    g.beginPath(); g.ellipse(ex, ey, rx, ry, 0, 0, Math.PI * 2);
+    // Spooked ungulates show white sclera rim in ALERT/COMBAT; predators have full glowing iris fill
+    const isPred = pupilMode === 'bear' || pupilMode === 'lupine' || pupilMode === 'feline';
+    g.fillStyle = isPred ? '#14100c' : (stateIdx >= 2 ? '#fdfaf2' : '#24160e');
+    g.fill(); g.clip();
+
+    const gx = ex + gazeX * rx * 0.35;
+    const gy = ey + gazeY * ry * 0.3;
+    g.fillStyle = irisCol;
+    g.beginPath();
+    g.ellipse(gx, gy, isPred ? rx * 0.92 : rx * 0.78, isPred ? ry * 0.92 : ry * 0.85, 0, 0, Math.PI * 2);
+    g.fill();
+
+    // Pupil: horizontal stadium for ungulates, vertical razor slit for feline, contracted round predator pupil for lupine/bear
+    g.fillStyle = '#070606';
+    if (pupilMode === 'ungulate') {
+      hudHeadRoundedRectPath(g, gx - rx * 0.48, gy - ry * 0.24, rx * 0.96, ry * 0.48, 1.4);
+      g.fill();
+    } else if (pupilMode === 'feline') {
+      g.beginPath();
+      g.ellipse(gx, gy, stateIdx >= 2 ? 1.15 : 1.65, ry * 0.82, 0, 0, Math.PI * 2);
+      g.fill();
+    } else {
+      g.beginPath(); g.arc(gx, gy, (stateIdx >= 2 ? 1.75 : 2.25), 0, Math.PI * 2); g.fill();
+    }
+    // Specular catchlight
+    g.fillStyle = '#ffffff';
+    g.beginPath(); g.arc(gx - rx * 0.28, gy - ry * 0.28, 1.15, 0, Math.PI * 2); g.fill();
+
+    if (topLid > 0.05) {
+      const ly = ey - ry + topLid * (ry * 1.6);
+      g.fillStyle = prof.skinMid || prof.skin;
+      g.fillRect(ex - rx - 2, ey - ry - 2, (rx + 2) * 2, ly - (ey - ry - 2));
+      g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+      g.beginPath(); g.moveTo(ex - rx - 1, ly); g.lineTo(ex + rx + 1, ly); g.stroke();
+    }
+    g.restore();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 2.1;
+    g.beginPath(); g.ellipse(ex, ey, rx, ry, 0, 0, Math.PI * 2); g.stroke();
+
+    // Heavy supraorbital brow ridge
+    const by = ey - ry - 2.2 + (browShift || 0);
+    g.strokeStyle = '#18100a'; g.lineWidth = pupilMode === 'bear' ? 3.6 : 2.5;
+    g.beginPath();
+    if (isLeft) {
+      g.moveTo(ex - rx * 1.1, by - browTiltL * 3.5);
+      g.quadraticCurveTo(ex, by - 1.5, ex + rx * 1.05, by + browTiltL * 3.5);
+    } else {
+      g.moveTo(ex - rx * 1.05, by + browTiltR * 3.5);
+      g.quadraticCurveTo(ex, by - 1.5, ex + rx * 1.1, by - browTiltR * 3.5);
+    }
+    g.stroke();
+  };
+
+  if (kind === 'horse') {
+    // ========================================================================
+    // 1. FRONTIER QUARTER HORSE / MUSTANG (3D EQUINE NECK, MANE & LONG SNOUT)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 56 + pitch * 5 + bobY;
+
+    // A. Muscular Arching Equine Neck & Flowing Multi-Lock Dark Mane Bust
+    const neckX = cx - sinA * 7;
+    g.fillStyle = '#8c5230'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 30, S + 4);
+    g.quadraticCurveTo(neckX - 24, 88, hx - 17, 72);
+    g.lineTo(hx + 17, 72);
+    g.quadraticCurveTo(neckX + 26, 88, neckX + 32, S + 4);
+    g.closePath();
+    g.fill();
+    g.save(); g.clip();
+    // Equine jugular groove & cel shadow planes
+    g.fillStyle = '#5c321a';
+    g.beginPath(); g.ellipse(neckX + 14 - sinA * 8, 96, 22, 34, -0.18, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#b8744c';
+    g.beginPath(); g.ellipse(neckX - 12 - sinA * 4, 94, 10, 26, 0.15, 0, Math.PI * 2); g.fill();
+    g.restore();
+    g.stroke();
+
+    // Flowing dark horsehair mane locks along neck crest
+    const maneX = isBack ? neckX : (isProfile ? hx - dirSign * 16 : neckX - (sinA >= 0 ? 18 : -18));
+    const mDir = sinA >= 0 ? -1 : 1;
+    g.fillStyle = '#24140b'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+    for (let k = 0; k < 4; k++) {
+      const my0 = 60 + k * 13;
+      g.beginPath();
+      g.moveTo(maneX, my0 - 6);
+      g.quadraticCurveTo(maneX + mDir * 16, my0 - 2, maneX + mDir * 19, my0 + 9);
+      g.quadraticCurveTo(maneX + mDir * 6, my0 + 8, maneX, my0 + 4);
+      g.closePath(); g.fill(); g.stroke();
+    }
+
+    // B. 3D Sculpted Equine Head & Long Tapered Nasal Bridge / Muzzle
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Pinning/swiveling equine ears (perked in UNAWARE, asymmetric in SUSPICIOUS, pinned flat back in ALERT/COMBAT/HURT)
+    const earPin = stateIdx >= 2 ? 0.48 : stateIdx === 1 ? 0.18 : 0;
+    const drawHorseEar = (side, extraTilt) => {
+      g.save();
+      const ex0 = side * (isProfile ? 4 : 15) - (isProfile ? dirSign * 8 : 0);
+      const ey0 = -21;
+      g.translate(ex0, ey0);
+      g.rotate(side * (0.22 + earPin) + (extraTilt || 0));
+      g.fillStyle = '#7a4424'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      g.beginPath();
+      g.moveTo(-5, 4);
+      g.quadraticCurveTo(-7, -14, 0, -21);
+      g.quadraticCurveTo(7, -14, 5, 4);
+      g.closePath(); g.fill(); g.stroke();
+      if (!isBack) {
+        g.fillStyle = '#c88c6c';
+        g.beginPath();
+        g.moveTo(-2.5, 2); g.quadraticCurveTo(-3.5, -10, 0, -15); g.quadraticCurveTo(3.5, -10, 2.5, 2);
+        g.closePath(); g.fill();
+      }
+      g.restore();
+    };
+    if (isProfile) {
+      drawHorseEar(-dirSign * 0.4, -dirSign * earPin * 0.7);
+      drawHorseEar(dirSign * 0.2, -dirSign * earPin * 0.5);
+    } else {
+      drawHorseEar(-1, stateIdx === 1 ? -0.25 : 0);
+      drawHorseEar(1, stateIdx === 1 ? 0.32 : 0);
+    }
+
+    // Compound 3D Equine Skull + Tapered Muzzle Contour
+    const snX = isBack ? 0 : (isProfile ? dirSign * 22 : isFront34 ? dirSign * 12 : 0);
+    const snY = 18 + pitch * 5;
+    const traceHorseHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        // Back of poll -> forehead -> long nasal bridge -> muzzle tip -> lower jaw -> deep round cheek jowl
+        g.moveTo(-d * 18, -22);
+        g.quadraticCurveTo(-d * 4, -27, d * 8, -19);
+        g.lineTo(d * 29, 7);
+        g.quadraticCurveTo(d * 34, 15, d * 28, 24);
+        g.quadraticCurveTo(d * 18, 28, d * 6, 20);
+        g.quadraticCurveTo(-d * 6, 22, -d * 16, 14);
+        g.quadraticCurveTo(-d * 26, 2, -d * 18, -22);
+      } else if (isBack || isRear34) {
+        g.moveTo(0, -25);
+        g.bezierCurveTo(24, -25, 27, 4, 18, 18);
+        g.quadraticCurveTo(0, 24, -18, 18);
+        g.bezierCurveTo(-27, 4, -24, -25, 0, -25);
+      } else {
+        // Front & Front-3/4: wide brow + round masseter cheek jowls tapering into elongated lower equine muzzle
+        g.moveTo(0, -25);
+        g.bezierCurveTo(23, -25, 26, -6, 23, 5);
+        g.quadraticCurveTo(snX + 15, 13, snX + 13, snY + 7);
+        g.quadraticCurveTo(snX, snY + 14, snX - 13, snY + 7);
+        g.quadraticCurveTo(snX - 15, 13, -23, 5);
+        g.bezierCurveTo(-26, -6, -23, -25, 0, -25);
+      }
+      g.closePath();
+    };
+
+    traceHorseHead();
+    g.fillStyle = (isBack || isRear34) ? '#6e3e22' : '#8c5230';
+    g.fill();
+
+    g.save();
+    traceHorseHead();
+    g.clip();
+
+    // 3D cel shading on equine skull & cheek masseters
+    g.fillStyle = '#5c321a';
+    g.beginPath(); g.ellipse(16 - sinA * 8, 8, 24, 28, -0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#b8744c';
+    g.beginPath(); g.ellipse(-10 + sinA * 6, -12, 13, 16, -0.25, 0, Math.PI * 2); g.fill();
+
+    if (!isBack && !isRear34) {
+      // White forehead diamond star & tapering nasal blaze stripe
+      g.fillStyle = '#f5efe6';
+      g.beginPath();
+      g.moveTo(snX * 0.25, -21);
+      g.lineTo(snX * 0.35 + 6.5, -12);
+      g.lineTo(snX * 0.82 + 3.2, snY - 7);
+      g.lineTo(snX * 0.82 - 3.2, snY - 7);
+      g.lineTo(snX * 0.35 - 6.5, -12);
+      g.closePath(); g.fill();
+
+      // Velvety dark charcoal-brown equine muzzle pad
+      const vGrad = g.createRadialGradient(snX - 2, snY - 2, 2, snX, snY + 2, 16);
+      vGrad.addColorStop(0, '#5a3826');
+      vGrad.addColorStop(0.6, '#382014');
+      vGrad.addColorStop(1, '#1e100a');
+      g.fillStyle = vGrad;
+      g.beginPath();
+      g.ellipse(snX, snY + 1, isProfile ? 12 : 14.5, 11.5, 0, 0, Math.PI * 2);
+      g.fill();
+
+      // Leather Frontier Halter / Noseband & Cheek Straps
+      g.strokeStyle = '#2a150b'; g.lineWidth = 3.2;
+      g.beginPath();
+      g.moveTo(-24, snY - 8);
+      g.quadraticCurveTo(snX, snY - 4, 24, snY - 8);
+      g.stroke();
+      g.strokeStyle = '#6e3b1e'; g.lineWidth = 1.6;
+      g.stroke();
+    } else {
+      // Rear poll mane cascade down the back of the head
+      g.fillStyle = '#24140b';
+      g.beginPath();
+      g.moveTo(-8, -26); g.lineTo(8, -26); g.lineTo(11, 24); g.lineTo(-11, 24);
+      g.closePath(); g.fill();
+    }
+
+    // State-colored studio rim light
+    g.strokeStyle = rimCol; g.globalAlpha = 0.82; g.lineWidth = 5.5;
+    traceHorseHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore(); // end horse head clip
+
+    // Crisp outer ink outline
+    traceHorseHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      // Flared comma-shaped nostrils on the 3D muzzle
+      const drawNostril = (nx, ny, s) => {
+        g.fillStyle = stateIdx >= 2 ? '#6e1d18' : '#140a06';
+        g.strokeStyle = '#0d1218'; g.lineWidth = 1.6;
+        g.beginPath();
+        g.ellipse(nx, ny, 3.0, 4.2, s * 0.32, 0, Math.PI * 2);
+        g.fill(); g.stroke();
+      };
+      if (isProfile) {
+        drawNostril(snX + dirSign * 4, snY - 1.5, dirSign);
+      } else {
+        drawNostril(snX - 6.8, snY - 1.5, -1);
+        drawNostril(snX + 6.8, snY - 1.5, 1);
+      }
+
+      // Gleaming brass bit rings at the corners of the halter noseband
+      g.strokeStyle = '#f2c438'; g.lineWidth = 2.0;
+      if (isProfile) {
+        g.beginPath(); g.arc(snX - dirSign * 7, snY - 5, 3.6, 0, Math.PI * 2); g.stroke();
+      } else {
+        g.beginPath(); g.arc(snX - 13.5, snY - 6, 3.2, 0, Math.PI * 2); g.stroke();
+        g.beginPath(); g.arc(snX + 13.5, snY - 6, 3.2, 0, Math.PI * 2); g.stroke();
+      }
+
+      // Expressive Equine Mouth (grazing grass stem in UNAWARE, snort in SUSPICIOUS, toothy neigh/whinny in ALERT/COMBAT)
+      const my = snY + 7.2;
+      if (stateIdx >= 2 && stateIdx !== 4) {
+        // Spooked / aggressive horse neighing with exposed flat white equine incisors
+        const mw = isProfile ? 7.5 : 9.2;
+        g.fillStyle = '#380e10'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+        hudHeadRoundedRectPath(g, snX - mw, my - 3.2, mw * 2, 7.2, 3);
+        g.fill(); g.stroke();
+        g.fillStyle = '#f8f4e6';
+        g.fillRect(snX - mw + 1.5, my - 2.6, (mw - 1.5) * 2, 2.6);
+        g.fillRect(snX - mw + 1.5, my + 1.0, (mw - 1.5) * 2, 2.2);
+      } else {
+        g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath();
+        g.moveTo(snX - (isProfile ? 6 : 8.5), my);
+        g.quadraticCurveTo(snX, my + (stateIdx === 4 ? -2.2 : 1.8), snX + (isProfile ? 6 : 8.5), my);
+        g.stroke();
+        // Golden prairie grass stem in mouth during calm grazing variants
+        if (stateIdx === 0 && (variantIdx === 2 || variantIdx === 4)) {
+          g.strokeStyle = '#a8d848'; g.lineWidth = 2.0;
+          g.beginPath(); g.moveTo(snX + 5, my + 0.5); g.quadraticCurveTo(snX + 16, my + 3, snX + 21, my + 9); g.stroke();
+        }
+      }
+
+      // Lateral Equine Eyes with Horizontal Rectangular Pupils
+      const ey = -5 + pitch * 4;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 11, ey, 5.2, 4.6, '#5c3214', 'ungulate', lidTopL, dirSign < 0, browY * 0.4);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 2, ey, 5.4, 4.8, '#5c3214', 'ungulate', lidTopL, dirSign > 0, browY * 0.4);
+        drawAnimalEye(dirSign * 19, ey, 4.0, 4.5, '#5c3214', 'ungulate', lidTopR, dirSign < 0, browY * 0.4);
+      } else {
+        drawAnimalEye(-14.5, ey, 5.0, 4.8, '#5c3214', 'ungulate', lidTopL, true, browY * 0.4);
+        drawAnimalEye(14.5, ey, 5.0, 4.8, '#5c3214', 'ungulate', lidTopR, false, browY * 0.4);
+      }
+    }
+
+    // Shaggy Dark Forelock Tuft hanging between the ears over the forehead
+    g.fillStyle = '#24140b'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+    g.beginPath();
+    g.moveTo(-6 + sinA * 3, -25);
+    g.quadraticCurveTo(-2 + sinA * 5, -13, 3 + sinA * 4, -11);
+    g.quadraticCurveTo(7 + sinA * 4, -18, 5 + sinA * 3, -25);
+    g.closePath(); g.fill(); g.stroke();
+
+    g.restore(); // end horse head transform
+
+  } else if (kind === 'cow') {
+    // ========================================================================
+    // 2. HOLSTEIN DAIRY COW (3D BOVINE SKULL, WIDE PINK MUZZLE, TAG & COWBELL)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 56 + pitch * 5 + bobY;
+
+    // A. Pleated Bovine Dewlap Neck, Holstein Patches & Brass Cowbell on Leather Strap
+    const neckX = cx - sinA * 4;
+    g.fillStyle = '#f4f0e6'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 34, S + 4);
+    g.quadraticCurveTo(neckX - 28, 86, hx - 19, 72);
+    g.lineTo(hx + 19, 72);
+    g.quadraticCurveTo(neckX + 28, 86, neckX + 34, S + 4);
+    g.closePath();
+    g.fill();
+    g.save(); g.clip();
+    g.fillStyle = '#cfc8b8';
+    g.beginPath(); g.ellipse(neckX + 14, 96, 22, 30, 0, 0, Math.PI * 2); g.fill();
+    // Black Holstein shoulder patch
+    g.fillStyle = '#24201e';
+    g.beginPath(); g.ellipse(neckX - 18, 98, 16, 14, 0.3, 0, Math.PI * 2); g.fill();
+    // Central vertical dewlap skin fold lines
+    g.strokeStyle = '#b4ac9c'; g.lineWidth = 1.8;
+    g.beginPath(); g.moveTo(neckX - 2, 78); g.quadraticCurveTo(neckX + 3, 96, neckX - 1, S); g.stroke();
+    g.restore();
+    g.stroke();
+
+    // Leather neck strap & 3D gleaming brass cowbell
+    g.strokeStyle = '#5c341a'; g.lineWidth = 4.5;
+    g.beginPath(); g.moveTo(hx - 19, 79); g.quadraticCurveTo(hx, 88, hx + 19, 79); g.stroke();
+    if (!isBack) {
+      const bx = hx + sinA * 8;
+      const by = 88;
+      g.fillStyle = '#e8b828'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+      g.beginPath();
+      g.moveTo(bx - 5.5, by - 3); g.lineTo(bx + 5.5, by - 3);
+      g.lineTo(bx + 7.5, by + 7); g.lineTo(bx - 7.5, by + 7);
+      g.closePath(); g.fill(); g.stroke();
+      g.fillStyle = '#785810';
+      g.beginPath(); g.arc(bx, by + 7.5, 2.2, 0, Math.PI * 2); g.fill();
+    }
+
+    // B. 3D Sculpted Trapezoidal Bovine Head, Horns, Ear-Tag & Broad Boxy Wet Pink Muzzle
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Upswept 3D Ivory Horns & Wide Paddle Bovine Ears (with yellow ranch ear-tag #07!)
+    const earDroop = stateIdx === 4 ? 0.28 : stateIdx >= 2 ? -0.18 : 0.08;
+    for (const s of [-1, 1]) {
+      if (isProfile && s !== -dirSign && s !== dirSign) continue;
+      // Curved ivory horn
+      const hGrad = g.createLinearGradient(s * 14, -20, s * 32, -36);
+      hGrad.addColorStop(0, '#efe6ce');
+      hGrad.addColorStop(0.65, '#cbb894');
+      hGrad.addColorStop(1, '#584a34');
+      g.fillStyle = hGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+      g.beginPath();
+      g.moveTo(s * 14, -21);
+      g.quadraticCurveTo(s * 34, -27, s * 31, -39);
+      g.quadraticCurveTo(s * 23, -31, s * 10, -24);
+      g.closePath(); g.fill(); g.stroke();
+
+      // Wide lateral paddle cow ear
+      g.save();
+      g.translate(s * 21, -13);
+      g.rotate(s * earDroop);
+      g.fillStyle = s > 0 ? '#24201e' : '#f4f0e6';
+      g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+      g.beginPath();
+      g.moveTo(0, -4);
+      g.quadraticCurveTo(s * 16, -9, s * 19, 1);
+      g.quadraticCurveTo(s * 13, 9, 0, 4);
+      g.closePath(); g.fill(); g.stroke();
+      if (!isBack) {
+        g.fillStyle = '#e6a89e';
+        g.beginPath(); g.ellipse(s * 10, 0.5, 5.5, 2.6, s * 0.1, 0, Math.PI * 2); g.fill();
+      }
+      // Bright yellow ranch ear-tag clipped to the left ear (s === -1)
+      if (s === -1 && !isProfile) {
+        g.fillStyle = '#f6c824'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+        hudHeadRoundedRectPath(g, -14, 3, 7.5, 8.5, 1.5);
+        g.fill(); g.stroke();
+      }
+      g.restore();
+    }
+
+    // Trapezoidal Bovine Skull Contour (wide bony brow + indented temples + wide lower snout base)
+    const snX = isBack ? 0 : (isProfile ? dirSign * 19 : isFront34 ? dirSign * 10 : 0);
+    const snY = 14 + pitch * 4;
+    const traceCowHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        g.moveTo(-d * 18, -23);
+        g.quadraticCurveTo(0, -27, d * 10, -18);
+        g.lineTo(d * 27, 4);
+        g.quadraticCurveTo(d * 32, 14, d * 25, 24);
+        g.quadraticCurveTo(d * 10, 27, -d * 12, 18);
+        g.quadraticCurveTo(-d * 24, 6, -d * 18, -23);
+      } else {
+        g.moveTo(-16, -24);
+        g.quadraticCurveTo(0, -27, 16, -24);
+        g.bezierCurveTo(25, -16, 22, 0, 24, 11);
+        g.quadraticCurveTo(22, 24, 0, 25);
+        g.quadraticCurveTo(-22, 24, -24, 11);
+        g.bezierCurveTo(-22, 0, -25, -16, -16, -24);
+      }
+      g.closePath();
+    };
+
+    traceCowHead();
+    g.fillStyle = (isBack || isRear34) ? '#dcd6c8' : '#f4f0e6';
+    g.fill();
+
+    g.save();
+    traceCowHead();
+    g.clip();
+    // 3D cel shading & asymmetric piebald black Holstein patches
+    g.fillStyle = '#d4cec0';
+    g.beginPath(); g.ellipse(16 - sinA * 8, 8, 24, 26, -0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#24201e';
+    // Large organic black patch over left eye & temple
+    g.beginPath(); g.ellipse(-14 + sinA * 6, -8, 13, 14, -0.25, 0, Math.PI * 2); g.fill();
+    // Second black patch on upper-right crown
+    g.beginPath(); g.ellipse(16 + sinA * 4, -18, 11, 9, 0.35, 0, Math.PI * 2); g.fill();
+
+    // State-colored studio rim light
+    g.strokeStyle = rimCol; g.globalAlpha = 0.82; g.lineWidth = 5.5;
+    traceCowHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceCowHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      // Broad, Boxy, Fleshy Wet Pink Bovine Muzzle Pad (protrudes slightly past jaw contour!)
+      const mw = isProfile ? 13.5 : 19.5;
+      const mh = 11.2;
+      // Open "MOO!" bellow jaw or sideways cud-chew jaw underneath muzzle
+      const cudShift = stateIdx === 0 ? ((variantIdx & 1) ? 3.2 : -2.5) : 0;
+      if (stateIdx >= 2 && stateIdx !== 4) {
+        g.fillStyle = '#3a0e12'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.ellipse(snX, snY + 9.5, mw * 0.72, 7.5, 0, 0, Math.PI * 2);
+        g.fill(); g.stroke();
+        // Curled pink bovine tongue inside open bellowing mouth
+        g.fillStyle = '#f06878';
+        g.beginPath(); g.ellipse(snX, snY + 10.5, mw * 0.48, 4.2, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#f8f4e8';
+        g.fillRect(snX - mw * 0.42, snY + 13.2, mw * 0.84, 2.2);
+      } else {
+        // Lower chin & sideways cud-chew lip
+        g.fillStyle = '#dcd4c4'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath();
+        g.ellipse(snX + cudShift, snY + 8.5, mw * 0.68, 4.8, 0, 0, Math.PI * 2);
+        g.fill(); g.stroke();
+        if (stateIdx === 0 && (variantIdx === 2 || variantIdx === 3)) {
+          // Green clover stem sticking out while chewing cud
+          g.strokeStyle = '#62c848'; g.lineWidth = 2.0;
+          g.beginPath(); g.moveTo(snX + mw * 0.6, snY + 7); g.quadraticCurveTo(snX + mw + 7, snY + 9, snX + mw + 11, snY + 14); g.stroke();
+        }
+      }
+
+      // Main cushiony wet pink bovine nose pad
+      const pGrad = g.createRadialGradient(snX - 4, snY - 4, 2, snX, snY, mw);
+      pGrad.addColorStop(0, '#ffd2c8');
+      pGrad.addColorStop(0.65, '#f2aea0');
+      pGrad.addColorStop(1, '#c8766a');
+      g.fillStyle = pGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      hudHeadRoundedRectPath(g, snX - mw, snY - mh * 0.75, mw * 2, mh * 1.45, 8.5);
+      g.fill(); g.stroke();
+
+      // Wet glistening specular highlight bar & philtrum crease
+      g.fillStyle = 'rgba(255,255,255,0.52)';
+      g.beginPath(); g.ellipse(snX - 3, snY - 4.5, mw * 0.55, 2.2, -0.05, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = '#a8584e'; g.lineWidth = 1.6;
+      g.beginPath(); g.moveTo(snX, snY - 1); g.lineTo(snX, snY + 7.2); g.stroke();
+
+      // Dark kidney-shaped bovine nostrils
+      const drawCowNostril = (nx, s) => {
+        g.fillStyle = '#3d1816'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+        g.beginPath(); g.ellipse(nx, snY - 0.5, 3.2, 4.4, s * 0.38, 0, Math.PI * 2); g.fill(); g.stroke();
+      };
+      if (isProfile) drawCowNostril(snX + dirSign * 5, dirSign);
+      else { drawCowNostril(snX - 8.5, -1); drawCowNostril(snX + 8.5, 1); }
+
+      // Wide-set Lateral Bovine Eyes with Horizontal Pupils
+      const ey = -6 + pitch * 4;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 10, ey, 5.2, 4.6, '#482c18', 'ungulate', lidTopL, dirSign < 0, browY * 0.35);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 1, ey, 5.4, 4.8, '#482c18', 'ungulate', lidTopL, dirSign > 0, browY * 0.35);
+        drawAnimalEye(dirSign * 18, ey, 4.0, 4.5, '#482c18', 'ungulate', lidTopR, dirSign < 0, browY * 0.35);
+      } else {
+        drawAnimalEye(-13.5, ey, 5.2, 4.8, '#482c18', 'ungulate', lidTopL, true, browY * 0.35);
+        drawAnimalEye(13.5, ey, 5.2, 4.8, '#482c18', 'ungulate', lidTopR, false, browY * 0.35);
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'grizzly_bear') {
+    // ========================================================================
+    // 3. ALASKAN TIMBER GRIZZLY BEAR (3D URSINE RUFF SKULL, BOXY SNOUT & FANG MAW)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 57 + pitch * 5 + bobY;
+
+    // A. Massive Shaggy Ursine Shoulder Hump & Silver-Grizzled Fur Ruff Bust
+    const neckX = cx - sinA * 3;
+    g.fillStyle = '#684226'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 46, S + 4);
+    g.lineTo(neckX - 38, 86); g.lineTo(neckX - 43, 82);
+    g.lineTo(hx - 26, 68);
+    g.lineTo(hx + 26, 68);
+    g.lineTo(neckX + 43, 82); g.lineTo(neckX + 38, 86);
+    g.lineTo(neckX + 46, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Silver-tipped grizzled chest ruff strokes
+    g.strokeStyle = '#b4926c'; g.lineWidth = 1.8;
+    for (let rx = -24; rx <= 24; rx += 8) {
+      g.beginPath(); g.moveTo(neckX + rx, 84); g.lineTo(neckX + rx * 1.1, 93); g.stroke();
+    }
+
+    // B. 3D Sculpted Broad Hexagonal Cheek-Ruff Ursine Skull & Boxy Protruding Muzzle
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Rounded Furry Ursine Ears perched on upper-outer skull corners
+    for (const s of [-1, 1]) {
+      const ex0 = s * (isProfile ? 6 : 24) - (isProfile ? dirSign * 8 : 0);
+      const ey0 = -23;
+      g.fillStyle = '#684226'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.6;
+      g.beginPath(); g.arc(ex0, ey0, 10.5, 0, Math.PI * 2); g.fill(); g.stroke();
+      if (!isBack) {
+        g.fillStyle = '#361e0e';
+        g.beginPath(); g.arc(ex0, ey0 + 1, 5.8, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#b4926c';
+        g.beginPath(); g.arc(ex0 - s * 2, ey0 - 4, 2.2, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Jagged Furry Hexagonal Ursine Skull Silhouette (wide cheek-ruff tufts!)
+    const traceBearHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        g.moveTo(-d * 24, -22);
+        g.quadraticCurveTo(0, -29, d * 14, -18);
+        // Dished concave grizzly nasal stop -> protruding boxy snout
+        g.lineTo(d * 18, -8);
+        g.lineTo(d * 34, -3);
+        g.quadraticCurveTo(d * 37, 8, d * 30, 17);
+        g.lineTo(d * 16, 22);
+        g.lineTo(-d * 14, 24);
+        g.lineTo(-d * 30, 16);
+        g.lineTo(-d * 25, 10);
+        g.lineTo(-d * 32, 3);
+        g.closePath();
+      } else {
+        // Wide ursine crown -> 3 jagged cheek-ruff fur flares per side -> broad chin
+        g.moveTo(-18, -25);
+        g.quadraticCurveTo(0, -28, 18, -25);
+        g.lineTo(29, -12);
+        g.lineTo(36, -3); g.lineTo(31, 1);
+        g.lineTo(39, 9);  g.lineTo(32, 13);
+        g.lineTo(35, 20);
+        g.quadraticCurveTo(18, 27, 0, 27);
+        g.quadraticCurveTo(-18, 27, -35, 20);
+        g.lineTo(-32, 13); g.lineTo(-39, 9);
+        g.lineTo(-31, 1);  g.lineTo(-36, -3);
+        g.lineTo(-29, -12);
+      }
+      g.closePath();
+    };
+
+    traceBearHead();
+    g.fillStyle = (isBack || isRear34) ? '#5c3a20' : '#7e5334';
+    g.fill();
+
+    g.save();
+    traceBearHead();
+    g.clip();
+    // 3D cel shading & grizzled fur highlights
+    g.fillStyle = '#4e301a';
+    g.beginPath(); g.ellipse(16 - sinA * 10, 10, 30, 28, -0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#a67a54';
+    g.beginPath(); g.ellipse(-10 + sinA * 6, -15, 16, 11, -0.25, 0, Math.PI * 2); g.fill();
+    // Deep center forehead glabellar furrow cleft
+    if (!isBack && !isRear34) {
+      g.strokeStyle = '#382010'; g.lineWidth = 2.4;
+      g.beginPath(); g.moveTo(sinA * 6, -23); g.lineTo(sinA * 8, -9); g.stroke();
+    }
+    // Silver-tipped grizzled cheek ruff highlights
+    g.strokeStyle = '#c4a47e'; g.lineWidth = 1.7;
+    for (const s of [-1, 1]) {
+      g.beginPath();
+      g.moveTo(s * 25, 2); g.lineTo(s * 33, 6);
+      g.moveTo(s * 24, 9); g.lineTo(s * 31, 14);
+      g.stroke();
+    }
+    g.strokeStyle = rimCol; g.globalAlpha = 0.85; g.lineWidth = 5.5;
+    traceBearHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceBearHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      const snX = isProfile ? dirSign * 22 : isFront34 ? dirSign * 11 : 0;
+      const snY = 8 + pitch * 4;
+
+      // 3D Hinged Lower Ursine Jaw (drops wide open into a terrifying crimson fang roar in ALERT/COMBAT!)
+      const roaring = stateIdx === 2 || stateIdx === 3;
+      const snarling = stateIdx === 1 || stateIdx === 4;
+      if (roaring) {
+        const mw = isProfile ? 12 : 16.5;
+        // Lower furry chin & jaw dropped down
+        g.fillStyle = '#4e301a'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.6;
+        g.beginPath();
+        g.ellipse(snX, snY + 16, mw * 0.92, 9.5, 0, 0, Math.PI * 2);
+        g.fill(); g.stroke();
+        // Deep crimson roaring maw cavity + black gum flews
+        g.fillStyle = '#4a0c10'; g.strokeStyle = '#140c0a'; g.lineWidth = 2.4;
+        hudHeadRoundedRectPath(g, snX - mw + 1, snY + 3, (mw - 1) * 2, 17, 6);
+        g.fill(); g.stroke();
+        // Curled red grizzly tongue
+        g.fillStyle = '#e03e4a';
+        g.beginPath(); g.ellipse(snX, snY + 13.5, mw * 0.58, 4.8, 0, 0, Math.PI * 2); g.fill();
+        // 4 Massive Curved Ivory Canine Fangs + Incisor Row
+        g.fillStyle = '#fffdf4'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.6;
+        const fSpan = isProfile ? 6.5 : 10.5;
+        for (const s of [-1, 1]) {
+          if (isProfile && s < 0) continue;
+          // Upper canine fang
+          g.beginPath();
+          g.moveTo(snX + s * fSpan - 2.8, snY + 3);
+          g.lineTo(snX + s * fSpan, snY + 12.2);
+          g.lineTo(snX + s * fSpan + 2.8, snY + 3);
+          g.closePath(); g.fill(); g.stroke();
+          // Lower canine fang
+          g.beginPath();
+          g.moveTo(snX + s * (fSpan - 1.5) - 2.2, snY + 18.5);
+          g.lineTo(snX + s * (fSpan - 1.5), snY + 11.5);
+          g.lineTo(snX + s * (fSpan - 1.5) + 2.2, snY + 18.5);
+          g.closePath(); g.fill(); g.stroke();
+        }
+        if (!isProfile) {
+          g.fillRect(snX - 6.5, snY + 3.2, 13, 2.4);
+          g.fillRect(snX - 5.5, snY + 16.2, 11, 2.2);
+        }
+      }
+
+      // Protruding 3D Boxy Tan-Gold Ursine Snout Bridge & Upper Muzzle
+      const sw = isProfile ? 13 : 17.5;
+      const sh = 11.5;
+      const sGrad = g.createRadialGradient(snX - 3, snY - 4, 2, snX, snY, sw);
+      sGrad.addColorStop(0, '#e6c49a');
+      sGrad.addColorStop(0.6, '#c4986c');
+      sGrad.addColorStop(1, '#8a603a');
+      g.fillStyle = sGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      g.beginPath();
+      g.moveTo(snX - sw * 0.72, snY - sh * 0.95);
+      g.quadraticCurveTo(snX, snY - sh * 1.15, snX + sw * 0.72, snY - sh * 0.95);
+      g.quadraticCurveTo(snX + sw * 1.08, snY + 1, snX + sw * 0.85, snY + 6.5);
+      g.quadraticCurveTo(snX, snY + 4.2, snX - sw * 0.85, snY + 6.5);
+      g.quadraticCurveTo(snX - sw * 1.08, snY + 1, snX - sw * 0.72, snY - sh * 0.95);
+      g.closePath();
+      g.fill(); g.stroke();
+
+      // Closed or warning-snarl black bear lip flews when not full-roaring
+      if (!roaring) {
+        g.strokeStyle = '#140c08'; g.lineWidth = 2.4;
+        g.beginPath();
+        g.moveTo(snX - sw * 0.65, snY + 6.5);
+        g.quadraticCurveTo(snX, snY + 3.5, snX + sw * 0.65, snY + 6.5);
+        g.stroke();
+        if (snarling) {
+          g.fillStyle = '#fffdf4'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+          for (const s of (isProfile ? [dirSign * 4] : [-8, 8])) {
+            g.beginPath();
+            g.moveTo(snX + s - 2.2, snY + 5.8);
+            g.lineTo(snX + s, snY + 11.5);
+            g.lineTo(snX + s + 2.2, snY + 5.8);
+            g.closePath(); g.fill(); g.stroke();
+          }
+        } else if (stateIdx === 0 && variantIdx === 3) {
+          // Cute pink bear tongue blep in drowsy unaware variant
+          g.fillStyle = '#e85a68'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+          g.beginPath(); g.arc(snX, snY + 7.5, 3.6, 0, Math.PI); g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Large Sculpted Wet Black Leathery Rhinarium (Bear Nose Pad)
+      const nx = snX + (isProfile ? dirSign * 4 : 0);
+      const ny = snY - 2.8;
+      const nw = isProfile ? 6.5 : 9.2;
+      g.fillStyle = '#14100e'; g.strokeStyle = '#060404'; g.lineWidth = 2.0;
+      g.beginPath();
+      g.moveTo(nx - nw, ny - 3.5);
+      g.quadraticCurveTo(nx, ny - 5.5, nx + nw, ny - 3.5);
+      g.quadraticCurveTo(nx + nw * 0.85, ny + 4.5, nx, ny + 5.8);
+      g.quadraticCurveTo(nx - nw * 0.85, ny + 4.5, nx - nw, ny - 3.5);
+      g.closePath(); g.fill(); g.stroke();
+      // Nostrils & wet leather specular glint
+      g.fillStyle = '#000000';
+      if (!isProfile) {
+        g.beginPath(); g.arc(nx - 4.2, ny - 0.5, 2.0, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.arc(nx + 4.2, ny - 0.5, 2.0, 0, Math.PI * 2); g.fill();
+      } else {
+        g.beginPath(); g.arc(nx + dirSign * 2, ny - 0.5, 2.2, 0, Math.PI * 2); g.fill();
+      }
+      g.fillStyle = 'rgba(255,255,255,0.45)';
+      g.beginPath(); g.ellipse(nx - 2, ny - 3.0, nw * 0.45, 1.4, -0.1, 0, Math.PI * 2); g.fill();
+      // Philtrum vertical split line
+      g.strokeStyle = '#140c08'; g.lineWidth = 2.0;
+      g.beginPath(); g.moveTo(nx, ny + 5.5); g.lineTo(nx, snY + 5.5); g.stroke();
+
+      // Deep-Set Piercing Amber-Gold Ursine Predator Eyes under Heavy Furrowed Brow Ridge
+      const ey = -8.5 + pitch * 4;
+      const bTilt = stateIdx >= 1 ? 0.55 : 0.25;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 11, ey, 4.4, 3.8, '#f4b428', 'bear', lidTopL, dirSign < 0, 1.2);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 0, ey, 4.6, 4.0, '#f4b428', 'bear', lidTopL, dirSign > 0, 1.2);
+        drawAnimalEye(dirSign * 18, ey, 3.8, 3.8, '#f4b428', 'bear', lidTopR, dirSign < 0, 1.2);
+      } else {
+        browTiltL = Math.max(browTiltL, bTilt);
+        browTiltR = Math.max(browTiltR, bTilt);
+        drawAnimalEye(-12.5, ey, 4.6, 4.0, '#f4b428', 'bear', lidTopL, true, 1.2);
+        drawAnimalEye(12.5, ey, 4.6, 4.0, '#f4b428', 'bear', lidTopR, false, 1.2);
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'gray_wolf') {
+    // ========================================================================
+    // 4. TIMBER GRAY WOLF (3D LUPINE DIAMOND RUFF SKULL, WEDGE SNOUT & FANG MAW)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 56 + pitch * 5 + bobY;
+
+    // A. Shaggy Lupine Hackle-Fur Shoulders & Cream Chest Blaze Bust
+    const neckX = cx - sinA * 3;
+    g.fillStyle = '#5e645c'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 42, S + 4);
+    g.lineTo(neckX - 34, 86); g.lineTo(neckX - 39, 81);
+    g.lineTo(hx - 23, 68);
+    g.lineTo(hx + 23, 68);
+    g.lineTo(neckX + 39, 81); g.lineTo(neckX + 34, 86);
+    g.lineTo(neckX + 42, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Pale cream wolf chest ruff triangle
+    if (!isBack) {
+      g.fillStyle = '#dcd8c8'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+      g.beginPath();
+      g.moveTo(neckX - 16 + sinA * 5, 76);
+      g.lineTo(neckX + 16 + sinA * 5, 76);
+      g.lineTo(neckX + 8 + sinA * 5, 96);
+      g.lineTo(neckX + sinA * 5, 104);
+      g.lineTo(neckX - 8 + sinA * 5, 96);
+      g.closePath(); g.fill(); g.stroke();
+    }
+
+    // B. 3D Sculpted Angular Diamond Lupine Head, Erect/Pinning Wolf Ears & Long Wedge Snout
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Tall Pointed Triangular Lupine Ears (pin back sharply in ALERT/COMBAT/HURT)
+    const earPin = stateIdx >= 2 ? 0.36 : stateIdx === 1 ? 0.14 : 0;
+    const drawWolfEar = (side) => {
+      g.save();
+      const ex0 = side * (isProfile ? 5 : 18) - (isProfile ? dirSign * 7 : 0);
+      const ey0 = -20;
+      g.translate(ex0, ey0);
+      g.rotate(side * (0.16 + earPin));
+      g.fillStyle = '#4e544c'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.5;
+      g.beginPath();
+      g.moveTo(-8, 4);
+      g.lineTo(side * 3, -24);
+      g.lineTo(8, 5);
+      g.closePath(); g.fill(); g.stroke();
+      if (!isBack) {
+        g.fillStyle = '#e6e2d2';
+        g.beginPath();
+        g.moveTo(-4.2, 2); g.lineTo(side * 2, -16); g.lineTo(4.2, 3);
+        g.closePath(); g.fill();
+      }
+      g.restore();
+    };
+    if (isProfile) {
+      drawWolfEar(-dirSign * 0.4);
+      drawWolfEar(dirSign * 0.2);
+    } else {
+      drawWolfEar(-1);
+      drawWolfEar(1);
+    }
+
+    // Angular Diamond Cheek-Ruff Lupine Skull Contour (3 sharp cheek fur flares per side!)
+    const traceWolfHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        g.moveTo(-d * 20, -23);
+        g.quadraticCurveTo(0, -28, d * 12, -17);
+        // Distinct canine brow stop -> long narrow wedge wolf snout
+        g.lineTo(d * 17, -7);
+        g.lineTo(d * 36, 0);
+        g.quadraticCurveTo(d * 38, 7, d * 31, 13);
+        g.lineTo(d * 12, 16);
+        g.lineTo(-d * 12, 22);
+        g.lineTo(-d * 29, 15); g.lineTo(-d * 23, 9);
+        g.lineTo(-d * 31, 3);  g.lineTo(-d * 24, -3);
+        g.closePath();
+      } else {
+        g.moveTo(-15, -24);
+        g.quadraticCurveTo(0, -27, 15, -24);
+        g.lineTo(27, -10);
+        g.lineTo(36, -2); g.lineTo(29, 2);
+        g.lineTo(40, 9);  g.lineTo(31, 13);
+        g.lineTo(35, 19);
+        g.lineTo(14, 23);
+        g.quadraticCurveTo(0, 27, -14, 23);
+        g.lineTo(-35, 19);
+        g.lineTo(-31, 13); g.lineTo(-40, 9);
+        g.lineTo(-29, 2);  g.lineTo(-36, -2);
+        g.lineTo(-27, -10);
+      }
+      g.closePath();
+    };
+
+    traceWolfHead();
+    g.fillStyle = (isBack || isRear34) ? '#686e66' : '#8d938b';
+    g.fill();
+
+    g.save();
+    traceWolfHead();
+    g.clip();
+    // Pale cream lower cheek ruff & facial mask zones (authentic timber wolf countershading!)
+    if (!isBack && !isRear34) {
+      g.fillStyle = '#e4e0d0';
+      g.beginPath();
+      g.moveTo(-40, 2);
+      g.quadraticCurveTo(-18, -4, 0, 6);
+      g.quadraticCurveTo(18, -4, 40, 2);
+      g.lineTo(38, 28); g.lineTo(-38, 28);
+      g.closePath(); g.fill();
+      // Dark charcoal dorsal skull cap & nasal bridge V-mask
+      g.fillStyle = '#4e544c';
+      g.beginPath();
+      g.moveTo(-24, -27); g.lineTo(24, -27);
+      g.lineTo(18, -8); g.lineTo(6 + sinA * 6, 11);
+      g.lineTo(-6 + sinA * 6, 11); g.lineTo(-18, -8);
+      g.closePath(); g.fill();
+      // Pale cream wolf brow crescents above eyes
+      g.fillStyle = '#ece8d8';
+      g.beginPath(); g.ellipse(-11 + sinA * 5, -12, 6.5, 3.0, -0.25, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.ellipse(11 + sinA * 5, -12, 6.5, 3.0, 0.25, 0, Math.PI * 2); g.fill();
+    } else {
+      g.fillStyle = '#4e544c';
+      g.beginPath(); g.ellipse(0, -4, 18, 24, 0, 0, Math.PI * 2); g.fill();
+    }
+    g.strokeStyle = rimCol; g.globalAlpha = 0.85; g.lineWidth = 5.5;
+    traceWolfHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceWolfHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      const snX = isProfile ? dirSign * 24 : isFront34 ? dirSign * 12 : 0;
+      const snY = 9 + pitch * 4;
+      const roaring = stateIdx === 2 || stateIdx === 3;
+      const snarling = stateIdx === 1 || stateIdx === 4;
+
+      // 3D Hinged Lower Lupine Jaw & Razor Fang Maw
+      if (roaring) {
+        const mw = isProfile ? 11 : 14.5;
+        // Dropped cream-furred lower wolf jaw
+        g.fillStyle = '#cfcbb8'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+        g.beginPath();
+        g.moveTo(snX - mw, snY + 7);
+        g.quadraticCurveTo(snX, snY + 25, snX + mw, snY + 7);
+        g.closePath(); g.fill(); g.stroke();
+        // Crimson wolf maw cavity + black gum line
+        g.fillStyle = '#420a0e'; g.strokeStyle = '#121416'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(snX - mw + 2, snY + 3);
+        g.quadraticCurveTo(snX, snY + 21, snX + mw - 2, snY + 3);
+        g.closePath(); g.fill(); g.stroke();
+        // Curled red lupine tongue
+        g.fillStyle = '#e44250';
+        g.beginPath(); g.ellipse(snX, snY + 12.5, mw * 0.52, 4.5, 0, 0, Math.PI * 2); g.fill();
+        // 4 Long Curved White Lupine Canine Fangs
+        g.fillStyle = '#ffffff'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+        const fSpan = isProfile ? 5.5 : 8.8;
+        for (const s of [-1, 1]) {
+          if (isProfile && s < 0) continue;
+          g.beginPath();
+          g.moveTo(snX + s * fSpan - 2.3, snY + 3);
+          g.lineTo(snX + s * fSpan, snY + 11.8);
+          g.lineTo(snX + s * fSpan + 2.3, snY + 3);
+          g.closePath(); g.fill(); g.stroke();
+          g.beginPath();
+          g.moveTo(snX + s * (fSpan - 1.5) - 1.9, snY + 16.8);
+          g.lineTo(snX + s * (fSpan - 1.5), snY + 10.5);
+          g.lineTo(snX + s * (fSpan - 1.5) + 1.9, snY + 16.8);
+          g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Tapered 3D Wedge Lupine Upper Muzzle & Wrinkled Snarl Ridges
+      const sw = isProfile ? 12 : 14.5;
+      g.fillStyle = '#dcd8c8'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+      g.beginPath();
+      g.moveTo(snX - sw * 0.65, snY - 12);
+      g.lineTo(snX + sw * 0.65, snY - 12);
+      g.quadraticCurveTo(snX + sw, snY + 1, snX + sw * 0.78, snY + 5.5);
+      g.quadraticCurveTo(snX, snY + 2.8, snX - sw * 0.78, snY + 5.5);
+      g.quadraticCurveTo(snX - sw, snY + 1, snX - sw * 0.65, snY - 12);
+      g.closePath(); g.fill(); g.stroke();
+      // Dark slate dorsal nasal bridge stripe
+      g.fillStyle = '#585e56';
+      g.beginPath();
+      g.moveTo(snX - 4.5, snY - 13); g.lineTo(snX + 4.5, snY - 13);
+      g.lineTo(snX + 3.2, snY - 1);  g.lineTo(snX - 3.2, snY - 1);
+      g.closePath(); g.fill();
+      // Snarl wrinkle chevrons across the nasal bridge in SUSPICIOUS/ALERT/COMBAT
+      if (stateIdx >= 1) {
+        g.strokeStyle = '#262a24'; g.lineWidth = 1.6;
+        g.beginPath();
+        g.moveTo(snX - 5, snY - 8); g.quadraticCurveTo(snX, snY - 10, snX + 5, snY - 8);
+        g.moveTo(snX - 4.5, snY - 5); g.quadraticCurveTo(snX, snY - 7, snX + 4.5, snY - 5);
+        g.stroke();
+      }
+
+      if (!roaring) {
+        if (snarling) {
+          g.fillStyle = '#ffffff'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+          for (const s of (isProfile ? [dirSign * 3] : [-6.8, 6.8])) {
+            g.beginPath();
+            g.moveTo(snX + s - 2.0, snY + 4.8);
+            g.lineTo(snX + s, snY + 10.5);
+            g.lineTo(snX + s + 2.0, snY + 4.8);
+            g.closePath(); g.fill(); g.stroke();
+          }
+        } else if (stateIdx === 0 && (variantIdx === 2 || variantIdx === 3)) {
+          // Relaxed panting pink wolf tongue in unaware state
+          g.fillStyle = '#ef6270'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.6;
+          g.beginPath();
+          g.moveTo(snX - 3.8, snY + 4.8);
+          g.quadraticCurveTo(snX - 4.5, snY + 13.5, snX, snY + 14.2);
+          g.quadraticCurveTo(snX + 4.5, snY + 13.5, snX + 3.8, snY + 4.8);
+          g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Black Angular Canine Nose Pad (Rhinarium)
+      const nx = snX + (isProfile ? dirSign * 4 : 0);
+      const ny = snY - 2.2;
+      g.fillStyle = '#121416'; g.strokeStyle = '#050608'; g.lineWidth = 1.8;
+      g.beginPath();
+      g.moveTo(nx - 6.8, ny - 3.2);
+      g.quadraticCurveTo(nx, ny - 4.8, nx + 6.8, ny - 3.2);
+      g.lineTo(nx, ny + 3.8);
+      g.closePath(); g.fill(); g.stroke();
+      g.fillStyle = 'rgba(255,255,255,0.45)';
+      g.beginPath(); g.ellipse(nx - 1.5, ny - 2.4, 3.2, 1.1, -0.1, 0, Math.PI * 2); g.fill();
+
+      // Piercing Almond Golden-Amber Lupine Eyes
+      const ey = -7.5 + pitch * 4;
+      const bTilt = stateIdx >= 1 ? 0.62 : 0.32;
+      browTiltL = Math.max(browTiltL, bTilt);
+      browTiltR = Math.max(browTiltR, bTilt);
+      if (isProfile) {
+        drawAnimalEye(dirSign * 11, ey, 5.0, 3.8, '#ffc828', 'lupine', lidTopL, dirSign < 0, 1.0);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 1, ey, 5.2, 4.0, '#ffc828', 'lupine', lidTopL, dirSign > 0, 1.0);
+        drawAnimalEye(dirSign * 18, ey, 4.0, 3.8, '#ffc828', 'lupine', lidTopR, dirSign < 0, 1.0);
+      } else {
+        drawAnimalEye(-12.5, ey, 5.2, 3.9, '#ffc828', 'lupine', lidTopL, true, 1.0);
+        drawAnimalEye(12.5, ey, 5.2, 3.9, '#ffc828', 'lupine', lidTopR, false, 1.0);
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'mountain_lion') {
+    // ========================================================================
+    // 5. ROCKY MOUNTAIN COUGAR (3D FELINE SKULL, WHISKER PADS & VERTICAL SLIT EYES)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 57 + pitch * 5 + bobY;
+
+    // A. Sleek Muscular Tawny Feline Neck & Cream Throat Patch
+    const neckX = cx - sinA * 3;
+    g.fillStyle = '#b08e52'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 35, S + 4);
+    g.quadraticCurveTo(neckX - 28, 86, hx - 19, 70);
+    g.lineTo(hx + 19, 70);
+    g.quadraticCurveTo(neckX + 28, 86, neckX + 35, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    if (!isBack) {
+      g.fillStyle = '#eee6d2';
+      g.beginPath(); g.ellipse(neckX + sinA * 5, 92, 13, 18, 0, 0, Math.PI * 2); g.fill();
+    }
+
+    // B. 3D Sculpted Feline Zygomatic Skull, Rounded Ocelli Ears, Tear Streaks & Whiskered Pads
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Rounded Dark-Backed Cougar Ears (flatten sideways in SUSPICIOUS/ALERT/COMBAT!)
+    const earFlat = stateIdx >= 2 ? 0.42 : stateIdx === 1 ? 0.22 : 0;
+    for (const s of [-1, 1]) {
+      g.save();
+      const ex0 = s * (isProfile ? 5 : 21) - (isProfile ? dirSign * 7 : 0);
+      const ey0 = -21;
+      g.translate(ex0, ey0);
+      g.rotate(s * (0.18 + earFlat));
+      g.fillStyle = (isBack || isRear34) ? '#1e1610' : '#9e7c42';
+      g.strokeStyle = '#0d1218'; g.lineWidth = 2.5;
+      g.beginPath();
+      g.moveTo(-8, 4);
+      g.quadraticCurveTo(-9, -13, 0, -16);
+      g.quadraticCurveTo(9, -13, 8, 4);
+      g.closePath(); g.fill(); g.stroke();
+      if (isBack || isRear34) {
+        // White feline ocelli ear-spot on rear of black cougar ears
+        g.fillStyle = '#eee6d2';
+        g.beginPath(); g.ellipse(0, -6, 4.2, 2.6, 0, 0, Math.PI * 2); g.fill();
+      } else {
+        g.fillStyle = '#1e1610';
+        g.beginPath(); g.arc(s * 1, -12, 4.5, Math.PI, 0); g.fill();
+        g.fillStyle = '#e8dec8';
+        g.beginPath(); g.ellipse(0, -4, 4.2, 5.2, 0, 0, Math.PI * 2); g.fill();
+      }
+      g.restore();
+    }
+
+    // Broad Zygomatic Cheekbone Feline Skull Contour
+    const traceCougarHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        g.moveTo(-d * 21, -22);
+        g.quadraticCurveTo(0, -28, d * 14, -17);
+        // Steep feline forehead stop -> short powerful feline muzzle
+        g.lineTo(d * 28, -2);
+        g.quadraticCurveTo(d * 31, 7, d * 24, 15);
+        g.quadraticCurveTo(d * 14, 23, -d * 6, 22);
+        g.quadraticCurveTo(-d * 25, 16, -d * 21, -22);
+      } else {
+        // High rounded feline dome -> flared zygomatic cheek arches -> tapered chin
+        g.moveTo(-17, -24);
+        g.quadraticCurveTo(0, -28, 17, -24);
+        g.bezierCurveTo(31, -14, 34, 4, 25, 16);
+        g.quadraticCurveTo(14, 25, 0, 25);
+        g.quadraticCurveTo(-14, 25, -25, 16);
+        g.bezierCurveTo(-34, 4, -31, -14, -17, -24);
+      }
+      g.closePath();
+    };
+
+    traceCougarHead();
+    g.fillStyle = (isBack || isRear34) ? '#8e6e3a' : '#b89456';
+    g.fill();
+
+    g.save();
+    traceCougarHead();
+    g.clip();
+    g.fillStyle = '#846432';
+    g.beginPath(); g.ellipse(16 - sinA * 9, 9, 27, 26, -0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#dcba7e';
+    g.beginPath(); g.ellipse(-10 + sinA * 6, -15, 15, 10, -0.25, 0, Math.PI * 2); g.fill();
+    if (!isBack && !isRear34) {
+      // Pale cream feline chin & under-eye highlights
+      g.fillStyle = '#f2ead8';
+      g.beginPath(); g.ellipse(sinA * 10, 19, 14, 7.5, 0, 0, Math.PI * 2); g.fill();
+      // Signature black cougar malar tear streaks from inner eye corners down to whisker pads
+      const fx0 = isProfile ? dirSign * 16 : isFront34 ? dirSign * 10 : 0;
+      g.strokeStyle = '#1c140e'; g.lineWidth = 2.6;
+      if (!isProfile) {
+        g.beginPath();
+        g.moveTo(fx0 - 8.5, -2); g.quadraticCurveTo(fx0 - 11, 5, fx0 - 9.5, 11);
+        g.moveTo(fx0 + 8.5, -2); g.quadraticCurveTo(fx0 + 11, 5, fx0 + 9.5, 11);
+        g.stroke();
+      } else {
+        g.beginPath();
+        g.moveTo(fx0, -2); g.quadraticCurveTo(fx0 - dirSign * 2, 5, fx0, 11);
+        g.stroke();
+      }
+    }
+    g.strokeStyle = rimCol; g.globalAlpha = 0.84; g.lineWidth = 5.5;
+    traceCougarHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceCougarHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      const snX = isProfile ? dirSign * 20 : isFront34 ? dirSign * 10 : 0;
+      const snY = 9 + pitch * 4;
+      const hissing = stateIdx === 2 || stateIdx === 3;
+
+      // 3D Hinged Hissing / Pouncing Cougar Maw with 4 Needle Saber Fangs
+      if (hissing) {
+        const mw = isProfile ? 9.5 : 12.5;
+        g.fillStyle = '#ede4d0'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+        g.beginPath(); g.ellipse(snX, snY + 13.5, mw * 0.88, 7.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#480c12'; g.strokeStyle = '#16100c'; g.lineWidth = 2.0;
+        hudHeadRoundedRectPath(g, snX - mw + 1.5, snY + 2.5, (mw - 1.5) * 2, 13.5, 5);
+        g.fill(); g.stroke();
+        // Raspy pink feline tongue
+        g.fillStyle = '#ec5a6c';
+        g.beginPath(); g.ellipse(snX, snY + 11, mw * 0.52, 4.0, 0, 0, Math.PI * 2); g.fill();
+        // 4 Needle-Sharp Feline Canine Fangs
+        g.fillStyle = '#fffdf6'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+        const fSpan = isProfile ? 4.8 : 7.6;
+        for (const s of [-1, 1]) {
+          if (isProfile && s < 0) continue;
+          g.beginPath();
+          g.moveTo(snX + s * fSpan - 2.0, snY + 2.5);
+          g.lineTo(snX + s * fSpan, snY + 10.8);
+          g.lineTo(snX + s * fSpan + 2.0, snY + 2.5);
+          g.closePath(); g.fill(); g.stroke();
+          g.beginPath();
+          g.moveTo(snX + s * (fSpan - 1.2) - 1.6, snY + 15.2);
+          g.lineTo(snX + s * (fSpan - 1.2), snY + 9.8);
+          g.lineTo(snX + s * (fSpan - 1.2) + 1.6, snY + 15.2);
+          g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Dual Plump Cream-White Feline Whisker Pads (Peanut Muzzle)
+      g.fillStyle = '#f5efe0'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.1;
+      if (isProfile) {
+        g.beginPath(); g.ellipse(snX + dirSign * 2, snY + 1.5, 9.2, 6.8, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+      } else {
+        g.beginPath(); g.ellipse(snX - 6.6, snY + 1.5, 7.8, 6.2, -0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.beginPath(); g.ellipse(snX + 6.6, snY + 1.5, 7.8, 6.2, 0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+      // Whisker follicle dots & 6 Sweeping White Feline Vibrissae (Whiskers)
+      g.fillStyle = '#241810';
+      if (!isProfile) {
+        for (const s of [-1, 1]) {
+          g.beginPath(); g.arc(snX + s * 6.5, snY + 0.5, 1.0, 0, Math.PI * 2); g.fill();
+          g.beginPath(); g.arc(snX + s * 8.8, snY + 2.2, 1.0, 0, Math.PI * 2); g.fill();
+        }
+      }
+      g.strokeStyle = 'rgba(255,253,245,0.82)'; g.lineWidth = 1.4;
+      for (const s of [-1, 1]) {
+        if (isProfile && s !== dirSign) continue;
+        g.beginPath();
+        g.moveTo(snX + s * 9, snY + 0.5); g.quadraticCurveTo(snX + s * 20, snY - 2, snX + s * 29, snY + 1);
+        g.moveTo(snX + s * 9, snY + 2.8); g.quadraticCurveTo(snX + s * 20, snY + 3, snX + s * 28, snY + 7);
+        g.moveTo(snX + s * 8, snY + 4.8); g.quadraticCurveTo(snX + s * 18, snY + 7, snX + s * 24, snY + 12);
+        g.stroke();
+      }
+
+      // Heart-Shaped Pink-Terracotta Feline Nose Leather
+      const nx = snX + (isProfile ? dirSign * 3.5 : 0);
+      const ny = snY - 2.6;
+      g.fillStyle = '#b4524a'; g.strokeStyle = '#18100c'; g.lineWidth = 1.9;
+      g.beginPath();
+      g.moveTo(nx - 5.6, ny - 2.8);
+      g.quadraticCurveTo(nx, ny - 4.2, nx + 5.6, ny - 2.8);
+      g.lineTo(nx, ny + 3.2);
+      g.closePath(); g.fill(); g.stroke();
+
+      // Slanted Emerald-Gold Feline Predator Eyes with Vertical Razor-Slit Pupils
+      const ey = -6.5 + pitch * 4;
+      const bTilt = stateIdx >= 1 ? 0.58 : 0.26;
+      browTiltL = Math.max(browTiltL, bTilt);
+      browTiltR = Math.max(browTiltR, bTilt);
+      if (isProfile) {
+        drawAnimalEye(dirSign * 11, ey, 5.2, 4.4, '#c4e838', 'feline', lidTopL, dirSign < 0, 0.8);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 1, ey, 5.4, 4.5, '#c4e838', 'feline', lidTopL, dirSign > 0, 0.8);
+        drawAnimalEye(dirSign * 17.5, ey, 4.2, 4.3, '#c4e838', 'feline', lidTopR, dirSign < 0, 0.8);
+      } else {
+        drawAnimalEye(-12.5, ey, 5.4, 4.4, '#c4e838', 'feline', lidTopL, true, 0.8);
+        drawAnimalEye(12.5, ey, 5.4, 4.4, '#c4e838', 'feline', lidTopR, false, 0.8);
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'moose') {
+    // ========================================================================
+    // 6. ALASKAN BULL MOOSE (3D PALMATE DISH ANTLERS, OVERHANG SNOUT & BELL)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 58 + pitch * 4 + bobY;
+
+    // A. Massive Humped Dark-Chestnut Moose Neck & Pendulous Throat Bell (Dewlap)
+    const neckX = cx - sinA * 5;
+    g.fillStyle = '#523a22'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 36, S + 4);
+    g.quadraticCurveTo(neckX - 30, 84, hx - 18, 70);
+    g.lineTo(hx + 18, 70);
+    g.quadraticCurveTo(neckX + 30, 84, neckX + 36, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Signature Bull Moose Pendulous Furry Throat Bell hanging beneath the jaw!
+    if (!isBack) {
+      const bx = hx + sinA * 6;
+      g.fillStyle = '#322010'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      g.beginPath();
+      g.moveTo(bx - 6, 76);
+      g.quadraticCurveTo(bx - 9, 95, bx, 103);
+      g.quadraticCurveTo(bx + 9, 95, bx + 6, 76);
+      g.closePath(); g.fill(); g.stroke();
+    }
+
+    // B. 3D Sculpted Moose Head, Towering Palmate Dish Antlers & Bulbous Overhang Muzzle
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Towering 3D Multi-Tined Scooped Palmate Bone Antlers & Long Mulish Moose Ears
+    for (const s of [-1, 1]) {
+      // Scooped palmate bone dish with 5 ivory tines
+      const aGrad = g.createLinearGradient(s * 12, -16, s * 46, -42);
+      aGrad.addColorStop(0, '#9c8454');
+      aGrad.addColorStop(0.55, '#decb98');
+      aGrad.addColorStop(1, '#fbf6e8');
+      g.fillStyle = aGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+      g.beginPath();
+      g.moveTo(s * 12, -17);
+      // Brow tine jutting forward/up
+      g.lineTo(s * 22, -23); g.lineTo(s * 20, -34); g.lineTo(s * 26, -26);
+      // Main palmate dish tines
+      g.lineTo(s * 32, -41); g.lineTo(s * 35, -30);
+      g.lineTo(s * 42, -39); g.lineTo(s * 41, -26);
+      g.lineTo(s * 48, -31); g.lineTo(s * 45, -18);
+      g.lineTo(s * 49, -19); g.lineTo(s * 40, -10);
+      g.quadraticCurveTo(s * 26, -8, s * 13, -12);
+      g.closePath(); g.fill(); g.stroke();
+      // Concave palmate dish shading rib
+      g.strokeStyle = '#8a7244'; g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(s * 18, -16); g.quadraticCurveTo(s * 32, -18, s * 39, -24); g.stroke();
+
+      // Long mulish moose ears tucked below the antler pedicles
+      const earTilt = stateIdx >= 2 ? 0.32 : 0.05;
+      g.save();
+      g.translate(s * 19, -8);
+      g.rotate(s * earTilt);
+      g.fillStyle = '#5c4228'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(0, -3.5);
+      g.quadraticCurveTo(s * 16, -9, s * 21, -1);
+      g.quadraticCurveTo(s * 15, 7, 0, 3.5);
+      g.closePath(); g.fill(); g.stroke();
+      g.restore();
+    }
+
+    // Elongated Cervine Skull + Huge Bulbous Roman-Nose Overhang Muzzle
+    const snX = isBack ? 0 : (isProfile ? dirSign * 22 : isFront34 ? dirSign * 11 : 0);
+    const snY = 13 + pitch * 4;
+    const traceMooseHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        // Narrow upper poll -> Roman nose hump -> huge bulbous overhanging upper lip -> recessed lower jaw
+        g.moveTo(-d * 17, -21);
+        g.quadraticCurveTo(-d * 2, -25, d * 9, -15);
+        g.quadraticCurveTo(d * 26, -7, d * 34, 6);
+        g.quadraticCurveTo(d * 36, 18, d * 24, 24);
+        g.quadraticCurveTo(d * 14, 25, d * 8, 19);
+        g.quadraticCurveTo(-d * 4, 22, -d * 15, 14);
+        g.quadraticCurveTo(-d * 23, 2, -d * 17, -21);
+      } else {
+        // Narrow crown & eye bridge flaring down into wide bulbous overhang moose snout
+        g.moveTo(-14, -22);
+        g.quadraticCurveTo(0, -25, 14, -22);
+        g.bezierCurveTo(21, -14, 18, -3, 22, 8);
+        g.quadraticCurveTo(24, 23, 0, 25);
+        g.quadraticCurveTo(-24, 23, -22, 8);
+        g.bezierCurveTo(-18, -3, -21, -14, -14, -22);
+      }
+      g.closePath();
+    };
+
+    traceMooseHead();
+    g.fillStyle = (isBack || isRear34) ? '#4a3622' : '#644a30';
+    g.fill();
+
+    g.save();
+    traceMooseHead();
+    g.clip();
+    g.fillStyle = '#3e2b18';
+    g.beginPath(); g.ellipse(14 - sinA * 8, 8, 22, 26, -0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#8c6c4a';
+    g.beginPath(); g.ellipse(-8 + sinA * 5, -13, 11, 13, -0.2, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = rimCol; g.globalAlpha = 0.82; g.lineWidth = 5.5;
+    traceMooseHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceMooseHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      // Recessed lower moose jaw (drops open in ALERT/COMBAT rut roar or chews willow twig in UNAWARE)
+      const mw = isProfile ? 14 : 18.5;
+      if (stateIdx >= 2 && stateIdx !== 4) {
+        g.fillStyle = '#380e10'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath(); g.ellipse(snX, snY + 11.5, mw * 0.65, 6.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#d85c68';
+        g.beginPath(); g.ellipse(snX, snY + 12, mw * 0.45, 3.5, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#f4eee0';
+        g.fillRect(snX - mw * 0.38, snY + 14.2, mw * 0.76, 2.2);
+      } else if (stateIdx === 0 && (variantIdx === 1 || variantIdx === 3)) {
+        // Marsh willow leaf sprig in mouth while browsing
+        g.strokeStyle = '#68c248'; g.lineWidth = 2.0;
+        g.beginPath(); g.moveTo(snX + 8, snY + 9); g.quadraticCurveTo(snX + 19, snY + 12, snX + 24, snY + 17); g.stroke();
+      }
+
+      // Huge Bulbous Overhanging Prehensile Upper Moose Snout Pad
+      const mGrad = g.createRadialGradient(snX - 4, snY - 4, 2, snX, snY + 2, mw + 2);
+      mGrad.addColorStop(0, '#7c5c3e');
+      mGrad.addColorStop(0.55, '#4c3622');
+      mGrad.addColorStop(1, '#2a1c10');
+      g.fillStyle = mGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.5;
+      g.beginPath();
+      g.moveTo(snX - mw * 0.68, snY - 9);
+      g.quadraticCurveTo(snX, snY - 13, snX + mw * 0.68, snY - 9);
+      g.quadraticCurveTo(snX + mw * 1.12, snY + 2, snX + mw * 0.82, snY + 10);
+      g.quadraticCurveTo(snX, snY + 13.5, snX - mw * 0.82, snY + 10);
+      g.quadraticCurveTo(snX - mw * 1.12, snY + 2, snX - mw * 0.68, snY - 9);
+      g.closePath(); g.fill(); g.stroke();
+
+      // Deep vertical prehensile lip cleft & wide flared crescent nostrils
+      g.strokeStyle = '#1c120a'; g.lineWidth = 2.0;
+      g.beginPath(); g.moveTo(snX, snY + 1); g.lineTo(snX, snY + 11.5); g.stroke();
+      const drawMooseNostril = (nx, s) => {
+        g.fillStyle = stateIdx >= 2 ? '#5e1a16' : '#160d08';
+        g.strokeStyle = '#0d1218'; g.lineWidth = 1.6;
+        g.beginPath(); g.ellipse(nx, snY + 1.5, 3.2, 4.8, s * 0.42, 0, Math.PI * 2); g.fill(); g.stroke();
+      };
+      if (isProfile) drawMooseNostril(snX + dirSign * 6, dirSign);
+      else { drawMooseNostril(snX - 10, -1); drawMooseNostril(snX + 10, 1); }
+
+      // Lateral Cervine Eyes with Horizontal Rectangular Ungulate Pupils
+      const ey = -7 + pitch * 4;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 9, ey, 4.8, 4.2, '#4e2e16', 'ungulate', lidTopL, dirSign < 0, browY * 0.35);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 1, ey, 5.0, 4.4, '#4e2e16', 'ungulate', lidTopL, dirSign > 0, browY * 0.35);
+        drawAnimalEye(dirSign * 16, ey, 3.8, 4.2, '#4e2e16', 'ungulate', lidTopR, dirSign < 0, browY * 0.35);
+      } else {
+        drawAnimalEye(-11.8, ey, 4.8, 4.4, '#4e2e16', 'ungulate', lidTopL, true, browY * 0.35);
+        drawAnimalEye(11.8, ey, 4.8, 4.4, '#4e2e16', 'ungulate', lidTopR, false, browY * 0.35);
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'bighorn_sheep') {
+    // ========================================================================
+    // 7. ROCKY MOUNTAIN BIGHORN RAM (3D FULL-CURL RIBBED HORNS & OVINE SKULL)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 57 + (stateIdx >= 2 ? 3 : 0) + pitch * 5 + bobY;
+
+    // A. Thick Alpine Wool Neck & Cream Chest Bib Bust
+    const neckX = cx - sinA * 4;
+    g.fillStyle = '#968264'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 36, S + 4);
+    g.quadraticCurveTo(neckX - 30, 86, hx - 19, 71);
+    g.lineTo(hx + 19, 71);
+    g.quadraticCurveTo(neckX + 30, 86, neckX + 36, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    if (!isBack) {
+      g.fillStyle = '#ece4ce'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+      g.beginPath();
+      g.ellipse(neckX + sinA * 5, 94, 15, 18, 0, 0, Math.PI * 2);
+      g.fill(); g.stroke();
+    }
+
+    // B. 3D Sculpted Ovine Head, Massive 320° Spiral-Ribbed Ram Horns & Cream Split Muzzle
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Massive 3D Full-Curl Ribbed Keratin Ram Horns (drawn behind/around head on Front/3/4/Back, coiled C-spiral on Profile!)
+    const drawRamHorn = (s) => {
+      const hGrad = g.createLinearGradient(s * 8, -28, s * 42, 16);
+      hGrad.addColorStop(0, '#e8dab0');
+      hGrad.addColorStop(0.55, '#c8b688');
+      hGrad.addColorStop(1, '#7c6c46');
+      g.fillStyle = hGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.6;
+      g.beginPath();
+      // Thick horn boss at top of poll -> sweeping high & wide -> curling down & forward past cheeks!
+      g.moveTo(s * 4, -22);
+      g.quadraticCurveTo(s * 18, -38, s * 35, -24);
+      g.quadraticCurveTo(s * 47, -10, s * 43, 10);
+      g.quadraticCurveTo(s * 39, 24, s * 23, 20);
+      g.quadraticCurveTo(s * 18, 16, s * 23, 11);
+      g.quadraticCurveTo(s * 31, 13, s * 32, 2);
+      g.quadraticCurveTo(s * 33, -10, s * 22, -16);
+      g.quadraticCurveTo(s * 12, -17, s * 5, -12);
+      g.closePath();
+      g.fill(); g.stroke();
+      // 6 Sculpted transverse keratin growth ribs along the horn curl
+      g.strokeStyle = '#685838'; g.lineWidth = 1.7;
+      g.beginPath();
+      g.moveTo(s * 13, -29); g.lineTo(s * 15, -17);
+      g.moveTo(s * 23, -29); g.lineTo(s * 22, -17);
+      g.moveTo(s * 33, -22); g.lineTo(s * 28, -13);
+      g.moveTo(s * 41, -11); g.lineTo(s * 32, -6);
+      g.moveTo(s * 42, 2);   g.lineTo(s * 32, 2);
+      g.moveTo(s * 37, 14);  g.lineTo(s * 29, 10);
+      g.stroke();
+    };
+    if (!isProfile) {
+      drawRamHorn(-1);
+      drawRamHorn(1);
+    } else {
+      // Far horn boss peeking ahead of brow
+      drawRamHorn(dirSign * 0.45);
+    }
+
+    // Tapered Ovine Skull Contour (wide bony brow & protruding lateral orbital sockets tapering to narrow sheep jaw)
+    const snX = isBack ? 0 : (isProfile ? dirSign * 20 : isFront34 ? dirSign * 10 : 0);
+    const snY = 13 + pitch * 4;
+    const traceSheepHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        g.moveTo(-d * 17, -21);
+        g.quadraticCurveTo(0, -26, d * 11, -15);
+        g.lineTo(d * 27, 3);
+        g.quadraticCurveTo(d * 30, 12, d * 22, 20);
+        g.quadraticCurveTo(d * 10, 23, -d * 10, 16);
+        g.quadraticCurveTo(-d * 22, 4, -d * 17, -21);
+      } else {
+        // Wide horn-base crown -> protruding lateral eye sockets -> narrow tapered lower muzzle
+        g.moveTo(-15, -22);
+        g.quadraticCurveTo(0, -26, 15, -22);
+        g.lineTo(23, -9);
+        g.quadraticCurveTo(25, -3, 20, 3);
+        g.lineTo(snX + 14, snY + 5);
+        g.quadraticCurveTo(snX, snY + 13, snX - 14, snY + 5);
+        g.lineTo(-20, 3);
+        g.quadraticCurveTo(-25, -3, -23, -9);
+      }
+      g.closePath();
+    };
+
+    traceSheepHead();
+    g.fillStyle = (isBack || isRear34) ? '#847256' : '#a49072';
+    g.fill();
+
+    g.save();
+    traceSheepHead();
+    g.clip();
+    g.fillStyle = '#746248';
+    g.beginPath(); g.ellipse(14 - sinA * 8, 8, 20, 24, -0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#cab89a';
+    g.beginPath(); g.ellipse(-8 + sinA * 5, -12, 11, 12, -0.2, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = rimCol; g.globalAlpha = 0.82; g.lineWidth = 5.2;
+    traceSheepHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceSheepHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      // Sculpted Cream-White Split Ovine Muzzle Pad & Y-Philtrum
+      const mw = isProfile ? 10.5 : 13.5;
+      if (stateIdx >= 2 && stateIdx !== 4) {
+        // Open bleating / ram-charge mouth with lower white incisors
+        g.fillStyle = '#380e10'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath(); g.ellipse(snX, snY + 8.5, mw * 0.65, 5.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#e86270';
+        g.beginPath(); g.ellipse(snX, snY + 9, mw * 0.44, 3.0, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#f8f4e8';
+        g.fillRect(snX - mw * 0.38, snY + 11.0, mw * 0.76, 2.0);
+      } else if (stateIdx === 0 && (variantIdx === 2 || variantIdx === 4)) {
+        // Alpine sedge stem while grazing
+        g.strokeStyle = '#7cd248'; g.lineWidth = 2.0;
+        g.beginPath(); g.moveTo(snX + 6, snY + 6); g.quadraticCurveTo(snX + 16, snY + 8, snX + 20, snY + 14); g.stroke();
+      }
+
+      g.fillStyle = '#f0e8d2'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.ellipse(snX, snY + 0.5, mw, 8.8, 0, 0, Math.PI * 2);
+      g.fill(); g.stroke();
+      // Dark V-nostril slit & philtrum cleft
+      const nx = snX + (isProfile ? dirSign * 3.5 : 0);
+      g.strokeStyle = '#221810'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(nx - 4.8, snY - 3.2); g.quadraticCurveTo(nx, snY + 0.5, nx + 4.8, snY - 3.2);
+      g.moveTo(nx, snY + 0.2); g.lineTo(nx, snY + 6.8);
+      g.moveTo(nx - 4.5, snY + 6.8); g.quadraticCurveTo(nx, snY + 5.2, nx + 4.5, snY + 6.8);
+      g.stroke();
+
+      // Protruding Lateral Golden-Amber Eyes with Horizontal Rectangular Ungulate Pupils
+      const ey = -6.5 + pitch * 4;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 8, ey, 4.8, 4.2, '#f4c430', 'ungulate', lidTopL, dirSign < 0, browY * 0.35);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 0, ey, 5.0, 4.4, '#f4c430', 'ungulate', lidTopL, dirSign > 0, browY * 0.35);
+        drawAnimalEye(dirSign * 16.5, ey, 3.8, 4.2, '#f4c430', 'ungulate', lidTopR, dirSign < 0, browY * 0.35);
+      } else {
+        drawAnimalEye(-14.2, ey, 4.8, 4.3, '#f4c430', 'ungulate', lidTopL, true, browY * 0.35);
+        drawAnimalEye(14.2, ey, 4.8, 4.3, '#f4c430', 'ungulate', lidTopR, false, browY * 0.35);
+      }
+    }
+
+    // Near coiled C-spiral ram horn drawn OVER the temple/ear on Profile view!
+    if (isProfile) {
+      g.save();
+      const d = dirSign;
+      const hGrad = g.createLinearGradient(-d * 18, -28, d * 12, 18);
+      hGrad.addColorStop(0, '#e8dab0');
+      hGrad.addColorStop(0.55, '#c8b688');
+      hGrad.addColorStop(1, '#7c6c46');
+      g.fillStyle = hGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.5;
+      g.beginPath();
+      g.moveTo(0, -18);
+      g.quadraticCurveTo(-d * 24, -34, -d * 34, -8);
+      g.quadraticCurveTo(-d * 36, 18, -d * 10, 20);
+      g.quadraticCurveTo(d * 8, 20, d * 12, 8);
+      g.quadraticCurveTo(d * 4, 12, -d * 8, 10);
+      g.quadraticCurveTo(-d * 23, 8, -d * 21, -6);
+      g.quadraticCurveTo(-d * 18, -19, -d * 2, -10);
+      g.closePath(); g.fill(); g.stroke();
+      g.strokeStyle = '#685838'; g.lineWidth = 1.6;
+      g.beginPath();
+      g.moveTo(-d * 14, -24); g.lineTo(-d * 11, -13);
+      g.moveTo(-d * 28, -12); g.lineTo(-d * 19, -8);
+      g.moveTo(-d * 28, 4);   g.lineTo(-d * 19, 2);
+      g.moveTo(-d * 16, 17);  g.lineTo(-d * 12, 9);
+      g.stroke();
+      g.restore();
+    }
+    g.restore();
+
+  } else if (kind === 'elk') {
+    // ========================================================================
+    // 8. ROCKY MOUNTAIN BULL ELK (3D 6-POINT ROYAL ANTLERS, DARK MANE & BUGLE)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 58 + (stateIdx >= 2 ? -2 : 0) + pitch * 4 + bobY;
+
+    // A. Signature Shaggy Dark-Espresso Bull Elk Neck Mane Bust
+    const neckX = cx - sinA * 4;
+    g.fillStyle = '#3a2212'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 38, S + 4);
+    g.lineTo(neckX - 31, 86); g.lineTo(neckX - 36, 81);
+    g.lineTo(hx - 19, 68);
+    g.lineTo(hx + 19, 68);
+    g.lineTo(neckX + 36, 81); g.lineTo(neckX + 31, 86);
+    g.lineTo(neckX + 38, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Shaggy dark mane chest tufts & highlight strokes
+    g.strokeStyle = '#684428'; g.lineWidth = 1.7;
+    for (let mx0 = -18; mx0 <= 18; mx0 += 9) {
+      g.beginPath(); g.moveTo(neckX + mx0, 78); g.lineTo(neckX + mx0 * 1.1, 94); g.stroke();
+    }
+
+    // B. 3D Sculpted Slender Cervine Head, Towering 6-Point Royal Antlers & Bugling Snout
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Towering 3D Multi-Point Branching Royal Stag Antlers & Leaf-Shaped Cervine Ears
+    for (const s of [-1, 1]) {
+      const drawElkRack = (lw, col) => {
+        g.strokeStyle = col; g.lineWidth = lw;
+        g.beginPath();
+        // Main sweeping antler beam
+        g.moveTo(s * 10, -19);
+        g.quadraticCurveTo(s * 28, -26, s * 42, -42);
+        // Brow tine (1st point) curving forward/up
+        g.moveTo(s * 15, -21); g.quadraticCurveTo(s * 17, -31, s * 13, -38);
+        // Bez tine (2nd point)
+        g.moveTo(s * 23, -25); g.quadraticCurveTo(s * 25, -36, s * 22, -44);
+        // Trez tine (3rd point)
+        g.moveTo(s * 31, -30); g.lineTo(s * 32, -45);
+        // Royal 4th & 5th crown fork tines
+        g.moveTo(s * 36, -35); g.lineTo(s * 47, -33);
+        g.moveTo(s * 39, -38); g.lineTo(s * 46, -24);
+        g.stroke();
+      };
+      drawElkRack(5.2, '#0d1218');
+      drawElkRack(2.7, '#e2cfa0');
+      // Polished ivory tine tips
+      g.fillStyle = '#fffdf4';
+      for (const [tx, ty] of [[13, -38], [22, -44], [32, -45], [42, -42], [47, -33]]) {
+        g.beginPath(); g.arc(s * tx, ty, 1.5, 0, Math.PI * 2); g.fill();
+      }
+
+      // Leaf-shaped buckskin cervine ears below antler burrs
+      const earCock = stateIdx >= 2 ? 0.26 : 0.05;
+      g.save();
+      g.translate(s * 17, -11);
+      g.rotate(s * earCock);
+      g.fillStyle = '#9e6e36'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(0, -3.5);
+      g.quadraticCurveTo(s * 16, -11, s * 21, -2);
+      g.quadraticCurveTo(s * 14, 6, 0, 3.5);
+      g.closePath(); g.fill(); g.stroke();
+      if (!isBack) {
+        g.fillStyle = '#e8d2ae';
+        g.beginPath(); g.ellipse(s * 10, -1, 5.5, 2.2, s * 0.15, 0, Math.PI * 2); g.fill();
+      }
+      g.restore();
+    }
+
+    // Slender Diamond-Tapered Cervine Skull & Long Tapered Nasal Bridge
+    const snX = isBack ? 0 : (isProfile ? dirSign * 23 : isFront34 ? dirSign * 11 : 0);
+    const snY = 14 + pitch * 4;
+    const traceElkHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        g.moveTo(-d * 16, -21);
+        g.quadraticCurveTo(0, -25, d * 10, -16);
+        g.lineTo(d * 30, 5);
+        g.quadraticCurveTo(d * 33, 12, d * 26, 19);
+        g.quadraticCurveTo(d * 14, 22, -d * 8, 15);
+        g.quadraticCurveTo(-d * 21, 5, -d * 16, -21);
+      } else {
+        g.moveTo(-13, -21);
+        g.quadraticCurveTo(0, -25, 13, -21);
+        g.bezierCurveTo(22, -13, 22, 0, 17, 7);
+        g.lineTo(snX + 11, snY + 5);
+        g.quadraticCurveTo(snX, snY + 12, snX - 11, snY + 5);
+        g.lineTo(-17, 7);
+        g.bezierCurveTo(-22, 0, -22, -13, -13, -21);
+      }
+      g.closePath();
+    };
+
+    traceElkHead();
+    g.fillStyle = (isBack || isRear34) ? '#8c6230' : '#b8864a';
+    g.fill();
+
+    g.save();
+    traceElkHead();
+    g.clip();
+    g.fillStyle = '#845828';
+    g.beginPath(); g.ellipse(14 - sinA * 8, 8, 20, 24, -0.2, 0, Math.PI * 2); g.fill();
+    // Darker chocolate dorsal nasal bridge & crown cap
+    if (!isBack && !isRear34) {
+      g.fillStyle = '#68421e';
+      g.beginPath();
+      g.moveTo(-11, -24); g.lineTo(11, -24);
+      g.lineTo(snX + 5.5, snY - 1); g.lineTo(snX - 5.5, snY - 1);
+      g.closePath(); g.fill();
+      // Pale buff elk eye rings
+      g.fillStyle = '#e6c896';
+      if (!isProfile) {
+        g.beginPath(); g.ellipse(-11.5 + sinA * 4, -6, 6.8, 5.8, 0, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.ellipse(11.5 + sinA * 4, -6, 6.8, 5.8, 0, 0, Math.PI * 2); g.fill();
+      }
+    }
+    g.strokeStyle = rimCol; g.globalAlpha = 0.82; g.lineWidth = 5.2;
+    traceElkHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceElkHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      // Tapered Dark-Umber Cervine Snout Pad & Iconic Bull Elk Rut Bugle O-Mouth + Breath Plumes!
+      const bugling = stateIdx === 2 || stateIdx === 3;
+      if (bugling) {
+        // Tubular open bugling O-mouth + pink tongue + twin white breath-vapor condensation plumes!
+        g.fillStyle = '#380c10'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.1;
+        g.beginPath(); g.ellipse(snX, snY + 7.5, 6.5, 5.8, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#e86070';
+        g.beginPath(); g.ellipse(snX, snY + 8.5, 4.2, 2.8, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#f8f4e8';
+        g.fillRect(snX - 3.8, snY + 10.5, 7.6, 1.8);
+        // Twin white rut-bugle vapor steam puffs!
+        g.fillStyle = 'rgba(235, 248, 255, 0.52)';
+        g.beginPath();
+        g.arc(snX - 13, snY + 4, 3.6, 0, Math.PI * 2);
+        g.arc(snX - 18, snY + 1, 4.8, 0, Math.PI * 2);
+        g.arc(snX + 13, snY + 4, 3.6, 0, Math.PI * 2);
+        g.arc(snX + 18, snY + 1, 4.8, 0, Math.PI * 2);
+        g.fill();
+      } else {
+        // Cream lower chin & calm closed lip (with purple lupine flower stem when grazing!)
+        g.fillStyle = '#efe4cc'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.9;
+        g.beginPath(); g.ellipse(snX, snY + 6.8, isProfile ? 7 : 9.2, 4.2, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        if (stateIdx === 0 && (variantIdx === 1 || variantIdx === 2)) {
+          g.strokeStyle = '#68c248'; g.lineWidth = 2.0;
+          g.beginPath(); g.moveTo(snX + 6, snY + 6); g.quadraticCurveTo(snX + 16, snY + 8, snX + 21, snY + 13); g.stroke();
+        }
+      }
+
+      // Dark Leathery Cervine Nose Pad
+      const nx = snX + (isProfile ? dirSign * 3.5 : 0);
+      const ny = snY - 0.5;
+      g.fillStyle = '#22160e'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+      g.beginPath();
+      g.ellipse(nx, ny, isProfile ? 6.8 : 9.2, 5.2, 0, 0, Math.PI * 2);
+      g.fill(); g.stroke();
+      g.fillStyle = '#0a0604';
+      if (!isProfile) {
+        g.beginPath(); g.ellipse(nx - 4.2, ny, 1.8, 2.8, -0.35, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.ellipse(nx + 4.2, ny, 1.8, 2.8, 0.35, 0, Math.PI * 2); g.fill();
+      } else {
+        g.beginPath(); g.ellipse(nx + dirSign * 2.5, ny, 2.0, 2.8, dirSign * 0.3, 0, Math.PI * 2); g.fill();
+      }
+
+      // Expressive Dark-Amber Cervine Eyes + Preorbital Scent-Gland Dimple Creases
+      const ey = -6.5 + pitch * 4;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 9, ey, 4.8, 4.3, '#583214', 'ungulate', lidTopL, dirSign < 0, browY * 0.35);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 1, ey, 5.0, 4.5, '#583214', 'ungulate', lidTopL, dirSign > 0, browY * 0.35);
+        drawAnimalEye(dirSign * 16, ey, 3.8, 4.3, '#583214', 'ungulate', lidTopR, dirSign < 0, browY * 0.35);
+      } else {
+        drawAnimalEye(-11.5, ey, 4.8, 4.4, '#583214', 'ungulate', lidTopL, true, browY * 0.35);
+        drawAnimalEye(11.5, ey, 4.8, 4.4, '#583214', 'ungulate', lidTopR, false, browY * 0.35);
+        // Preorbital tear-gland notches below inner eye corners
+        g.strokeStyle = '#321c0c'; g.lineWidth = 1.8;
+        g.beginPath();
+        g.moveTo(-7.5, ey + 3.5); g.lineTo(-5.5, ey + 6.5);
+        g.moveTo(7.5, ey + 3.5);  g.lineTo(5.5, ey + 6.5);
+        g.stroke();
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'wolverine') {
+    // ========================================================================
+    // 9. ALPINE WOLVERINE (3D LOW-SLUNG BROAD MUSTELID SKULL & BADGER MASK)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 59 + pitch * 5 + bobY;
+
+    // A. Stocky Dark-Umber Mustelid Shoulders with Cream-Gold Lateral Harness Stripes
+    const neckX = cx - sinA * 3;
+    g.fillStyle = '#3e2a18'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 45, S + 4);
+    g.lineTo(neckX - 39, 83);
+    g.lineTo(hx - 26, 68);
+    g.lineTo(hx + 26, 68);
+    g.lineTo(neckX + 39, 83);
+    g.lineTo(neckX + 45, S + 4);
+    g.closePath();
+    g.fill();
+    g.save(); g.clip();
+    // Signature cream-gold wolverine lateral shoulder stripes!
+    g.strokeStyle = '#e0cfa4'; g.lineWidth = 6.5;
+    g.beginPath();
+    g.moveTo(hx - 22, 74); g.quadraticCurveTo(neckX - 30, 88, neckX - 38, S + 2);
+    g.moveTo(hx + 22, 74); g.quadraticCurveTo(neckX + 30, 88, neckX + 38, S + 2);
+    g.stroke();
+    g.restore();
+    g.stroke();
+
+    // B. 3D Sculpted Wide Low-Slung Flat-Crowned Mustelid Skull, Frosty Badger Mask & Crushing Fang Maw
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Small Low-Set Rounded Mustelid Ears with Cream Fur Rims
+    for (const s of [-1, 1]) {
+      const ex0 = s * (isProfile ? 6 : 27) - (isProfile ? dirSign * 9 : 0);
+      const ey0 = -16;
+      g.fillStyle = '#3e2a18'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      g.beginPath(); g.arc(ex0, ey0, 8.2, 0, Math.PI * 2); g.fill(); g.stroke();
+      if (!isBack) {
+        g.fillStyle = '#e0cfa4';
+        g.beginPath(); g.arc(ex0, ey0, 4.4, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Wide, Low-Slung, Flat-Crowned Bone-Crushing Mustelid Skull Silhouette (wider than tall!)
+    const traceWolverineHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        // Flat low crown -> short blunt powerful snout -> heavy muscular jaw -> shaggy cheek ruff
+        g.moveTo(-d * 24, -18);
+        g.quadraticCurveTo(0, -23, d * 15, -14);
+        g.lineTo(d * 31, -2);
+        g.quadraticCurveTo(d * 34, 6, d * 27, 14);
+        g.lineTo(d * 10, 19);
+        g.lineTo(-d * 16, 20);
+        g.lineTo(-d * 32, 13); g.lineTo(-d * 27, 7);
+        g.lineTo(-d * 34, 1);
+        g.closePath();
+      } else {
+        // Low flat crown -> wide flaring mustelid cheek-ruff -> broad muscular jaw
+        g.moveTo(-20, -20);
+        g.quadraticCurveTo(0, -23, 20, -20);
+        g.lineTo(32, -9);
+        g.lineTo(39, -1); g.lineTo(33, 3);
+        g.lineTo(41, 10); g.lineTo(33, 15);
+        g.quadraticCurveTo(20, 23, 0, 23);
+        g.quadraticCurveTo(-20, 23, -33, 15);
+        g.lineTo(-41, 10); g.lineTo(-33, 3);
+        g.lineTo(-39, -1); g.lineTo(-32, -9);
+      }
+      g.closePath();
+    };
+
+    traceWolverineHead();
+    g.fillStyle = (isBack || isRear34) ? '#3e2a18' : '#583e26';
+    g.fill();
+
+    g.save();
+    traceWolverineHead();
+    g.clip();
+    if (!isBack && !isRear34) {
+      // Signature Wolverine Frosty Cream-Gold Forehead Band & Cheek-Ruff Mask Ring!
+      g.fillStyle = '#e2d0a4';
+      g.beginPath();
+      g.ellipse(sinA * 6, -2, 32, 18, 0, 0, Math.PI * 2);
+      g.fill();
+      // Deep soot-brown central bandit face shield & snout bridge inside the cream ring
+      g.fillStyle = '#26180e';
+      g.beginPath();
+      g.ellipse(sinA * 10, 4, 20, 14, 0, 0, Math.PI * 2);
+      g.fill();
+      // Dark chocolate crown cap dipping into a sharp V between the brows
+      g.fillStyle = '#382414';
+      g.beginPath();
+      g.moveTo(-28, -24); g.lineTo(28, -24);
+      g.lineTo(14 + sinA * 5, -13);
+      g.lineTo(sinA * 6, -7);
+      g.lineTo(-14 + sinA * 5, -13);
+      g.closePath(); g.fill();
+    } else {
+      g.fillStyle = '#2c1c10';
+      g.beginPath(); g.ellipse(0, 4, 24, 18, 0, 0, Math.PI * 2); g.fill();
+    }
+    g.strokeStyle = rimCol; g.globalAlpha = 0.85; g.lineWidth = 5.5;
+    traceWolverineHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceWolverineHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      const snX = isProfile ? dirSign * 21 : isFront34 ? dirSign * 11 : 0;
+      const snY = 7 + pitch * 4;
+      const roaring = stateIdx === 2 || stateIdx === 3;
+
+      // 3D Hinged Bone-Crushing Mustelid Fang Maw (6 interlocking white fangs!)
+      if (roaring) {
+        const mw = isProfile ? 12 : 16;
+        g.fillStyle = '#26180e'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+        g.beginPath(); g.ellipse(snX, snY + 13.5, mw * 0.9, 7.8, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#480a0e'; g.strokeStyle = '#120a08'; g.lineWidth = 2.1;
+        hudHeadRoundedRectPath(g, snX - mw + 1.5, snY + 2.5, (mw - 1.5) * 2, 13.5, 5);
+        g.fill(); g.stroke();
+        g.fillStyle = '#e03e4a';
+        g.beginPath(); g.ellipse(snX, snY + 11, mw * 0.55, 3.8, 0, 0, Math.PI * 2); g.fill();
+        // 4 Heavy Canine Fangs + Carnassial Teeth Row
+        g.fillStyle = '#ffffff'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+        const fSpan = isProfile ? 6.0 : 9.8;
+        for (const s of [-1, 1]) {
+          if (isProfile && s < 0) continue;
+          g.beginPath();
+          g.moveTo(snX + s * fSpan - 2.4, snY + 2.5);
+          g.lineTo(snX + s * fSpan, snY + 10.8);
+          g.lineTo(snX + s * fSpan + 2.4, snY + 2.5);
+          g.closePath(); g.fill(); g.stroke();
+          g.beginPath();
+          g.moveTo(snX + s * (fSpan - 1.5) - 2.0, snY + 15.2);
+          g.lineTo(snX + s * (fSpan - 1.5), snY + 9.5);
+          g.lineTo(snX + s * (fSpan - 1.5) + 2.0, snY + 15.2);
+          g.closePath(); g.fill(); g.stroke();
+        }
+        if (!isProfile) {
+          g.fillRect(snX - 5.8, snY + 2.8, 11.6, 2.2);
+          g.fillRect(snX - 4.8, snY + 13.5, 9.6, 2.0);
+        }
+      } else {
+        // Even when calm/suspicious, wolverine shows protruding lower/upper canine tips!
+        g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+        g.beginPath();
+        g.moveTo(snX - 10, snY + 5.5); g.quadraticCurveTo(snX, snY + 2.5, snX + 10, snY + 5.5);
+        g.stroke();
+        g.fillStyle = '#ffffff'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+        for (const s of (isProfile ? [dirSign * 4] : [-7.5, 7.5])) {
+          g.beginPath();
+          g.moveTo(snX + s - 1.9, snY + 4.8);
+          g.lineTo(snX + s, snY + 9.8);
+          g.lineTo(snX + s + 1.9, snY + 4.8);
+          g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Broad Blunt Soot-Black Mustelid Snout & Nose Pad
+      const nx = snX + (isProfile ? dirSign * 4 : 0);
+      const ny = snY - 2.5;
+      g.fillStyle = '#14100e'; g.strokeStyle = '#050404'; g.lineWidth = 2.0;
+      g.beginPath();
+      g.ellipse(nx, ny, isProfile ? 6.5 : 8.8, 4.8, 0, 0, Math.PI * 2);
+      g.fill(); g.stroke();
+      g.fillStyle = 'rgba(255,255,255,0.42)';
+      g.beginPath(); g.ellipse(nx - 2, ny - 1.8, 3.4, 1.1, -0.1, 0, Math.PI * 2); g.fill();
+
+      // Small Deep-Set Ferocious Amber-Orange Mustelid Predator Eyes
+      const ey = -5.8 + pitch * 4;
+      const bTilt = stateIdx >= 1 ? 0.68 : 0.42;
+      browTiltL = Math.max(browTiltL, bTilt);
+      browTiltR = Math.max(browTiltR, bTilt);
+      if (isProfile) {
+        drawAnimalEye(dirSign * 11, ey, 4.2, 3.5, '#ff9420', 'bear', lidTopL, dirSign < 0, 1.2);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 0, ey, 4.4, 3.6, '#ff9420', 'bear', lidTopL, dirSign > 0, 1.2);
+        drawAnimalEye(dirSign * 17, ey, 3.6, 3.4, '#ff9420', 'bear', lidTopR, dirSign < 0, 1.2);
+      } else {
+        drawAnimalEye(-13.0, ey, 4.4, 3.6, '#ff9420', 'bear', lidTopL, true, 1.2);
+        drawAnimalEye(13.0, ey, 4.4, 3.6, '#ff9420', 'bear', lidTopR, false, 1.2);
+      }
+    }
+    g.restore();
+  }
+
+  // Impact flash on HURT
+  if (flashAmt > 0.02) {
+    g.fillStyle = 'rgba(255, 82, 92,' + flashAmt.toFixed(2) + ')';
+    g.fillRect(0, 0, S, S);
+  }
+  // Inner depth vignette
+  const vig = g.createRadialGradient(cx, cy, medR * 0.68, cx, cy, medR + 1);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(4,8,12,0.55)');
+  g.fillStyle = vig;
+  g.fillRect(0, 0, S, S);
+  g.restore(); // end medallion clip
+
+  // Outer 3D color-coded metallic bezel ring
+  g.strokeStyle = '#060a0e'; g.lineWidth = 4.6;
+  g.beginPath(); g.arc(cx, cy, medR + 1.5, 0, Math.PI * 2); g.stroke();
+  g.strokeStyle = rimCol; g.globalAlpha = isBack ? 0.58 : 0.88; g.lineWidth = 2.4;
+  g.beginPath(); g.arc(cx, cy, medR, 0, Math.PI * 2); g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,0.45)'; g.globalAlpha = 1; g.lineWidth = 2.0; g.lineCap = 'round';
+  g.beginPath(); g.arc(cx, cy, medR - 1.4, -Math.PI * 0.82, -Math.PI * 0.28); g.stroke();
+  g.restore();
+}
+
 function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profile) {
   const prof = profile || HUD_ENEMY_PROFILES.normal;
   const S = HUD_HEAD_FRAME_SIZE;
@@ -72106,7 +74869,10 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
   const isFem = !!prof.female;
   const isRobot = prof.head === 'robot';
   const isOccult = prof.head === 'occult_hood';
-  const isAlien = prof.head === 'alien';
+  const isAlien = prof.head === 'alien' || prof.head === 'saucer_dome';
+  const isBug = prof.head === 'bug';
+  const isGator = prof.head === 'alien_gator';
+  const isZombie = prof.head === 'zombie';
 
   // Per-state color-coding & palette
   let rimCol = '#68e2ae', bgHi = '#162b30', bgLo = '#060c10';
@@ -72138,51 +74904,73 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
   let mouthKind = 0; // 0:neutral 1:bored/whistle 2:squint-frown 3:gasp 4:shout 5:grit 6:snarl 7:wince
   let winceEyes = false;
 
-  if (stateIdx === 0) { // UNAWARE
+  let enemySweat = false;
+  if (stateIdx === 0) { // UNAWARE (5 variants)
     if (variantIdx === 0) {
       lidTopL = lidTopR = isFem ? 0.16 : 0.24; mouthKind = 0;
     } else if (variantIdx === 1) {
       lidTopL = lidTopR = 0.94; pitch = 0.1; bobY = 1.8; mouthKind = 0;
-    } else {
+    } else if (variantIdx === 2) {
       lidTopL = lidTopR = isFem ? 0.26 : 0.36; gazeX = 0.4; roll = 0.05; mouthKind = 1;
+    } else if (variantIdx === 3) { // drowsy big yawn
+      lidTopL = lidTopR = 0.62; pitch = -0.12; bobY = -1.2; browY = -2.2; mouthKind = 3;
+    } else { // relaxed side-glance smirk
+      gazeX = -0.45; roll = -0.06; browTiltL = -0.22; mouthKind = 8;
     }
-  } else if (stateIdx === 1) { // SUSPICIOUS
+  } else if (stateIdx === 1) { // SUSPICIOUS (5 variants)
     browTiltL = isFem ? 0.26 : 0.38; browTiltR = isFem ? -0.22 : -0.18;
     lidTopL = 0.34; lidTopR = 0.16; mouthKind = 2;
     if (variantIdx === 0) {
       lidTopL = lidTopR = 0.42; lidBot = 0.22; browTiltL = browTiltR = isFem ? 0.3 : 0.42; browY = 1.8;
     } else if (variantIdx === 1) {
       browTiltL = isFem ? 0.36 : 0.5; browTiltR = -0.45; roll = 0.08; pitch = -0.06;
-    } else {
+    } else if (variantIdx === 2) {
       lidTopL = lidTopR = 0.32; browTiltL = browTiltR = isFem ? 0.36 : 0.52; gazeX = -0.35; pitch = 0.08;
+    } else if (variantIdx === 3) { // cocked-head skeptical squint + smirk
+      roll = -0.14; gazeX = 0.48; lidTopL = 0.14; lidTopR = 0.52;
+      browTiltL = -0.28; browTiltR = 0.48; mouthKind = 8;
+    } else { // chin-rubbing concentration tongue bite
+      pitch = 0.14; roll = 0.09; lidTopL = lidTopR = 0.44; mouthKind = 9;
     }
-  } else if (stateIdx === 2) { // ALERT
+  } else if (stateIdx === 2) { // ALERT (5 variants)
     lidTopL = lidTopR = 0.02; lidBot = 0; browY = -4.5; browTiltL = browTiltR = -0.22;
     if (variantIdx === 0) {
       pitch = -0.16; bobY = -2; mouthKind = 3;
     } else if (variantIdx === 1) {
       pitch = -0.1; browTiltL = browTiltR = isFem ? 0.24 : 0.35; browY = -1.5; mouthKind = 4;
-    } else {
+    } else if (variantIdx === 2) {
       browTiltL = browTiltR = isFem ? 0.34 : 0.46; browY = 1; mouthKind = 5;
+    } else if (variantIdx === 3) { // panicked cold-sweat double-take
+      roll = -0.09; pitch = -0.18; browY = -5.8; enemySweat = true; mouthKind = 4;
+    } else { // hostile target-spotted fang snarl
+      pitch = 0.10; browTiltL = browTiltR = 0.65; browY = 2.0; mouthKind = 6;
     }
-  } else if (stateIdx === 3) { // COMBAT
+  } else if (stateIdx === 3) { // COMBAT (5 variants)
     pitch = 0.12; browTiltL = browTiltR = isFem ? 0.52 : 0.72; browY = isFem ? 2.4 : 3.2;
     lidTopL = lidTopR = 0.24; lidBot = 0.2;
     if (variantIdx === 0) {
       mouthKind = 5; bobY = 1.2;
     } else if (variantIdx === 1) {
       roll = -0.06; mouthKind = 6;
-    } else {
+    } else if (variantIdx === 2) {
       pitch = -0.06; roll = 0.06; mouthKind = 4; bobY = -1.4;
+    } else if (variantIdx === 3) { // unhinged one-eye dead-aim battle smirk
+      lidTopL = 0.88; lidTopR = 0.14; gazeX = 0.25; roll = -0.08; mouthKind = 8;
+    } else { // berserker war-cry roar
+      pitch = -0.14; bobY = -1.8; lidTopL = lidTopR = 0.08; mouthKind = 6;
     }
-  } else { // HURT
+  } else { // HURT (5 variants)
     browTiltL = browTiltR = isFem ? 0.42 : 0.58; mouthKind = 7;
     if (variantIdx === 0) {
       roll = -0.16; pitch = -0.16; bobY = 2.2; winceEyes = true;
     } else if (variantIdx === 1) {
       roll = 0.14; pitch = -0.12; bobY = 1.6; lidTopL = 0.85; lidTopR = 0.35;
-    } else {
+    } else if (variantIdx === 2) {
       roll = -0.09; pitch = 0.18; bobY = 2.8; lidTopL = lidTopR = 0.65;
+    } else if (variantIdx === 3) { // bell-rung dazed knockout wince + tongue out
+      roll = 0.19; pitch = 0.14; bobY = 2.6; winceEyes = true; enemySweat = true; mouthKind = 9;
+    } else { // jaw-rattled teeth clench recoil
+      roll = -0.18; pitch = -0.22; bobY = -2.0; lidTopL = 0.32; lidTopR = 0.92; mouthKind = 5;
     }
   }
   if (prof.wildBrows) { browTiltL += 0.16; browTiltR += 0.16; }
@@ -72241,6 +75029,12 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
     g.beginPath(); g.moveTo(8, y); g.lineTo(S - 8, y); g.stroke();
   }
 
+  // Dedicated 100% Non-Humanoid 3D Animal Head Renderer (Passes 1–3: horse, cow, grizzly_bear, gray_wolf, mountain_lion, moose, bighorn_sheep, elk, wolverine)
+  if (prof.head === 'horse' || prof.head === 'cow' || prof.head === 'grizzly_bear' || prof.head === 'gray_wolf' || prof.head === 'mountain_lion' || prof.head === 'moose' || prof.head === 'bighorn_sheep' || prof.head === 'elk' || prof.head === 'wolverine') {
+    paintHudAnimalHead3D(g, S, cx, cy, medR, stateIdx, variantIdx, angleIdx, sinA, dirSign, isBack, isRear34, isProfile, isFront34, pitch, roll, bobY, lidTopL, lidTopR, browTiltL, browTiltR, browY, gazeX, gazeY, winceEyes, enemySweat, rimCol, flashAmt, prof);
+    return;
+  }
+
   // 2. Outfit / Shirt Collar Bust (archetype-accurate colors & trim)
   const neckX = cx + sinA * 4;
   const neckY = (isBack || isRear34) ? 90 + bobY * 0.45 : 93 + bobY * 0.45;
@@ -72292,7 +75086,7 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
 
   // 3. 3D Cel-Shaded Circular Enemy Head Sphere (earless, softer contour for female)
   const headX = cx + sinA * 4;
-  const headY = (prof.head === 'stetson' || prof.head === 'bandit_hat' || prof.head === 'cop_hat') ? (63 + pitch * 5 + bobY) : (58 + pitch * 6 + bobY);
+  const headY = prof.head === 'darchon' ? (68 + pitch * 4 + bobY * 0.6) : (prof.head === 'stetson' || prof.head === 'bandit_hat' || prof.head === 'cop_hat') ? (63 + pitch * 5 + bobY) : (58 + pitch * 6 + bobY);
   const headR = isFem ? 32 : 33;
 
   g.save();
@@ -72320,7 +75114,7 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
   }
 
   // Hat back brim drawn behind head for Stetson / Bandit Hat / Cop Hat
-  if (prof.head === 'stetson' || prof.head === 'bandit_hat' || prof.head === 'cop_hat') {
+  if (prof.head === 'stetson' || prof.head === 'bandit_hat' || prof.head === 'cop_hat' || prof.head === 'boss_brawler') {
     const brimW = prof.head === 'cop_hat' ? 43 : 48;
     const brimY = -15 + pitch * 3;
     g.fillStyle = '#141214';
@@ -72640,6 +75434,16 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
           g.fill(); g.stroke();
           g.lineWidth = 1.0;
           g.beginPath(); g.moveTo(mx - mw + 1, my + mh * 0.12); g.lineTo(mx + mw - 1, my + mh * 0.12); g.stroke();
+        } else if (mouthKind === 8) {
+          g.beginPath();
+          g.moveTo(mx - 6.0 * mScale, my + 1.0);
+          g.quadraticCurveTo(mx + 1.0, my + 2.0, mx + 7.2 * mScale, my - 2.6);
+          g.stroke();
+        } else if (mouthKind === 9) {
+          const mw = 7.4 * mScale;
+          g.beginPath(); g.moveTo(mx - mw, my + 0.5); g.lineTo(mx + mw, my + 0.5); g.stroke();
+          g.fillStyle = '#f26d7d';
+          g.beginPath(); g.ellipse(mx + 1.8 * mScale, my + 3.2, 3.4 * mScale, 3.2, 0.12, 0, Math.PI * 2); g.fill(); g.stroke();
         } else {
           const mw = 8.2 * mScale;
           const mh = 5.0;
@@ -72647,6 +75451,15 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
           hudHeadRoundedRectPath(g, mx - mw, my - mh * 0.45, mw * 2, mh * 1.3, 4);
           g.fill(); g.stroke();
         }
+      }
+      if (enemySweat && !isBack) {
+        const sx = -18 + sinA * 5, sy = -11;
+        g.fillStyle = '#9ceeff'; g.strokeStyle = '#183846'; g.lineWidth = 1.1;
+        g.beginPath();
+        g.moveTo(sx, sy - 4.2);
+        g.quadraticCurveTo(sx + 3.0, sy + 1, sx, sy + 3.4);
+        g.quadraticCurveTo(sx - 3.0, sy + 1, sx, sy - 4.2);
+        g.closePath(); g.fill(); g.stroke();
       }
 
       // Bandit face bandana kerchief covering nose & lower face
@@ -72674,7 +75487,7 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
       }
 
       // Female hair framing crown / bangs / back-of-head wrap (inside cranium clip)
-      if (prof.hair) {
+      if (prof.hair && prof.head !== 'darchon' && prof.head !== 'dad_glasses' && prof.head !== 'citizen_hair' && prof.head !== 'bartender_hair' && prof.head !== 'trainer_cap') {
         g.fillStyle = prof.hair;
         g.strokeStyle = '#0d1218';
         g.lineWidth = 2.2;
@@ -72776,6 +75589,619 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
           g.beginPath(); g.moveTo(-headR - 2, isBack ? 6 : helmBottom); g.quadraticCurveTo(0, isBack ? 12 : helmBottom + 5, headR + 2, isBack ? 6 : helmBottom); g.stroke();
         }
       }
+
+      // Bomber flight helmet + heavy amber goggles
+      if (prof.head === 'bomber_goggles') {
+        g.fillStyle = prof.helm;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, isBack ? 10 : -8);
+        g.quadraticCurveTo(0, isBack ? 16 : -2, -headR - 3, isBack ? 10 : -8);
+        g.closePath(); g.fill();
+        g.fillStyle = prof.helmHi;
+        g.beginPath(); g.ellipse(-10 + sinA * 5, -22, 13, 6, -0.3, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#181c22';
+        g.fillRect(-headR - 2, -16, (headR + 2) * 2, 7);
+        if (!isBack && !isRear34) {
+          const gx = isProfile ? dirSign * 18 : isFront34 ? dirSign * 11 : 0;
+          const drawGog = (lx, lw) => {
+            g.fillStyle = '#20262e'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+            g.beginPath(); g.ellipse(lx, -13, lw + 2.4, 7.2, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+            g.fillStyle = prof.goggleLens;
+            g.beginPath(); g.ellipse(lx, -13, lw - 0.4, 5.0, 0, 0, Math.PI * 2); g.fill();
+            g.fillStyle = 'rgba(255,255,255,0.68)';
+            g.beginPath(); g.ellipse(lx - 1.5, -14.8, lw * 0.35, 1.8, -0.3, 0, Math.PI * 2); g.fill();
+          };
+          if (isProfile) drawGog(gx, 7); else { drawGog(gx - 11, 8.2); drawGog(gx + 11, isFront34 ? 6.6 : 8.2); }
+        }
+      }
+
+      // Heavy Aerial Tank reinforced helmet + glowing twin visor
+      if (prof.head === 'tank_helmet') {
+        g.fillStyle = prof.helm;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, isBack ? 12 : 2);
+        g.quadraticCurveTo(0, isBack ? 18 : 8, -headR - 3, isBack ? 12 : 2);
+        g.closePath(); g.fill();
+        g.fillStyle = prof.helmDk;
+        g.beginPath(); g.ellipse(16 - sinA * 8, -12, 24, 18, -0.2, 0, Math.PI * 2); g.fill();
+        g.fillStyle = prof.helmHi;
+        g.beginPath(); g.ellipse(-10 + sinA * 5, -22, 13, 6, -0.3, 0, Math.PI * 2); g.fill();
+        if (!isBack && !isRear34) {
+          const vx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 11 : 0;
+          const vw = isProfile ? 13 : 21;
+          g.fillStyle = '#0e1218';
+          hudHeadRoundedRectPath(g, vx - vw, -9, vw * 2, 10, 3); g.fill();
+          g.fillStyle = stateIdx >= 2 ? '#ff3c46' : prof.visorCol;
+          g.fillRect(vx - vw + 3, -6, vw * 2 - 6, 3.8);
+        }
+      }
+
+      // Street Gang forehead bandana + knot at back
+      if (prof.head === 'gang_bandana') {
+        g.fillStyle = prof.bandCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath();
+        g.moveTo(-headR - 2, -19); g.quadraticCurveTo(0, -14, headR + 2, -19);
+        g.lineTo(headR + 2, -9); g.quadraticCurveTo(0, -5, -headR - 2, -9);
+        g.closePath(); g.fill(); g.stroke();
+        if (isBack || isRear34) {
+          const kx = isBack ? 0 : -dirSign * 12;
+          g.fillStyle = prof.bandCol;
+          g.beginPath(); g.arc(kx, -11, 5.2, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.beginPath(); g.moveTo(kx - 2, -8); g.lineTo(kx - 9, 4); g.lineTo(kx - 1, -2); g.closePath(); g.fill(); g.stroke();
+          g.beginPath(); g.moveTo(kx + 2, -8); g.lineTo(kx + 9, 4); g.lineTo(kx + 1, -2); g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Darchon 1:1 Reference PNG Facial Sculpting: gaunt cheekbones, shaded nose bridge, furrowed brows, wide Wayfarer shades & 4 reference mouths
+      if (prof.head === 'darchon') {
+        if (!isBack && !isRear34) {
+          const sx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+          const sy = pitch * 5 - 3;
+          // Clean face backdrop (masks generic eye/mouth layer so Darchon renders his exact PNG anatomy)
+          g.fillStyle = skinBase;
+          g.beginPath(); g.arc(0, 0, headR - 1, 0, Math.PI * 2); g.fill();
+          // Deep gaunt left-side shadow & lower cheek hollows matching 1000220930.png
+          g.fillStyle = '#3a3530';
+          g.beginPath(); g.ellipse(-15 + sinA * 5, 6, 18, 28, -0.18, 0, Math.PI * 2); g.fill();
+          g.fillStyle = '#24211e';
+          g.beginPath(); g.ellipse(-25 + sinA * 4, 10, 11, 24, 0.1, 0, Math.PI * 2); g.fill();
+          // Right forehead & cheekbone cel highlight planes
+          g.fillStyle = '#7c746a';
+          g.beginPath(); g.ellipse(sx + 13, sy - 11, 9.5, 5.5, 0.45, 0, Math.PI * 2); g.fill();
+          g.beginPath(); g.ellipse(sx + 15, sy + 9, 8.5, 5.0, -0.35, 0, Math.PI * 2); g.fill();
+
+          // Sculpted 3D nose bridge, dark nostril wings & nasolabial smile creases
+          g.fillStyle = '#322e29';
+          g.beginPath();
+          g.moveTo(sx - 1.5, sy + 1); g.lineTo(sx - 5.2, sy + 11.5);
+          g.quadraticCurveTo(sx, sy + 14.5, sx + 5.2, sy + 11.5);
+          g.lineTo(sx + 2.0, sy + 1); g.closePath(); g.fill();
+          g.fillStyle = '#7e766c';
+          g.beginPath();
+          g.moveTo(sx + 0.2, sy + 1.5); g.lineTo(sx + 3.4, sy + 10.2);
+          g.lineTo(sx + 0.5, sy + 11.2); g.closePath(); g.fill();
+          g.strokeStyle = '#11100f'; g.lineWidth = 1.9; g.lineCap = 'round';
+          g.beginPath();
+          g.moveTo(sx - 4.6, sy + 10.5); g.quadraticCurveTo(sx, sy + 13.8, sx + 4.8, sy + 10.5);
+          g.stroke();
+
+          // Gaunt cheekbone & nasolabial contour lines
+          g.strokeStyle = '#171513'; g.lineWidth = 1.8;
+          if (!isProfile) {
+            g.beginPath();
+            g.moveTo(-25, sy + 5); g.quadraticCurveTo(-17, sy + 14, -14, sy + 22);
+            g.moveTo(25, sy + 6); g.quadraticCurveTo(20, sy + 15, 17, sy + 24);
+            g.moveTo(sx - 8, sy + 12); g.quadraticCurveTo(sx - 13, sy + 16, sx - 11, sy + 21);
+            g.moveTo(sx + 8, sy + 12); g.quadraticCurveTo(sx + 13, sy + 16, sx + 12, sy + 20);
+            g.stroke();
+          }
+
+          // Deep furrowed V-brow creases & arched dark brow ridges above the sunglasses
+          g.strokeStyle = '#12100e'; g.lineWidth = 1.8;
+          g.beginPath();
+          g.moveTo(sx - 5.2, sy - 11.5); g.quadraticCurveTo(sx - 2.0, sy - 8.5, sx - 1.2, sy - 5.0);
+          g.moveTo(sx + 4.8, sy - 11.5); g.quadraticCurveTo(sx + 2.0, sy - 8.5, sx + 1.2, sy - 5.0);
+          g.moveTo(sx - 0.5, sy - 9.8); g.lineTo(sx - 0.2, sy - 5.2);
+          g.stroke();
+          g.lineWidth = 2.6;
+          g.beginPath();
+          g.moveTo(sx - 22, sy - 6.8); g.quadraticCurveTo(sx - 13, sy - 10.5, sx - 5, sy - 7.0);
+          g.moveTo(sx + 5, sy - 7.0); g.quadraticCurveTo(sx + 14, sy - 10.8, sx + 22, sy - 6.5);
+          g.stroke();
+
+          // 4 Exact Reference PNG Mouths:
+          // - PNG 1 (1000220930.png): Asymmetric left-side clenched teeth sneer tapering to right smirk line
+          // - PNG 2 (1000220929.png): Wide open dark mouth cavity (talking frame 1)
+          // - PNG 3 (1000220928.png): Wide open dark mouth with bright red tongue (talking frame 2)
+          // - PNG 4 (1000220927.png): Wide open gritted teeth rows with red tongue between (combat/roar frame 3)
+          const my = sy + 17.8;
+          const mMode = stateIdx === 0 ? (variantIdx < 3 ? 0 : variantIdx === 3 ? 1 : 2)
+            : stateIdx === 1 ? (variantIdx % 3 === 0 ? 0 : variantIdx % 3 === 1 ? 1 : 2)
+            : stateIdx === 2 ? (variantIdx === 0 ? 1 : variantIdx <= 2 ? 2 : 3)
+            : stateIdx === 3 ? (variantIdx === 1 ? 2 : 3)
+            : (variantIdx % 2 === 0 ? 3 : 2);
+          if (mMode === 0) {
+            // PNG 1: Asymmetric left-side exposed teeth wedge tapering into right smirk line
+            g.fillStyle = '#0f0e0d'; g.strokeStyle = '#0b0a09'; g.lineWidth = 2.0;
+            g.beginPath();
+            g.moveTo(sx - 9.8, my + 0.6);
+            g.quadraticCurveTo(sx - 8.5, my - 3.6, sx - 2.0, my - 1.2);
+            g.quadraticCurveTo(sx + 5.0, my + 0.6, sx + 10.8, my - 0.5);
+            g.quadraticCurveTo(sx + 4.0, my + 1.8, sx - 8.8, my + 1.8);
+            g.closePath();
+            g.fill(); g.stroke();
+            // Grey-white clenched left tooth block + horizontal tooth division line
+            g.fillStyle = '#b4aca2';
+            g.beginPath();
+            g.moveTo(sx - 8.4, my - 0.2);
+            g.quadraticCurveTo(sx - 7.2, my - 2.6, sx - 2.2, my - 0.7);
+            g.lineTo(sx - 1.0, my + 0.9);
+            g.lineTo(sx - 8.2, my + 1.1);
+            g.closePath();
+            g.fill();
+            g.strokeStyle = '#221f1c'; g.lineWidth = 1.1;
+            g.beginPath(); g.moveTo(sx - 8.2, my + 0.2); g.lineTo(sx + 1.5, my + 0.5); g.stroke();
+          } else {
+            // PNGs 2, 3, 4: Wide open talking / shouting mouth cavity
+            const mw = isProfile ? 7.5 : 12.2;
+            const mh = mMode === 3 ? 4.8 : 4.2;
+            g.fillStyle = '#181715'; g.strokeStyle = '#090808'; g.lineWidth = 2.0;
+            g.beginPath();
+            g.moveTo(sx - mw, my - 0.5);
+            g.quadraticCurveTo(sx - mw * 0.4, my - mh, sx + mw * 0.2, my - mh * 0.75);
+            g.quadraticCurveTo(sx + mw, my - mh * 0.35, sx + mw, my + 1.2);
+            g.quadraticCurveTo(sx + mw * 0.3, my + mh, sx - mw * 0.5, my + mh * 0.85);
+            g.quadraticCurveTo(sx - mw, my + mh * 0.5, sx - mw, my - 0.5);
+            g.closePath();
+            g.fill(); g.stroke();
+            if (mMode === 2 || mMode === 3) {
+              // PNG 3 & 4: Bright red tongue inside dark mouth cavity
+              g.fillStyle = '#ff2e2e';
+              g.beginPath();
+              g.ellipse(sx - 1.5, my + 0.8, isProfile ? 3.2 : 4.6, 2.5, 0.2, 0, Math.PI * 2);
+              g.fill();
+            }
+            if (mMode === 3) {
+              // PNG 4: Bright white top & bottom teeth bars framing the red tongue
+              g.fillStyle = '#f8f8f6';
+              hudHeadRoundedRectPath(g, sx - mw * 0.82, my - mh * 0.72, mw * 1.62, 2.4, 1.1); g.fill();
+              hudHeadRoundedRectPath(g, sx - mw * 0.78, my + mh * 0.22, mw * 1.42, 2.3, 1.1); g.fill();
+            }
+          }
+
+          // Double horizontal lower-lip / chin shadow creases from reference PNG
+          g.strokeStyle = '#0d0c0b'; g.lineWidth = 2.1;
+          g.beginPath();
+          g.moveTo(sx - 4.2, my + 5.2); g.quadraticCurveTo(sx, my + 5.8, sx + 4.2, my + 4.9);
+          g.stroke();
+          g.lineWidth = 1.4;
+          g.beginPath();
+          g.moveTo(sx - 4.6, my + 7.2); g.quadraticCurveTo(sx, my + 6.4, sx + 4.6, my + 7.2);
+          g.stroke();
+        }
+      }
+
+      // SIA Agent dark tactical sunglasses
+      if (prof.head === 'shades' && !isBack && !isRear34) {
+        const sx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+        const sy = pitch * 6 - 3;
+        g.fillStyle = '#0c1016'; g.strokeStyle = '#384454'; g.lineWidth = 1.6;
+        if (isProfile) {
+          hudHeadRoundedRectPath(g, sx - 8, sy - 5, 16, 10, 3); g.fill(); g.stroke();
+        } else {
+          hudHeadRoundedRectPath(g, sx - 21, sy - 5.5, 18, 10.5, 3); g.fill(); g.stroke();
+          hudHeadRoundedRectPath(g, sx + 3, sy - 5.5, isFront34 ? 15 : 18, 10.5, 3); g.fill(); g.stroke();
+          g.fillRect(sx - 3, sy - 3, 6, 2.4);
+          g.fillStyle = 'rgba(130, 224, 255, 0.42)';
+          g.fillRect(sx - 18, sy - 3.5, 6, 2.2); g.fillRect(sx + 6, sy - 3.5, 6, 2.2);
+        }
+      }
+
+      // Occult Zombie sunken dark hollows + eerie glowing pupils + stitched mouth
+      if (isZombie && !isBack && !isRear34) {
+        const zx = isProfile ? dirSign * 18 : isFront34 ? dirSign * 10 : 0;
+        const zy = pitch * 6 - 3;
+        const drawZEye = (ex) => {
+          g.fillStyle = '#1b221a';
+          g.beginPath(); g.ellipse(ex, zy, 6.8, 5.8, 0, 0, Math.PI * 2); g.fill();
+          g.fillStyle = stateIdx >= 2 ? '#ff5248' : prof.eyeGlow;
+          g.beginPath(); g.arc(ex + gazeX * 2, zy, stateIdx === 2 ? 3.2 : 2.5, 0, Math.PI * 2); g.fill();
+        };
+        if (isProfile) drawZEye(zx); else { drawZEye(zx - 11); drawZEye(zx + 11); }
+        g.strokeStyle = '#1c2418'; g.lineWidth = 1.8;
+        g.beginPath(); g.moveTo(zx - 10, zy + 17); g.lineTo(zx + 10, zy + 17); g.stroke();
+        for (let sx = -7; sx <= 7; sx += 4.5) {
+          g.beginPath(); g.moveTo(zx + sx, zy + 14.5); g.lineTo(zx + sx, zy + 19.5); g.stroke();
+        }
+      }
+
+      // Giant Bug faceted compound eyes & mandibles
+      if (isBug && !isBack && !isRear34) {
+        const bx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+        const by = pitch * 6 - 3;
+        const drawComp = (ex, ew) => {
+          g.fillStyle = stateIdx >= 2 ? '#ff2a38' : prof.eyeCol;
+          g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+          g.beginPath(); g.ellipse(ex, by, ew, 10.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = 'rgba(255,240,180,0.55)';
+          g.beginPath(); g.ellipse(ex - 2.5, by - 4, ew * 0.36, 3.2, -0.3, 0, Math.PI * 2); g.fill();
+        };
+        if (isProfile) drawComp(bx, 7.5); else { drawComp(bx - 13, 9.5); drawComp(bx + 13, isFront34 ? 7.8 : 9.5); }
+      }
+
+      // Alien Gator reptilian dorsal ridge + slitted gold predator pupils + jagged teeth
+      if (isGator && !isBack && !isRear34) {
+        const gx = isProfile ? dirSign * 18 : isFront34 ? dirSign * 10 : 0;
+        const gy = pitch * 6 - 4;
+        const drawSlit = (ex) => {
+          g.fillStyle = '#f8d238'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+          g.beginPath(); g.ellipse(ex, gy, 6.2, 4.6, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = '#0d1218';
+          g.beginPath(); g.ellipse(ex + gazeX * 2, gy, 1.5, 4.0, 0, 0, Math.PI * 2); g.fill();
+        };
+        if (isProfile) drawSlit(gx); else { drawSlit(gx - 11, 0); drawSlit(gx + 11, 0); }
+        // Jagged gator teeth row
+        g.fillStyle = '#f8f6ee'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+        const ty = gy + 17;
+        for (let tx = -10; tx <= 10; tx += 5) {
+          g.beginPath(); g.moveTo(gx + tx - 2.2, ty); g.lineTo(gx + tx, ty + 5.2); g.lineTo(gx + tx + 2.2, ty); g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Dad silver-templed hair, mustache & rectangular reading glasses
+      if (prof.head === 'dad_glasses' || prof.head === 'citizen_hair') {
+        g.fillStyle = prof.hair; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath();
+        g.moveTo(-headR - 2, -headR - 2); g.lineTo(headR + 2, -headR - 2);
+        g.lineTo(headR + 2, isBack ? 10 : -13);
+        g.quadraticCurveTo(0, isBack ? 16 : -19, -headR - 2, isBack ? 10 : -13);
+        g.closePath(); g.fill(); g.stroke();
+        if (prof.head === 'dad_glasses' && !isBack && !isRear34) {
+          const gx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+          const gy = pitch * 6 - 2.5;
+          g.strokeStyle = '#1e242c'; g.lineWidth = 2.0; g.fillStyle = 'rgba(180,230,255,0.22)';
+          if (isProfile) {
+            hudHeadRoundedRectPath(g, gx - 7, gy - 5, 14, 9.5, 2.5); g.fill(); g.stroke();
+          } else {
+            hudHeadRoundedRectPath(g, gx - 20, gy - 5, 16, 9.5, 2.5); g.fill(); g.stroke();
+            hudHeadRoundedRectPath(g, gx + 4, gy - 5, isFront34 ? 14 : 16, 9.5, 2.5); g.fill(); g.stroke();
+            g.beginPath(); g.moveTo(gx - 4, gy - 1); g.lineTo(gx + 4, gy - 1); g.stroke();
+          }
+          // Dad mustache
+          g.fillStyle = prof.hair; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+          g.beginPath(); g.ellipse(gx, gy + 13.5, isProfile ? 6 : 10.5, 3.2, 0, Math.PI, 0); g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Street Neutral ribbed knit beanie
+      if (prof.head === 'beanie') {
+        g.fillStyle = prof.hat; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, -10); g.quadraticCurveTo(0, -6, -headR - 3, -10);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.hatBand;
+        g.fillRect(-headR - 2, -14, (headR + 2) * 2, 4.5);
+      }
+
+      // Prospector / Blacksmith beard & Frontier Marshal handlebar mustache
+      if ((prof.beardCol || prof.mustacheCol) && !isBack && !isRear34) {
+        const bx = isProfile ? dirSign * 19 : isFront34 ? dirSign * 11 : 0;
+        const by = pitch * 6 + 13.5;
+        if (prof.beardCol) {
+          g.fillStyle = prof.beardCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.6;
+          g.beginPath();
+          g.moveTo(bx - (isProfile ? 10 : 18), by - 2);
+          g.quadraticCurveTo(bx, by + 17, bx + (isProfile ? 10 : 18), by - 2);
+          g.quadraticCurveTo(bx, by + 4, bx - (isProfile ? 10 : 18), by - 2);
+          g.closePath(); g.fill(); g.stroke();
+        }
+        if (prof.mustacheCol) {
+          g.fillStyle = prof.mustacheCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+          g.beginPath(); g.ellipse(bx, by, isProfile ? 6.5 : 11.5, 3.4, 0, Math.PI, 0); g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Saloon Bartender center-parted slick hair & Coach Trainer cap + whistle
+      if (prof.head === 'bartender_hair') {
+        g.fillStyle = prof.hair; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath();
+        g.moveTo(-headR - 2, -headR - 2); g.lineTo(headR + 2, -headR - 2);
+        g.lineTo(headR + 2, isBack ? 10 : -11);
+        g.quadraticCurveTo(8, -19, 0, -13);
+        g.quadraticCurveTo(-8, -19, -headR - 2, isBack ? 10 : -11);
+        g.closePath(); g.fill(); g.stroke();
+      }
+      if (prof.head === 'trainer_cap') {
+        g.fillStyle = prof.hat; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, -10); g.quadraticCurveTo(0, -6, -headR - 3, -10);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.hatBand;
+        g.fillRect(-headR - 2, -13, (headR + 2) * 2, 3.5);
+        if (!isBack && !isRear34) {
+          const wx = isProfile ? dirSign * 22 : isFront34 ? dirSign * 14 : 4;
+          const wy = pitch * 6 + 17;
+          g.fillStyle = '#d8e2ec'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+          g.beginPath(); g.arc(wx, wy, 3.4, 0, Math.PI * 2); g.fill(); g.stroke();
+        }
+      }
+
+      // Battle scars, Iron Jack eye patch & smoldering boss cigar
+      if (!isBack && !isRear34) {
+        const fx0 = isProfile ? dirSign * 18 : isFront34 ? dirSign * 11 : 0;
+        const fy0 = pitch * 6;
+        if (prof.scar) {
+          g.strokeStyle = '#6e2226'; g.lineWidth = 2.0; g.lineCap = 'round';
+          const sx = fx0 + (isProfile ? -2 : 11);
+          g.beginPath(); g.moveTo(sx - 3, fy0 - 11); g.lineTo(sx + 3, fy0 + 7); g.stroke();
+          g.lineWidth = 1.2;
+          g.beginPath(); g.moveTo(sx - 3.5, fy0 - 5); g.lineTo(sx + 1.5, fy0 - 6);
+          g.moveTo(sx - 1.5, fy0 + 1); g.lineTo(sx + 3.5, fy0); g.stroke();
+        }
+        if (prof.eyepath) {
+          const px = fx0 - (isProfile ? 0 : 11);
+          const py = fy0 - 1.5;
+          g.strokeStyle = '#14161a'; g.lineWidth = 2.2;
+          g.beginPath(); g.moveTo(-headR - 2, py - 8); g.lineTo(headR + 2, py + 4); g.stroke();
+          g.fillStyle = '#181a20'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+          g.beginPath(); g.ellipse(px, py, 7.5, 6.2, -0.1, 0, Math.PI * 2); g.fill(); g.stroke();
+        }
+        if (prof.cigar) {
+          const cx0 = fx0 + (isProfile ? dirSign * 6 : 6);
+          const cy0 = fy0 + 16.5;
+          g.save();
+          g.translate(cx0, cy0);
+          g.rotate(dirSign * 0.18);
+          g.fillStyle = '#6e3b1e'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+          hudHeadRoundedRectPath(g, 0, -2.4, 13, 4.8, 1.5); g.fill(); g.stroke();
+          g.fillStyle = '#ff5218';
+          g.beginPath(); g.arc(12.2, 0, 2.1, 0, Math.PI * 2); g.fill();
+          g.restore();
+        }
+      }
+
+      // Frontier Blacksmith knotted cloth work-wrap
+      if (prof.head === 'work_wrap') {
+        g.fillStyle = prof.bandCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, -9); g.quadraticCurveTo(0, -4, -headR - 3, -9);
+        g.closePath(); g.fill(); g.stroke();
+      }
+
+      // NM-0 Scientist magnified bio-teal lab goggles
+      if (prof.head === 'lab_goggles') {
+        g.fillStyle = '#1e2630';
+        g.fillRect(-headR - 2, -6, (headR + 2) * 2, 5.5);
+        if (!isBack && !isRear34) {
+          const gx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+          const gy = pitch * 6 - 3;
+          const drawLens = (lx, r) => {
+            g.fillStyle = '#2d3744'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+            g.beginPath(); g.arc(lx, gy, r + 2.2, 0, Math.PI * 2); g.fill(); g.stroke();
+            g.fillStyle = prof.goggleLens;
+            g.beginPath(); g.arc(lx, gy, r, 0, Math.PI * 2); g.fill();
+            g.fillStyle = 'rgba(255,255,255,0.75)';
+            g.beginPath(); g.arc(lx - 2, gy - 2, r * 0.35, 0, Math.PI * 2); g.fill();
+          };
+          if (isProfile) drawLens(gx, 6.2);
+          else { drawLens(gx - 11, 6.8); drawLens(gx + 11, isFront34 ? 5.6 : 6.8); }
+        }
+      }
+
+      // City Boxer padded leather sparring headgear (brow pad + cheek protectors)
+      if (prof.head === 'boxer_headgear') {
+        g.fillStyle = prof.helm; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, isBack ? 18 : -9);
+        g.quadraticCurveTo(0, isBack ? 22 : -5, -headR - 3, isBack ? 18 : -9);
+        g.closePath(); g.fill(); g.stroke();
+        if (!isBack && !isRear34) {
+          g.fillStyle = prof.helmDk;
+          g.beginPath(); g.ellipse(-headR + 5, 6, 9, 13, 0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.beginPath(); g.ellipse(headR - 5, 6, 9, 13, -0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+        }
+      }
+
+      // Dairy Cow black-and-white patches & pink snout muzzle
+      if (prof.head === 'cow') {
+        g.fillStyle = prof.spotCol;
+        g.beginPath(); g.ellipse(-16 + sinA * 5, -14, 14, 11, -0.3, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.ellipse(18 + sinA * 4, -6, 12, 10, 0.4, 0, Math.PI * 2); g.fill();
+        if (!isBack && !isRear34) {
+          const mx = isProfile ? dirSign * 19 : isFront34 ? dirSign * 11 : 0;
+          const my = pitch * 6 + 14;
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+          g.beginPath(); g.ellipse(mx, my, isProfile ? 11 : 17, 10.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = '#5c2e28';
+          g.beginPath(); g.ellipse(mx - (isProfile ? 0 : 6), my - 1, 2.4, 3.2, -0.2, 0, Math.PI * 2); g.fill();
+          if (!isProfile) { g.beginPath(); g.ellipse(mx + 6, my - 1, 2.4, 3.2, 0.2, 0, Math.PI * 2); g.fill(); }
+        }
+      }
+
+      // Frontier Horse white forehead blaze & dark nostrils muzzle
+      if (prof.head === 'horse' && !isBack && !isRear34) {
+        const mx = isProfile ? dirSign * 19 : isFront34 ? dirSign * 11 : 0;
+        const my = pitch * 6 + 14;
+        g.fillStyle = prof.blazeCol;
+        g.beginPath(); g.moveTo(mx, -22); g.lineTo(mx + 4.5, 4); g.lineTo(mx, 10); g.lineTo(mx - 4.5, 4); g.closePath(); g.fill();
+        g.fillStyle = '#4a2816'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath(); g.ellipse(mx, my, isProfile ? 10 : 14.5, 10, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#140a06';
+        g.beginPath(); g.ellipse(mx - (isProfile ? 0 : 5.5), my - 1, 2.2, 3.0, 0, 0, Math.PI * 2); g.fill();
+        if (!isProfile) { g.beginPath(); g.ellipse(mx + 5.5, my - 1, 2.2, 3.0, 0, 0, Math.PI * 2); g.fill(); }
+      }
+
+      // Cedar Hollow Forest Steward Woodland Ranger Cap & Cedar-Gold Badge
+      if (prof.head === 'steward_cap') {
+        g.fillStyle = prof.hat; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(-headR - 3, -headR - 3); g.lineTo(headR + 3, -headR - 3);
+        g.lineTo(headR + 3, isBack ? 12 : -11);
+        g.quadraticCurveTo(0, isBack ? 17 : -7, -headR - 3, isBack ? 12 : -11);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.hatBand;
+        g.fillRect(-headR - 2, -15, (headR + 2) * 2, 4.2);
+        if (!isBack && !isRear34 && prof.badge) {
+          const bx = isProfile ? dirSign * 16 : isFront34 ? dirSign * 10 : 0;
+          g.fillStyle = prof.badge; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+          g.beginPath(); g.moveTo(bx, -23); g.lineTo(bx + 4.5, -17); g.lineTo(bx, -13); g.lineTo(bx - 4.5, -17); g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Forest Wildlife 3D Snouts, Nose Pads, Beaks, Masks, Incisors & Fangs
+      if ((prof.head === 'grizzly_bear' || prof.head === 'gray_wolf' || prof.head === 'mountain_lion' || prof.head === 'moose' || prof.head === 'bighorn_sheep' || prof.head === 'elk' || prof.head === 'wolverine' || prof.head === 'bald_eagle' || prof.head === 'rattlesnake' || prof.head === 'raccoon' || prof.head === 'beaver') && !isBack && !isRear34) {
+        const mx = isProfile ? dirSign * 19 : isFront34 ? dirSign * 11 : 0;
+        const my = pitch * 6 + 12.5;
+        if (prof.head === 'grizzly_bear') {
+          // Protruding tan bear snout dome + wet black leathery nose + bared fangs when alert/combat
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+          g.beginPath(); g.ellipse(mx, my, isProfile ? 11 : 16, 11.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = prof.noseCol;
+          g.beginPath(); g.ellipse(mx + (isProfile ? dirSign * 3 : 0), my - 3.5, isProfile ? 5.2 : 7.5, 4.8, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          if (stateIdx >= 2) {
+            g.fillStyle = '#fffdf6';
+            for (const s of (isProfile ? [dirSign * 2] : [-6.5, 6.5])) {
+              g.beginPath(); g.moveTo(mx + s - 2.2, my + 4.5); g.lineTo(mx + s, my + 10.2); g.lineTo(mx + s + 2.2, my + 4.5); g.closePath(); g.fill(); g.stroke();
+            }
+          }
+        } else if (prof.head === 'gray_wolf') {
+          // Cream wolf cheek ruff & tapered lupine snout + black nose pad + snarling wolf fangs
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.9;
+          g.beginPath();
+          g.moveTo(mx - (isProfile ? 8 : 22), my - 4);
+          g.quadraticCurveTo(mx, my + 16, mx + (isProfile ? 12 : 22), my - 4);
+          g.quadraticCurveTo(mx, my - 11, mx - (isProfile ? 8 : 22), my - 4);
+          g.closePath(); g.fill(); g.stroke();
+          g.fillStyle = prof.noseCol;
+          g.beginPath(); g.moveTo(mx - 5.5, my - 4.5); g.lineTo(mx + 5.5, my - 4.5); g.lineTo(mx, my + 1.5); g.closePath(); g.fill(); g.stroke();
+          if (stateIdx >= 2) {
+            g.fillStyle = '#ffffff';
+            for (const s of (isProfile ? [dirSign * 2] : [-5.5, 5.5])) {
+              g.beginPath(); g.moveTo(mx + s - 1.8, my + 4.2); g.lineTo(mx + s, my + 9.2); g.lineTo(mx + s + 1.8, my + 4.2); g.closePath(); g.fill(); g.stroke();
+            }
+          }
+        } else if (prof.head === 'mountain_lion') {
+          // Cougar white dual whisker pads, pink-dark feline triangle nose & whiskers
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+          if (isProfile) {
+            g.beginPath(); g.ellipse(mx + dirSign * 2, my + 1, 8.5, 6.8, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          } else {
+            g.beginPath(); g.ellipse(mx - 5.8, my + 1, 7.2, 6.2, -0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+            g.beginPath(); g.ellipse(mx + 5.8, my + 1, 7.2, 6.2, 0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+          }
+          g.fillStyle = prof.noseCol;
+          g.beginPath(); g.moveTo(mx - 4.8, my - 4.2); g.lineTo(mx + 4.8, my - 4.2); g.lineTo(mx, my + 0.8); g.closePath(); g.fill(); g.stroke();
+          g.strokeStyle = 'rgba(255,255,255,0.65)'; g.lineWidth = 1.2;
+          for (const s of [-1, 1]) {
+            g.beginPath();
+            g.moveTo(mx + s * 8, my); g.lineTo(mx + s * 22, my - 2);
+            g.moveTo(mx + s * 8, my + 2.5); g.lineTo(mx + s * 21, my + 4);
+            g.stroke();
+          }
+        } else if (prof.head === 'moose') {
+          // Overhanging bulbous moose snout & flared nostrils
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+          g.beginPath(); g.ellipse(mx, my + 1.5, isProfile ? 12.5 : 17.5, 11.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = '#1a1008';
+          g.beginPath(); g.ellipse(mx - (isProfile ? 0 : 6.5), my, 2.5, 3.6, -0.25, 0, Math.PI * 2); g.fill();
+          if (!isProfile) { g.beginPath(); g.ellipse(mx + 6.5, my, 2.5, 3.6, 0.25, 0, Math.PI * 2); g.fill(); }
+        } else if (prof.head === 'bighorn_sheep') {
+          // Cream split alpine sheep muzzle & Y-philtrum
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.9;
+          g.beginPath(); g.ellipse(mx, my + 1, isProfile ? 10 : 14, 9.8, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.strokeStyle = '#2a2018'; g.lineWidth = 1.8;
+          g.beginPath();
+          g.moveTo(mx - 3.5, my - 3.5); g.lineTo(mx, my - 0.5); g.lineTo(mx + 3.5, my - 3.5);
+          g.moveTo(mx, my - 0.5); g.lineTo(mx, my + 5.5);
+          g.stroke();
+        } else if (prof.head === 'elk') {
+          // Tapered buckskin cervine snout + dark nose pad + cream chin patch
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.9;
+          g.beginPath(); g.ellipse(mx, my + 1, isProfile ? 9.5 : 13.5, 9.2, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = '#18120c';
+          g.beginPath(); g.ellipse(mx, my - 2.2, isProfile ? 4.5 : 6.2, 3.8, 0, 0, Math.PI * 2); g.fill();
+        } else if (prof.head === 'wolverine') {
+          // Cream-gold badger-style brow & cheek mask stripes + dark broad mustelid snout + razor fangs
+          g.fillStyle = prof.stripeCol;
+          if (!isProfile) {
+            g.beginPath(); g.ellipse(mx - 14, my - 18, 7.5, 3.5, -0.35, 0, Math.PI * 2); g.fill();
+            g.beginPath(); g.ellipse(mx + 14, my - 18, 7.5, 3.5, 0.35, 0, Math.PI * 2); g.fill();
+          }
+          g.fillStyle = '#2e2014'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+          g.beginPath(); g.ellipse(mx, my + 0.5, isProfile ? 10.5 : 15, 9.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = prof.noseCol;
+          g.beginPath(); g.ellipse(mx, my - 3, 5.8, 3.8, 0, 0, Math.PI * 2); g.fill();
+          g.fillStyle = '#ffffff';
+          for (const s of (isProfile ? [dirSign * 2] : [-5.8, 5.8])) {
+            g.beginPath(); g.moveTo(mx + s - 1.8, my + 3.8); g.lineTo(mx + s, my + 8.8); g.lineTo(mx + s + 1.8, my + 3.8); g.closePath(); g.fill(); g.stroke();
+          }
+        } else if (prof.head === 'bald_eagle') {
+          // Sculpted 3D hooked golden-yellow raptor beak with cere & nostrils
+          const bx0 = mx + (isProfile ? dirSign * 4 : 0);
+          const by0 = my - 4;
+          const bg = g.createLinearGradient(bx0, by0 - 8, bx0, by0 + 14);
+          bg.addColorStop(0, '#ffe46b');
+          bg.addColorStop(0.55, prof.beakCol);
+          bg.addColorStop(1, prof.beakDk);
+          g.fillStyle = bg; g.strokeStyle = '#0d1218'; g.lineWidth = 2.1;
+          g.beginPath();
+          g.moveTo(bx0 - (isProfile ? 6 : 11), by0 - 2);
+          g.quadraticCurveTo(bx0, by0 - 9, bx0 + (isProfile ? 9 : 11), by0 - 2);
+          g.quadraticCurveTo(bx0 + (isProfile ? dirSign * 11 : 6), by0 + 8, bx0 + (isProfile ? dirSign * 5 : 0), by0 + 14);
+          g.quadraticCurveTo(bx0 - (isProfile ? 4 : 6), by0 + 8, bx0 - (isProfile ? 6 : 11), by0 - 2);
+          g.closePath(); g.fill(); g.stroke();
+        } else if (prof.head === 'rattlesnake') {
+          // Diamond chevron viper scale markings, pit-viper slit eyes & flickering forked crimson tongue
+          g.fillStyle = prof.scaleCol;
+          g.beginPath();
+          g.moveTo(mx, -24); g.lineTo(mx + 8, -14); g.lineTo(mx, -6); g.lineTo(mx - 8, -14);
+          g.closePath(); g.fill();
+          // Flickering forked crimson viper tongue
+          g.strokeStyle = '#ff2838'; g.lineWidth = 2.0; g.lineCap = 'round';
+          g.beginPath();
+          g.moveTo(mx, my + 4); g.lineTo(mx, my + 13);
+          g.lineTo(mx - 3.8, my + 17.5);
+          g.moveTo(mx, my + 13); g.lineTo(mx + 3.8, my + 17.5);
+          g.stroke();
+          if (stateIdx >= 2) {
+            g.fillStyle = '#ffffff'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+            for (const s of (isProfile ? [dirSign * 2] : [-6.5, 6.5])) {
+              g.beginPath(); g.moveTo(mx + s - 1.8, my + 1.5); g.lineTo(mx + s, my + 8.5); g.lineTo(mx + s + 1.8, my + 1.5); g.closePath(); g.fill(); g.stroke();
+            }
+          }
+        } else if (prof.head === 'raccoon') {
+          // Iconic jet-black raccoon bandit eye mask & white-bordered pointed snout
+          const ey = pitch * 6 - 1.5;
+          g.fillStyle = prof.maskCol; g.strokeStyle = '#ece6cd'; g.lineWidth = 1.6;
+          if (isProfile) {
+            g.beginPath(); g.ellipse(mx - dirSign * 2, ey, 11, 6.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          } else {
+            g.beginPath();
+            g.ellipse(mx - 11.5, ey, 10.5, 6.2, 0.12, 0, Math.PI * 2);
+            g.ellipse(mx + 11.5, ey, 10.5, 6.2, -0.12, 0, Math.PI * 2);
+            g.fill(); g.stroke();
+          }
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+          g.beginPath(); g.ellipse(mx, my + 1, isProfile ? 9.5 : 13, 8.2, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = prof.noseCol;
+          g.beginPath(); g.arc(mx, my - 1.5, 3.6, 0, Math.PI * 2); g.fill();
+        } else if (prof.head === 'beaver') {
+          // Broad whiskered aquatic muzzle + two prominent orange wood-carving incisors
+          g.fillStyle = prof.muzzleCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.9;
+          g.beginPath(); g.ellipse(mx, my, isProfile ? 10.5 : 15, 9.2, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = prof.toothCol; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+          hudHeadRoundedRectPath(g, mx - 4.4, my + 4.5, 4.0, 6.5, 1.2); g.fill(); g.stroke();
+          hudHeadRoundedRectPath(g, mx + 0.4, my + 4.5, 4.0, 6.5, 1.2); g.fill(); g.stroke();
+          g.fillStyle = prof.noseCol;
+          g.beginPath(); g.ellipse(mx, my - 2.8, 4.6, 3.2, 0, 0, Math.PI * 2); g.fill();
+        }
+      }
     }
 
     g.restore(); // end head clip
@@ -72851,6 +76277,473 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
         const bx = isProfile ? dirSign * 16 : isFront34 ? dirSign * 10 : 0;
         g.fillStyle = prof.badge; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
         g.beginPath(); g.ellipse(bx, brimY - 9, 5, 4, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+      if (prof.crownGoggles && !isBack && !isRear34) {
+        const gx = isProfile ? dirSign * 15 : isFront34 ? dirSign * 9 : 0;
+        const gy = brimY - 8.5;
+        g.fillStyle = '#1e2228'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.6;
+        for (const ox0 of (isProfile ? [0] : [-7.5, 7.5])) {
+          g.beginPath(); g.ellipse(gx + ox0, gy, 5.6, 4.2, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+          g.fillStyle = prof.crownGoggles;
+          g.beginPath(); g.ellipse(gx + ox0, gy, 3.8, 2.6, 0, 0, Math.PI * 2); g.fill();
+          g.fillStyle = '#1e2228';
+        }
+      }
+      if (prof.crownLamp && !isBack && !isRear34) {
+        const lx = isProfile ? dirSign * 16 : isFront34 ? dirSign * 9 : 0;
+        const ly = brimY - 10;
+        g.fillStyle = '#c8a654'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.7;
+        g.beginPath(); g.arc(lx, ly, 5.8, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#fff0a8';
+        g.beginPath(); g.arc(lx, ly, 3.4, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Frontier Prospector Miner Cap + Brass Headlamp, Trader Bowler & Traveler Wide Hat
+    if (prof.head === 'miner_cap' || prof.head === 'trade_hat' || prof.head === 'travel_hat') {
+      const brimY = -15 + pitch * 3;
+      const isWide = prof.head === 'travel_hat';
+      g.fillStyle = prof.hat; g.strokeStyle = '#0d1218'; g.lineWidth = 2.6;
+      // Brim
+      g.beginPath(); g.ellipse(0, brimY, isWide ? 50 : 39, isWide ? 11.5 : 9.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+      // Crown
+      g.beginPath(); g.arc(0, brimY - 1, isWide ? 26 : 24, Math.PI, 0); g.closePath(); g.fill(); g.stroke();
+      g.fillStyle = prof.hatBand;
+      g.fillRect(-23, brimY - 6, 46, 5);
+      if (prof.head === 'miner_cap' && !isBack && !isRear34) {
+        const lx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+        g.fillStyle = '#b6a15f'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+        g.beginPath(); g.arc(lx, brimY - 11, 6.2, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#fae29a';
+        g.beginPath(); g.arc(lx, brimY - 11, 3.6, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Farmer Woven Straw Sunhat & Frontier Bonnet
+    if (prof.head === 'straw_hat' || prof.head === 'bonnet') {
+      const brimY = -15 + pitch * 3;
+      g.fillStyle = prof.hat; g.strokeStyle = '#0d1218'; g.lineWidth = 2.6;
+      if (prof.head === 'straw_hat') {
+        g.beginPath(); g.ellipse(0, brimY, 50, 12, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.beginPath(); g.arc(0, brimY - 2, 26, Math.PI, 0); g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.hatBand;
+        g.fillRect(-25, brimY - 7, 50, 5.5);
+      } else {
+        g.beginPath(); g.arc(0, -4, headR + 6, Math.PI * 0.92, Math.PI * 2.08);
+        g.quadraticCurveTo(0, -14, -(headR + 6), -4); g.closePath(); g.fill(); g.stroke();
+      }
+    }
+
+    // Bug Curved Antennae
+    if (isBug) {
+      g.strokeStyle = '#0d1218'; g.lineWidth = 3.2; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(-12, -headR + 4); g.quadraticCurveTo(-22, -headR - 14, -30, -headR - 8); g.stroke();
+      g.beginPath(); g.moveTo(12, -headR + 4); g.quadraticCurveTo(22, -headR - 14, 30, -headR - 8); g.stroke();
+    }
+
+    // Snail & Snail Hybrid Bobbing Eye-Stalks
+    if (prof.head === 'snail' || prof.head === 'snail_hybrid') {
+      const sOff = isProfile ? dirSign * 10 : 0;
+      g.strokeStyle = '#0d1218'; g.lineWidth = 5.2; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(sOff - 11, -headR + 6); g.quadraticCurveTo(sOff - 16, -headR - 10, sOff - 14, -headR - 14); g.stroke();
+      g.beginPath(); g.moveTo(sOff + 11, -headR + 6); g.quadraticCurveTo(sOff + 16, -headR - 10, sOff + 14, -headR - 14); g.stroke();
+      g.strokeStyle = skinBase; g.lineWidth = 3.0;
+      g.beginPath(); g.moveTo(sOff - 11, -headR + 6); g.quadraticCurveTo(sOff - 16, -headR - 10, sOff - 14, -headR - 14); g.stroke();
+      g.beginPath(); g.moveTo(sOff + 11, -headR + 6); g.quadraticCurveTo(sOff + 16, -headR - 10, sOff + 14, -headR - 14); g.stroke();
+      const eyeFill = prof.eyeGlow || '#fffdf5';
+      for (const ex of [sOff - 14, sOff + 14]) {
+        g.fillStyle = eyeFill; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath(); g.arc(ex, -headR - 14, 5.5, 0, Math.PI * 2); g.fill(); g.stroke();
+        if (!isBack) { g.fillStyle = '#0d1218'; g.beginPath(); g.arc(ex + gazeX * 1.8, -headR - 14, 2.2, 0, Math.PI * 2); g.fill(); }
+      }
+    }
+
+    // Saucer Pilot Glossy Glass UFO Dome
+    if (prof.head === 'saucer_dome') {
+      g.save();
+      g.globalAlpha = 0.28; g.fillStyle = prof.domeCol;
+      g.beginPath(); g.arc(0, -2, headR + 8, 0, Math.PI * 2); g.fill();
+      g.globalAlpha = 0.85; g.strokeStyle = prof.domeCol; g.lineWidth = 2.6;
+      g.beginPath(); g.arc(0, -2, headR + 8, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = 'rgba(255,255,255,0.72)'; g.lineWidth = 3.0; g.lineCap = 'round';
+      g.beginPath(); g.arc(0, -2, headR + 4, -Math.PI * 0.78, -Math.PI * 0.42); g.stroke();
+      g.restore();
+    }
+
+    // Cow Curved Horns & Side Ears
+    if (prof.head === 'cow') {
+      g.fillStyle = '#e8dec4'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      for (const s of [-1, 1]) {
+        g.beginPath();
+        g.moveTo(s * 20, -headR + 6);
+        g.quadraticCurveTo(s * 34, -headR - 10, s * 28, -headR - 18);
+        g.quadraticCurveTo(s * 22, -headR - 8, s * 14, -headR + 3);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.skin;
+        g.beginPath(); g.ellipse(s * (headR + 3), -8, 7.5, 4.2, s * 0.35, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#e8dec4';
+      }
+    }
+
+    // Horse Pointed Ears & Dark Mane Crest
+    if (prof.head === 'horse') {
+      g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      for (const s of [-1, 1]) {
+        g.beginPath();
+        g.moveTo(s * 14, -headR + 4);
+        g.lineTo(s * 22, -headR - 10);
+        g.lineTo(s * 25, -headR + 8);
+        g.closePath(); g.fill(); g.stroke();
+      }
+      g.fillStyle = prof.maneCol;
+      g.beginPath(); g.ellipse(isBack ? 0 : -sinA * 6, -headR - 2, 9, 6.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+    }
+
+    // Grizzly Bear Rounded Furry Ears & Silver-Tipped Cheek Ruff Flares
+    if (prof.head === 'grizzly_bear') {
+      g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      for (const s of [-1, 1]) {
+        g.beginPath(); g.arc(s * 22, -headR + 4, 9.5, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#4e301c';
+        g.beginPath(); g.arc(s * 22, -headR + 4, 5.2, 0, Math.PI * 2); g.fill();
+        g.fillStyle = prof.skin;
+        // Cheek fur ruff flare
+        g.beginPath();
+        g.moveTo(s * (headR - 2), 2);
+        g.lineTo(s * (headR + 8), 8);
+        g.lineTo(s * (headR + 3), 13);
+        g.lineTo(s * (headR + 7), 18);
+        g.lineTo(s * (headR - 5), 20);
+        g.closePath(); g.fill(); g.stroke();
+      }
+    }
+
+    // Gray Wolf Tall Pointed Lupine Ears & Cream Cheek-Ruff Tufts
+    if (prof.head === 'gray_wolf') {
+      for (const s of [-1, 1]) {
+        g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+        g.beginPath();
+        g.moveTo(s * 12, -headR + 4);
+        g.lineTo(s * 24, -headR - 16);
+        g.lineTo(s * 28, -headR + 8);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.muzzleCol;
+        g.beginPath();
+        g.moveTo(s * 15, -headR + 3);
+        g.lineTo(s * 22, -headR - 9);
+        g.lineTo(s * 24, -headR + 6);
+        g.closePath(); g.fill();
+        // Cheek ruff spikes
+        g.fillStyle = prof.muzzleCol;
+        g.beginPath();
+        g.moveTo(s * (headR - 2), 4);
+        g.lineTo(s * (headR + 9), 10);
+        g.lineTo(s * (headR + 2), 14);
+        g.lineTo(s * (headR + 7), 20);
+        g.lineTo(s * (headR - 6), 21);
+        g.closePath(); g.fill(); g.stroke();
+      }
+    }
+
+    // Mountain Lion Rounded Dark-Tipped Cougar Ears
+    if (prof.head === 'mountain_lion') {
+      for (const s of [-1, 1]) {
+        g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+        g.beginPath();
+        g.moveTo(s * 14, -headR + 5);
+        g.quadraticCurveTo(s * 24, -headR - 12, s * 28, -headR + 7);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = '#2a1e14';
+        g.beginPath(); g.arc(s * 22, -headR - 1, 3.8, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Bull Moose Wide Palmate 3D Antlers & Ears
+    if (prof.head === 'moose') {
+      g.fillStyle = prof.antlerCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      for (const s of [-1, 1]) {
+        g.beginPath();
+        g.moveTo(s * 16, -headR + 5);
+        g.lineTo(s * 28, -headR - 8);
+        g.lineTo(s * 26, -headR - 19);
+        g.lineTo(s * 32, -headR - 11);
+        g.lineTo(s * 37, -headR - 17);
+        g.lineTo(s * 36, -headR - 5);
+        g.lineTo(s * 41, -headR - 8);
+        g.lineTo(s * 35, -headR + 2);
+        g.closePath(); g.fill(); g.stroke();
+        // Long moose ear below antler
+        g.fillStyle = prof.skin;
+        g.beginPath(); g.ellipse(s * (headR + 4), -4, 8, 4.2, s * 0.25, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = prof.antlerCol;
+      }
+    }
+
+    // Bighorn Sheep Massive Curled Ribbed 3D Ram Horns
+    if (prof.head === 'bighorn_sheep') {
+      for (const s of [-1, 1]) {
+        g.fillStyle = prof.hornCol; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+        g.beginPath();
+        g.moveTo(s * 12, -headR + 4);
+        g.quadraticCurveTo(s * 36, -headR - 16, s * 40, -2);
+        g.quadraticCurveTo(s * 39, 17, s * 25, 16);
+        g.quadraticCurveTo(s * 30, 4, s * 27, -8);
+        g.quadraticCurveTo(s * 22, -headR + 2, s * 12, -headR + 8);
+        g.closePath(); g.fill(); g.stroke();
+        // Ribbed horn growth ridges
+        g.strokeStyle = prof.hornDk; g.lineWidth = 1.6;
+        g.beginPath();
+        g.moveTo(s * 22, -headR - 4); g.lineTo(s * 28, -headR + 3);
+        g.moveTo(s * 30, -10); g.lineTo(s * 37, -8);
+        g.moveTo(s * 31, 2); g.lineTo(s * 38, 4);
+        g.stroke();
+      }
+    }
+
+    // Rocky Mountain Bull Elk Sweeping Branching 6-Point Stag Antlers & Ears
+    if (prof.head === 'elk') {
+      g.strokeStyle = '#0d1218'; g.lineWidth = 4.4; g.lineCap = 'round'; g.lineJoin = 'round';
+      for (const s of [-1, 1]) {
+        const drawBranch = () => {
+          g.beginPath();
+          g.moveTo(s * 13, -headR + 5);
+          g.quadraticCurveTo(s * 28, -headR - 6, s * 36, -headR - 20);
+          g.moveTo(s * 21, -headR - 1); g.lineTo(s * 20, -headR - 14);
+          g.moveTo(s * 28, -headR - 8); g.lineTo(s * 28, -headR - 21);
+          g.moveTo(s * 32, -headR - 13); g.lineTo(s * 41, -headR - 12);
+          g.stroke();
+        };
+        g.strokeStyle = '#0d1218'; g.lineWidth = 4.6; drawBranch();
+        g.strokeStyle = prof.antlerCol; g.lineWidth = 2.4; drawBranch();
+        g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath(); g.ellipse(s * (headR + 4), -5, 7.5, 3.8, s * 0.25, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+    }
+
+    // Wolverine Low Rounded Mustelid Ears & Fur Cheek Tufts
+    if (prof.head === 'wolverine') {
+      for (const s of [-1, 1]) {
+        g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath(); g.arc(s * 24, -headR + 6, 7.2, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = prof.stripeCol;
+        g.beginPath(); g.arc(s * 24, -headR + 6, 3.6, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Bald Eagle Snow-White Crown Feathers & Jagged Collar Ruff
+    if (prof.head === 'bald_eagle') {
+      g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(-10, -headR + 2);
+      g.lineTo(-4, -headR - 9); g.lineTo(1, -headR - 3);
+      g.lineTo(6, -headR - 8); g.lineTo(10, -headR + 2);
+      g.closePath(); g.fill(); g.stroke();
+    }
+
+    // Timber Rattlesnake Poised 3D Segmented Keratin Tail Rattle beside head
+    if (prof.head === 'rattlesnake') {
+      const rx = dirSign * (headR + 7);
+      for (let k = 0; k < 4; k++) {
+        const ry = 10 - k * 5.2;
+        const rw = 5.6 - k * 0.8;
+        g.fillStyle = k & 1 ? '#b29b64' : prof.rattleCol;
+        g.strokeStyle = '#0d1218'; g.lineWidth = 1.7;
+        g.beginPath(); g.ellipse(rx, ry, rw, 3.4, dirSign * 0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+    }
+
+    // Raccoon Rounded White-Tipped Bandit Ears
+    if (prof.head === 'raccoon') {
+      for (const s of [-1, 1]) {
+        g.fillStyle = prof.skin; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(s * 14, -headR + 4);
+        g.quadraticCurveTo(s * 24, -headR - 12, s * 28, -headR + 7);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = prof.muzzleCol;
+        g.beginPath(); g.arc(s * 22, -headR - 1, 3.8, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Beaver Small Rounded Waterproof Aquatic Ears
+    if (prof.head === 'beaver') {
+      for (const s of [-1, 1]) {
+        g.fillStyle = '#4e341c'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.1;
+        g.beginPath(); g.arc(s * 24, -headR + 7, 6.2, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+    }
+
+    // Darchon 1:1 Reference PNG Multi-Layered Swept Steel-Grey Spiky Locks & Protruding Wayfarer Shades (ZERO hat brim!)
+    if (prof.head === 'darchon') {
+      const hShift = sinA * 4;
+      const sx = isProfile ? dirSign * 17 : isFront34 ? dirSign * 10 : 0;
+      const sy = pitch * 5 - 3;
+      g.lineJoin = 'round'; g.lineCap = 'round';
+
+      // A. Wide Jet-Black Wayfarer Sunglasses (drawn OUTSIDE head clip so right frame corner juts past the cheek contour like the PNG!)
+      if (!isBack && !isRear34) {
+        g.fillStyle = '#060709'; g.strokeStyle = '#020203'; g.lineWidth = 2.2;
+        // Left temple arm tapering back to ear
+        g.beginPath();
+        g.moveTo(-headR + 1, sy - 1.5);
+        g.lineTo(sx - 24, sy - 6.8);
+        g.lineTo(sx - 24, sy - 2.2);
+        g.lineTo(-headR + 1, sy + 2.0);
+        g.closePath(); g.fill();
+        const drawWayfarerOuter = (lx, lw, lh, tilt) => {
+          g.save();
+          g.translate(lx, sy + 0.5);
+          g.rotate(tilt);
+          // Outer thick black frame
+          g.fillStyle = '#050608'; g.strokeStyle = '#000000'; g.lineWidth = 2.0;
+          g.beginPath();
+          g.moveTo(-lw, -lh * 0.82);
+          g.quadraticCurveTo(0, -lh * 0.98, lw, -lh * 0.76);
+          g.quadraticCurveTo(lw * 1.04, lh * 0.65, lw * 0.38, lh * 0.96);
+          g.quadraticCurveTo(-lw * 0.55, lh * 1.02, -lw * 0.96, lh * 0.35);
+          g.closePath();
+          g.fill(); g.stroke();
+          // Subtle pale rim line inside top/bottom frame edge
+          g.strokeStyle = 'rgba(180,185,195,0.22)'; g.lineWidth = 0.9;
+          g.stroke();
+          // Crisp diagonal white-grey glass reflection slash across lens
+          g.fillStyle = 'rgba(220,228,236,0.16)';
+          g.beginPath();
+          g.moveTo(-lw * 0.42, lh * 0.78);
+          g.lineTo(lw * 0.14, -lh * 0.72);
+          g.lineTo(lw * 0.58, -lh * 0.68);
+          g.lineTo(lw * 0.04, lh * 0.80);
+          g.closePath();
+          g.fill();
+          g.restore();
+        };
+        if (isProfile) {
+          drawWayfarerOuter(sx + dirSign * 3, 12.5, 9.2, dirSign * 0.04);
+        } else {
+          drawWayfarerOuter(sx - 13.8, 13.4, 9.6, 0.03);
+          // Right lens extends slightly past the right head silhouette (headR = 33) just like 1000220930.png!
+          drawWayfarerOuter(sx + 15.6, isFront34 ? 11.8 : 13.6, 9.4, -0.04);
+          // Thick sculpted nose bridge bar + top brow bar
+          g.fillStyle = '#050608';
+          g.beginPath();
+          g.moveTo(sx - 3.5, sy - 6.8); g.lineTo(sx + 4.5, sy - 6.8);
+          g.lineTo(sx + 3.8, sy - 2.2); g.lineTo(sx - 2.8, sy - 2.2);
+          g.closePath(); g.fill();
+          // Protruding right frame wing lug
+          g.fillRect(sx + 27.5, sy - 6.2, 4.2, 4.4);
+        }
+      }
+
+      // B. Multi-Layered Sculpted Steel-Grey Hair Locks (8 distinct overlapping locks — NEVER a horizontal hat band!)
+      if (isBack || isRear34) {
+        // Sunglasses temple arms wrapping around the sides on Rear-3/4 & Back views
+        g.fillStyle = '#050608';
+        g.fillRect(-headR - 1, sy - 3.5, (headR + 1) * 2, 4.0);
+        // Sculpted layered rear hair locks tapering into a jagged V-nape hairline (never a flat cap!)
+        g.fillStyle = '#181b20'; g.strokeStyle = '#060709'; g.lineWidth = 2.3;
+        g.beginPath();
+        g.moveTo(-headR + 3, -2);
+        g.quadraticCurveTo(-headR - 3, -18, -18 + hShift, -34);
+        g.quadraticCurveTo(0 + hShift, -40, 20 + hShift, -32);
+        g.quadraticCurveTo(headR + 3, -18, headR - 3, -2);
+        g.lineTo(18, 9); g.lineTo(12, 4);
+        g.lineTo(0, 13);
+        g.lineTo(-12, 4); g.lineTo(-18, 9);
+        g.closePath(); g.fill(); g.stroke();
+        // Overlapping steel-grey rear feather locks
+        g.fillStyle = '#4c525a';
+        g.beginPath();
+        g.moveTo(-16 + hShift, -24);
+        g.quadraticCurveTo(0 + hShift, -28, 18 + hShift, -22);
+        g.lineTo(8 + hShift, 4);
+        g.lineTo(0 + hShift, -2);
+        g.lineTo(-9 + hShift, 5);
+        g.closePath(); g.fill(); g.stroke();
+      }
+
+      // Lock 1: Far-left loose dark flyaway wisps & vertical ear-flame lock
+      g.strokeStyle = '#07080a'; g.lineWidth = 2.4;
+      g.beginPath();
+      g.moveTo(-29 + hShift, -17); g.quadraticCurveTo(-36 + hShift, -13, -39 + hShift, -6);
+      g.moveTo(-27 + hShift, -21); g.quadraticCurveTo(-34 + hShift, -19, -37 + hShift, -15);
+      g.stroke();
+      g.fillStyle = '#181b20'; g.strokeStyle = '#07080a'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(-30 + hShift, -15);
+      g.quadraticCurveTo(-24 + hShift, -32, -21 + hShift, -47);
+      g.quadraticCurveTo(-16 + hShift, -48, -17 + hShift, -30);
+      g.closePath(); g.fill(); g.stroke();
+
+      // Lock 2: Tallest soaring main apex plume (sweeps from (-11, -57) down-right in a bold S-wave!)
+      const pGrad = g.createLinearGradient(-14 + hShift, -57, 22 + hShift, -20);
+      pGrad.addColorStop(0, '#16191e');
+      pGrad.addColorStop(0.38, '#464c54');
+      pGrad.addColorStop(0.78, '#7e8690');
+      pGrad.addColorStop(1, '#585f68');
+      g.fillStyle = pGrad; g.strokeStyle = '#07080a'; g.lineWidth = 2.4;
+      g.beginPath();
+      g.moveTo(-17 + hShift, -33);
+      g.quadraticCurveTo(-14 + hShift, -46, -11 + hShift, -57);
+      g.quadraticCurveTo(-1 + hShift, -43, 18 + hShift, -39);
+      g.quadraticCurveTo(26 + hShift, -33, 21 + hShift, -22);
+      g.quadraticCurveTo(6 + hShift, -24, -17 + hShift, -33);
+      g.closePath(); g.fill(); g.stroke();
+      // Internal flow contour rib inside the main plume
+      g.strokeStyle = '#0b0d10'; g.lineWidth = 1.8;
+      g.beginPath();
+      g.moveTo(-10 + hShift, -53);
+      g.quadraticCurveTo(0 + hShift, -39, 14 + hShift, -33);
+      g.quadraticCurveTo(17 + hShift, -28, 15 + hShift, -23);
+      g.stroke();
+
+      // Lock 3: Back-right curled secondary wave tiers
+      g.fillStyle = '#5c636c'; g.strokeStyle = '#07080a'; g.lineWidth = 2.1;
+      g.beginPath();
+      g.moveTo(16 + hShift, -38);
+      g.quadraticCurveTo(27 + hShift, -40, 29 + hShift, -27);
+      g.quadraticCurveTo(24 + hShift, -22, 18 + hShift, -25);
+      g.closePath(); g.fill(); g.stroke();
+      // Lower-right temple wave block (leaves right forehead skin completely exposed above the right eyebrow!)
+      g.fillStyle = '#4c525a';
+      g.beginPath();
+      g.moveTo(15 + hShift, -26);
+      g.quadraticCurveTo(28 + hShift, -26, 31 + hShift, -17);
+      g.quadraticCurveTo(30 + hShift, -11, 24 + hShift, -14);
+      g.quadraticCurveTo(18 + hShift, -19, 13 + hShift, -21);
+      g.closePath(); g.fill(); g.stroke();
+
+      // Lock 4: Deep charcoal left-temple leaf lock & lower-left silver-tipped sweep
+      if (!isBack) {
+        // Lower-left grey-tipped lock arching above the left brow
+        g.fillStyle = '#565c64'; g.strokeStyle = '#07080a'; g.lineWidth = 2.1;
+        g.beginPath();
+        g.moveTo(-29 + hShift, -14);
+        g.quadraticCurveTo(-22 + hShift, -25, -8 + hShift, -17);
+        g.quadraticCurveTo(-16 + hShift, -12, -26 + hShift, -18);
+        g.closePath(); g.fill(); g.stroke();
+
+        // Dark charcoal leaf-shaped lock overlapping left-center crown
+        g.fillStyle = '#15181d';
+        g.beginPath();
+        g.moveTo(-16 + hShift, -42);
+        g.quadraticCurveTo(-20 + hShift, -26, -10 + hShift, -17);
+        g.quadraticCurveTo(-2 + hShift, -17, -4 + hShift, -27);
+        g.quadraticCurveTo(-7 + hShift, -36, -16 + hShift, -42);
+        g.closePath(); g.fill(); g.stroke();
+
+        // Lock 5: Signature Center V-Point Forehead Lock (sweeps from (-6, -41) down to a sharp V-tip at (+9, -15) right above the bridge!)
+        const fGrad = g.createLinearGradient(-6 + hShift, -41, 12 + hShift, -15);
+        fGrad.addColorStop(0, '#484e56');
+        fGrad.addColorStop(0.55, '#6e7680');
+        fGrad.addColorStop(1, '#848c96');
+        g.fillStyle = fGrad; g.strokeStyle = '#07080a'; g.lineWidth = 2.3;
+        g.beginPath();
+        g.moveTo(-6 + hShift, -41);
+        g.quadraticCurveTo(-3 + hShift, -26, 9 + hShift, -15);
+        g.quadraticCurveTo(13 + hShift, -15, 16 + hShift, -24);
+        g.quadraticCurveTo(6 + hShift, -25, 2 + hShift, -25);
+        g.quadraticCurveTo(-1 + hShift, -34, -6 + hShift, -41);
+        g.closePath(); g.fill(); g.stroke();
       }
     }
   }
@@ -73109,7 +77002,7 @@ function updateSingleHudEnemyPopup(st, enemy, ms, inView) {
   // Live viewing angle of enemy's face from player's position + smoothed facing vector
   if (enemy && player) {
     const toPlayer = Math.atan2(player.y - enemy.y, player.x - enemy.x);
-    const enemyAim = Number.isFinite(enemy.aimAngle) ? enemy.aimAngle : 0;
+    const enemyAim = Number.isFinite(enemy.aimAngle) ? enemy.aimAngle : (Number.isFinite(enemy.angle) ? enemy.angle : 0);
     let rel = toPlayer - enemyAim;
     while (rel > Math.PI) rel -= Math.PI * 2;
     while (rel < -Math.PI) rel += Math.PI * 2;
@@ -73141,11 +77034,16 @@ function updateSingleHudEnemyPopup(st, enemy, ms, inView) {
     }
   }
 
-  // Resolve enemy reaction state (preserve last expression while fading out)
+  // Resolve enemy/wildlife reaction state (preserve last expression while fading out)
   let targetState = enemy ? HUD_ENEMY_STATE.UNAWARE : st.state;
   const s = enemy ? (enemy.stealthPerception || enemy.redMesaStealth) : null;
-  if (enemy && st.hurtMs > 0) {
+  if (enemy && (st.hurtMs > 0 || enemy.hitFlash > 0 || enemy.state === 'STUNNED')) {
     targetState = HUD_ENEMY_STATE.HURT;
+  } else if (enemy && enemy.species) {
+    if (enemy.state === 'TERRITORIAL') targetState = HUD_ENEMY_STATE.COMBAT;
+    else if (enemy.state === 'WARNING' || enemy.state === 'ALARM') targetState = HUD_ENEMY_STATE.ALERT;
+    else if (enemy.state === 'FLEE') targetState = HUD_ENEMY_STATE.SUSPICIOUS;
+    else targetState = HUD_ENEMY_STATE.UNAWARE;
   } else if (enemy) {
     // Spotted is eyes on the player, nothing less. A soldier hunting a sound or
     // a last-known position is searching, however alert, until he sees him.
@@ -73158,7 +77056,9 @@ function updateSingleHudEnemyPopup(st, enemy, ms, inView) {
       targetState = HUD_ENEMY_STATE.ALERT;
     } else if (firing || (s && (s.phase === 'ALERT' || s.suspicion > 0.01 || s.phase === 'SEARCH' ||
         s.phase === 'INVESTIGATE' || s.phase === 'CURIOUS')) ||
-        enemy.state === 'CHASE' || enemy.state === 'OCCULT_SKIRMISH') {
+        enemy.state === 'CHASE' || enemy.state === 'OCCULT_SKIRMISH' ||
+        // A street thug squaring up or sizing the player up, without eyes on him.
+        enemy.cityStreetFight || enemy.cityThugHostile || enemy.cityThugChecking) {
       targetState = HUD_ENEMY_STATE.SUSPICIOUS;
     }
   }
@@ -73257,6 +77157,49 @@ function updateHudEnemyCameraPopups(ms) {
       st.inView = true;
       st.edge = edge;
       updateSingleHudEnemyPopup(st, e, ms, true);
+    }
+  }
+  if (typeof _frontierSaloonSession !== 'undefined' && _frontierSaloonSession) {
+    const s = _frontierSaloonSession;
+    const sList = s.mode === 'DUEL' && s.opponent ? [s.opponent] : (Array.isArray(s.fighters) ? s.fighters : []);
+    for (let i = 0; i < sList.length; i++) {
+      const e = sList[i];
+      if (!e || e.dead || e.hp <= 0 || e.knockedOut) continue;
+      let st = popups.get(e);
+      if (!st) { st = createHudEnemyPopupState(e); popups.set(e, st); }
+      st.seenFrame = frameCount;
+      st.inView = true;
+      updateSingleHudEnemyPopup(st, e, ms, true);
+    }
+  }
+  if (currentLevel === 2) {
+    if (typeof _forestHuntingSteward !== 'undefined' && _forestHuntingSteward) {
+      const stw = _forestHuntingSteward;
+      stw.isForestSteward = true;
+      const existing = popups.get(stw);
+      if (hudEnemyInCameraView(stw, !!(existing && existing.inView))) {
+        let st = existing;
+        if (!st) { st = createHudEnemyPopupState(stw); popups.set(stw, st); }
+        st.seenFrame = frameCount;
+        st.inView = true;
+        updateSingleHudEnemyPopup(st, stw, ms, true);
+      }
+    }
+    if (typeof forestWildlife !== 'undefined' && Array.isArray(forestWildlife)) {
+      for (let i = 0; i < forestWildlife.length; i++) {
+        const a = forestWildlife[i];
+        if (!a || a.harvested || a.dead || a.hp <= 0) continue;
+        const sp = typeof WILDLIFE_SPECIES !== 'undefined' && WILDLIFE_SPECIES[a.species];
+        if (!sp || (sp.size < 9 && sp.family !== 'snake' && sp.family !== 'raptor' && sp.family !== 'owl')) continue;
+        const existing = popups.get(a);
+        const visible = hudEnemyInCameraView(a, !!(existing && existing.inView));
+        if (!visible) continue;
+        let st = existing;
+        if (!st) { st = createHudEnemyPopupState(a); popups.set(a, st); }
+        st.seenFrame = frameCount;
+        st.inView = true;
+        updateSingleHudEnemyPopup(st, a, ms, true);
+      }
     }
   }
 
@@ -73642,9 +77585,15 @@ function resolveHudHeadState(h, ms, stealthActive, inCover, stance, light, ghost
   const shNow = player ? Math.max(0, player.shield) : 0;
   const hpRatio = hpNow / hpMax;
 
-  // Detect any HP or shield impact cleanly across all damage sources
+  // Detect any HP or shield impact OR recovery surge cleanly
   if (_hudHead.prevHp >= 0 && (hpNow < _hudHead.prevHp - 0.01 || shNow < _hudHead.prevSh - 0.5)) {
     _hudHead.hurtMs = 540;
+  } else if (_hudHead.prevHp >= 0 && (hpNow > _hudHead.prevHp + 1.5 || shNow > _hudHead.prevSh + 4.0)) {
+    _hudHead.healMs = 1350;
+  }
+  if (_hudHead.healMs > 0) {
+    _hudHead.healMs -= ms;
+    if (_hudHead.healMs < 0) _hudHead.healMs = 0;
   }
   if (player && (player.shieldFlashTimer > 0 || player.shieldBurstTimer > 0 ||
       player.hitFlash > 0 || (player._boxing && player._boxing.hitFlashMs > 0) ||
@@ -73676,18 +77625,88 @@ function resolveHudHeadState(h, ms, stealthActive, inCover, stance, light, ghost
 
   if (_hudHead.debugState >= 0) return _hudHead.debugState;
 
-  // Priority order: hurt -> critical -> combat -> alert -> suspicious -> stealth -> idle
+  // Track kill/takedown victory hype latch (zero allocations)
+  const killsNow = (typeof totalKills !== 'undefined' && Number.isFinite(totalKills)) ? totalKills
+    : (player && Number.isFinite(player.kills) ? player.kills : -1);
+  if (killsNow >= 0) {
+    if (_hudHead.prevKills >= 0 && killsNow > _hudHead.prevKills) _hudHead.victoryMs = 1750;
+    _hudHead.prevKills = killsNow;
+  }
+  if (_hudHead.victoryMs > 0) {
+    _hudHead.victoryMs -= ms;
+    if (_hudHead.victoryMs < 0) _hudHead.victoryMs = 0;
+  }
+
+  const isStunned = !!(player && (player.stunTimer > 0 || player.knockedOut || (player._boxing && player._boxing.stunMs > 0)));
+  const isReloading = !!(player && (
+    player.reloadTimer > 0 ||
+    (player.bowDrawState && player.bowDrawState.phase === 'DRAW') ||
+    player.cannonCharge > 0 || player.orbChargeTimer > 0
+  ));
+  const sneakingNow = inCover || stance === 'CROUCH' || stance === 'PRONE' ||
+    (stealthActive && (light < 0.36 || ghostMode ||
+      (typeof ninjaSuitUnlocked !== 'undefined' && ninjaSuitUnlocked)));
+  if (player && (player.meleeTimer > 0 || player.meleeCharge > 0) && (sneakingNow || h.phase !== 'ALERT')) {
+    _hudHead.takedownMs = 820;
+  }
+  if (_hudHead.takedownMs > 0) {
+    _hudHead.takedownMs -= ms;
+    if (_hudHead.takedownMs < 0) _hudHead.takedownMs = 0;
+  }
+
+  const isRampage = (typeof consecutiveKills !== 'undefined' && consecutiveKills >= 3 && typeof comboTimer !== 'undefined' && comboTimer > 0) ||
+    (typeof killStreak !== 'undefined' && killStreak >= 5) ||
+    (typeof isCooking !== 'undefined' && isCooking) ||
+    !!(player && player.particleBeamState && player.particleBeamState.active);
+  const isDeadeye = !!(
+    (typeof headAimToggle !== 'undefined' && headAimToggle) ||
+    (typeof playerAimZone === 'string' && playerAimZone === 'HEAD') ||
+    (typeof rightStick !== 'undefined' && rightStick && rightStick.active && rightStick.dist > 18)
+  );
+
+  const isBoxing = !!(player && (
+    (typeof boxingActive === 'function' && boxingActive(player)) ||
+    player.boxingHold > 0 ||
+    (typeof _frontierSaloonSession !== 'undefined' && _frontierSaloonSession && _frontierSaloonSession.brawl === 'ACTIVE')
+  ));
+  const isMounted = !!(player && player.mounted);
+  const isExcavating = !!(player && (
+    player.shovelMantle ||
+    (typeof shovelPlayerDepth === 'function' && shovelPlayerDepth(player) > 0.25) ||
+    (typeof shovelToolEquipped === 'function' && shovelToolEquipped())
+  ));
+  const isDread = !!(
+    (typeof inDarchonCall !== 'undefined' && inDarchonCall) ||
+    (typeof streetThugDialogueOpen === 'function' && streetThugDialogueOpen()) ||
+    (player && player.particleBeamState && player.particleBeamState.venting) ||
+    (player && player.shieldFlashTimer > 0 && (player.shield || 0) <= 0)
+  );
+
+  // Priority order: stunned -> hurt -> dread -> takedown -> critical -> boxing -> reload -> rampage -> deadeye -> heal -> victory -> combat -> alert -> suspicious -> excavate -> stealth -> mounted -> sprint -> idle
+  if (isStunned) return HUD_HEAD_STATE.STUNNED;
   if (_hudHead.hurtMs > 0) return HUD_HEAD_STATE.HURT;
+  if (isDread) return HUD_HEAD_STATE.DREAD;
+  if (_hudHead.takedownMs > 0) return HUD_HEAD_STATE.TAKEDOWN;
   if (hpRatio < 0.30) return HUD_HEAD_STATE.CRITICAL;
+  if (isBoxing) return HUD_HEAD_STATE.BOXING;
+  if (isReloading) return HUD_HEAD_STATE.RELOAD;
+  if (isRampage) return HUD_HEAD_STATE.RAMPAGE;
+  if (isDeadeye && (_hudHead.combatMs > 0 || h.phase === 'ALERT' || h.suspicion > 0.01)) return HUD_HEAD_STATE.DEADEYE;
+  if (_hudHead.healMs > 0 && _hudHead.combatMs <= 0) return HUD_HEAD_STATE.HEAL;
+  if (_hudHead.victoryMs > 0 && _hudHead.combatMs < 950) return HUD_HEAD_STATE.VICTORY;
   if (_hudHead.combatMs > 0 || ambushActive) return HUD_HEAD_STATE.COMBAT;
   if (h.phase === 'ALERT' || h.alertCount > 0) return HUD_HEAD_STATE.ALERT;
   if (h.suspicion > 0.01 || h.phase === 'SEARCH' || h.phase === 'INVESTIGATE' || h.phase === 'CURIOUS' || h.searchCount > 0) {
     return HUD_HEAD_STATE.SUSPICIOUS;
   }
+  if (isExcavating) return HUD_HEAD_STATE.EXCAVATE;
   const sneaking = inCover || stance === 'CROUCH' || stance === 'PRONE' ||
     (stealthActive && (light < 0.36 || ghostMode ||
       (typeof ninjaSuitUnlocked !== 'undefined' && ninjaSuitUnlocked && h.relevant && !audible && !recentNoise && light < 0.68)));
   if (sneaking) return HUD_HEAD_STATE.STEALTH;
+  if (isMounted) return HUD_HEAD_STATE.MOUNTED;
+  const pSpd = player ? Math.hypot(player.vx || 0, player.vy || 0) : 0;
+  if (pSpd > 3.8 || (player && (player.isSprinting || player.dashTimer > 0))) return HUD_HEAD_STATE.SPRINT;
   return HUD_HEAD_STATE.IDLE;
 }
 
@@ -76332,6 +80351,9 @@ function drawFrontierSaloonHud() {
       noStroke(); fill(54, 37, 23, 240); rect(8, 8, gritWidth, 28, 6);
       fill(216, 149, 73); rect(10, 10, (gritWidth - 4) * constrain(s.grit / 100, 0, 1), 24, 5);
       fill(252, 227, 176); textSize(11); text('GRIT ' + s.grit + '/100', 8 + gritWidth / 2, 22);
+      if (typeof updatePlayerHudHead === 'function') updatePlayerHudHead();
+      const sCtx = typeof drawingContext !== 'undefined' ? drawingContext : null;
+      if (sCtx && typeof drawHudHeadWidget === 'function') drawHudHeadWidget(sCtx, 14 + gritWidth, 4, 36);
     }
     // Let the final strike and fall play without a victory panel appearing
     // over them. GRIT and pause remain live during this short settling beat.
