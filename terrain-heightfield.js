@@ -15,7 +15,7 @@
   const CHUNK_W = 1200;
   const VERTICALITY_SALT = 0x56455254; // 'VERT'
   const MACRO_PITCH = 2400; // 2x2 chunks; compact landforms inside radius <= 820 stay C2-zero at borders
-  const MAX_CHUNK_CACHE = 128;
+  const MAX_CHUNK_CACHE = 256;   // a forest chunk's placement samples ~13 chunks; 128 thrashed
   const GRID_STEP = 25; // 1200 / 25 = 48 cells -> 49x49 shared-edge sample grid
   const GRID_N = (CHUNK_W / GRID_STEP) + 1; // 49
   const TAU = Math.PI * 2;
@@ -664,16 +664,24 @@
     return `${b}:${icx}:${icy}`;
   }
 
+  // The last chunk a sample landed in. Samples come in long runs on one
+  // chunk (a forest chunk's placement makes ~2000 reserved-ground checks), and
+  // building the string key for each was the biggest cost of the lookup. Only
+  // for contexts with a cacheKey, whose descriptors are keyed (and so the same).
+  let lastLf = null, lastB = 0, lastIcx = 0, lastIcy = 0, lastTag = null;
   function lookupCachedChunkForSample(b, x, y, envCtx) {
     if (!envCtx || !envCtx.useCachedGrid) return null;
     if (envCtx.biomeActive === false || envCtx.insideInterior === true) return null;
     const icx = Math.floor(x / CHUNK_W);
     const icy = Math.floor(y / CHUNK_W);
+    const tag = envCtx.cacheKey;
+    if (lastLf !== null && icx === lastIcx && icy === lastIcy && b === lastB && tag === lastTag) return lastLf;
     const key = getChunkCacheKey(b, icx, icy, envCtx);
     let lf = chunkCache.get(key);
     if (!lf && envCtx.autoCacheChunks !== false) {
       lf = getChunkLandforms(b, icx, icy, envCtx);
     }
+    if (lf && typeof tag === 'string' && tag.length > 0) { lastLf = lf; lastB = b; lastIcx = icx; lastIcy = icy; lastTag = tag; }
     return lf || null;
   }
 
@@ -972,6 +980,7 @@
   function clearCache() {
     chunkCache.clear();
     macroCache.clear();
+    lastLf = null;
   }
 
   function getCacheStats() {

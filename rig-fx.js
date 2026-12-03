@@ -251,6 +251,7 @@ uniform float uMist;
 uniform float uMistTop;
 uniform float uMistDepth;
 uniform float uNight;
+uniform float uAirVeil;
 out vec4 oCol;
 ${GLSL_COMMON}
 void main() {
@@ -351,14 +352,17 @@ void main() {
     mist = uMist * clamp((uMistTop - hpx) / uMistDepth, 0.0, 1.0) *
            (0.55 + 0.45 * fxNoise(wp * 0.0032 + uTime * vec2(0.020, 0.008)));
   }
-  // By day the air holds the daylight and the scene is seen through it. After
-  // dark the open ground's light level (flatL) is only the night's ambient:
-  // mixing toward it lifted every shadow into a pale veil, so at night the air
-  // glows with what the lamps add above that level and the dark stays dark.
+  // Two ways for the air to show. A veil: the scene seen through air that
+  // holds the light (a mix toward it) -- haze by day, but after dark the open
+  // ground's light level (flatL) is only the night's ambient, and mixing toward
+  // it lifts every shadow into a pale film. A glow: the air shows only light
+  // above that level -- lamps in the air and the mist -- and the dark stays dark.
+  // uAirVeil says how much veil (1 - night where the haze is wanted, 0 where
+  // it is not at any hour).
   float airK = clamp(uAir + mist, 0.0, 0.6);
-  vec3 dayAir = mix(c, uAirTint * air, airK);
-  vec3 nightAir = c + uAirTint * max(air - vec3(flatL), vec3(0.0)) * (airK * 1.5);
-  c = mix(dayAir, nightAir, clamp(uNight, 0.0, 1.0));
+  vec3 veilAir = mix(c, uAirTint * air, airK);
+  vec3 glowAir = c + uAirTint * max(air - vec3(flatL), vec3(0.0)) * (airK * 1.5);
+  c = mix(glowAir, veilAir, clamp(uAirVeil, 0.0, 1.0));
   oCol = vec4(c, 1.0);
 }`;
 

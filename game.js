@@ -43523,6 +43523,7 @@ const CHUNK_TEX      = 384;
 const CHUNK_BASE     = 200;    // resolution of the per-pixel noise pass only
 const CHUNK_LOAD_R   = 2;      // chunks loaded in each direction -> 5x5 = 25 live
 const CHUNK_KEEP_R   = 3;      // evict beyond this ring
+const CHUNK_ADOPT_NOW_PAD = 200; // past the view, chunks are adopted at once; beyond, one a frame
 // Terrain bakes are amortised across frames so a residency change never costs
 // one long hitch. The old cap was a flat 1 per frame, which meant a full ring
 // took 25 frames to resolve and every one of those frames drew flat fill where
@@ -43530,7 +43531,9 @@ const CHUNK_KEEP_R   = 3;      // evict beyond this ring
 // spends whatever slack the frame has instead, and the visible chunks are
 // exempt from it entirely (see ChunkManager.ensureVisibleBaked).
 const CHUNK_BAKE_CAP = 4;      // max terrain bakes per frame
-const CHUNK_BAKE_MS  = 7;      // ...or until this much of the frame is gone
+const CHUNK_BAKE_MS  = 4;      // ...or until this much of the frame is gone (bakes go a step at a time)
+const CHUNK_BASE_ROWS  = 100;  // base noise rows painted a bake step (stepChunkBase)
+const CHUNK_RIDGE_ROWS = 96;   // forest ridge rows coloured a bake step (stepChunkRidges)
 const CHUNK_TEX_CACHE = 14;    // retired terrain buffers kept for backtracking
 const NOISE_GRID     = 4;      // noise sampled every Nth pixel, then interpolated
 const BIOME_SEED     = 1337;
@@ -52830,9 +52833,17 @@ function bakeForestRidges(g,biome,cx,cy) {
   // Bake material colour and stone strata only. Directional sunlight belongs
   // to the live height rig (or the small cached Canvas light overlay), so a
   // hill cannot retain a bright reference-sun face through the whole day.
-  const layer=createGraphics(CHUNK_TEX,CHUNK_TEX);layer.pixelDensity(1);layer.loadPixels();
-  const h=grid.heights,nx=grid.normalsX,ny=grid.normalsY,stride=grid.stride,p=layer.pixels;
-  for(let py=0;py<CHUNK_TEX;py++)for(let px=0;px<CHUNK_TEX;px++){
+  // Coloured ahead by the chunk streamer (stepChunkRidges) when it could be.
+  const job=_bakeJob;let rgba;
+  if(job&&job.ridgeGrid===grid&&job.cx===cx&&job.cy===cy){while(stepChunkRidges(job)){}rgba=job.ridgePx;}
+  else{rgba=new Uint8ClampedArray(CHUNK_TEX*CHUNK_TEX*4);forestRidgeRows(grid,rgba,0,CHUNK_TEX);}
+  const layer=createGraphics(CHUNK_TEX,CHUNK_TEX);layer.pixelDensity(1);putGraphicsPixels(layer,rgba);
+  g.image(layer,grid.ox,grid.oy,CHUNK_W,CHUNK_W);layer.remove();
+}
+// The ridges' material colour and stone strata, rows y0..y1 of a chunk, into p (RGBA).
+function forestRidgeRows(grid,p,y0,y1){
+  const h=grid.heights,nx=grid.normalsX,ny=grid.normalsY,stride=grid.stride;
+  for(let py=y0;py<y1;py++)for(let px=0;px<CHUNK_TEX;px++){
     const ux=(px+.5)*grid.cells/CHUNK_TEX,uy=(py+.5)*grid.cells/CHUNK_TEX;
     const ix=Math.floor(ux),iy=Math.floor(uy),tx=ux-ix,ty=uy-iy,n=iy*stride+ix;
     const a=h[n],b=h[n+1],c=h[n+stride],d=h[n+stride+1];
@@ -52869,7 +52880,6 @@ function bakeForestRidges(g,biome,cx,cy) {
     p[i+2]=72+stone*52+shade*40-dark*.72-course*10-toe*19;
     p[i+3]=Math.min(210+stone*40,z*8);
   }
-  layer.updatePixels();g.image(layer,grid.ox,grid.oy,CHUNK_W,CHUNK_W);layer.remove();
 }
 // Canvas fallback only: recolour a tiny normal-field overlay when the shared
 // material light changes. Full terrain textures and deterministic content never
@@ -52889,8 +52899,8 @@ function forestRidgeSunTexture(grid, sun) {
   if (entry.light === sun.key) return entry.tex;
   const tex = entry.tex, size = 64, stride = grid.stride;
   const heights = grid.heights, nx = grid.normalsX, ny = grid.normalsY;
-  tex.loadPixels();
-  const pixels = tex.pixels;
+  // Every texel is rewritten, so nothing is read back first.
+  const img = tex.drawingContext.createImageData(size, size), pixels = img.data;
   for (let py = 0; py < size; py++) for (let px = 0; px < size; px++) {
     const x = (px + .5) * grid.cells / size, y = (py + .5) * grid.cells / size;
     const ix = Math.floor(x), iy = Math.floor(y), tx = x - ix, ty = y - iy, n = iy * stride + ix;
@@ -52908,7 +52918,7 @@ function forestRidgeSunTexture(grid, sun) {
     pixels[i + 2] = bright ? 201 : 32;
     pixels[i + 3] = Math.min(80, Math.abs(shade) * 170) * sun.direct * Math.min(1, z * .1);
   }
-  tex.updatePixels(); entry.light = sun.key;
+  tex.drawingContext.putImageData(img, 0, 0); entry.light = sun.key;
   return tex;
 }
 function drawForestRidgeSunlight() {
@@ -53156,12 +53166,30 @@ function bakeChunkTerrain(biome, cx, cy, staticDecor, surfaceSolids) {
   return withBakedSun(() => bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids));
 }
 function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
+  const job = prepareChunkBake(biome, cx, cy);
+  while (stepChunkBase(job)) {}
+  while (stepChunkRidges(job)) {}
+  return finishChunkBake(job, staticDecor, surfaceSolids);
+}
+// A chunk's bake in parts, so the streamer can spread one over frames
+// (ChunkManager.stepBake): prepareChunkBake -- the noise lattice; stepChunkBase
+// -- the base's texels; stepChunkRidges -- a forest chunk's ridge colour, a band
+// of rows a call (all three arithmetic only); finishChunkBake -- the buffers and
+// every draw, in the order they always ran. Back to back they are the one bake
+// they always were.
+// No pixel is read back from a canvas: a read from a GPU canvas stalls the GPU
+// (and a fresh buffer's loadPixels() is a read of nothing).
+function putGraphicsPixels(pg, px) {
+  const ctx = pg.drawingContext, img = ctx.createImageData(pg.width, pg.height);
+  img.data.set(px);
+  ctx.putImageData(img, 0, 0);
+}
+function prepareChunkBake(biome, cx, cy) {
   const def = BIOMES[biome];
   const lay = layoutFor(biome, cx, cy);
   const p   = palFor(biome, cx, cy);
   const ox  = cx * CHUNK_W;
   const oy  = cy * CHUNK_W;
-  const rng = makeRng(chunkHash(biome, cx, cy, 7));
 
   // Two resolutions on purpose.
   //
@@ -53173,11 +53201,7 @@ function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
   // That IS high frequency, and baking it at 200px for a 1200-unit chunk is
   // what made it look either blocky (nearest) or smeared (bilinear). It gets
   // drawn at CHUNK_TEX, over the upscaled base.
-  const base = createGraphics(CHUNK_BASE, CHUNK_BASE);
-  base.pixelDensity(1);
   const wpp = CHUNK_W / CHUNK_BASE;         // world units per base texel
-  const g   = createGraphics(CHUNK_TEX, CHUNK_TEX);
-  g.pixelDensity(1);
 
   // -- Coarse noise lattice -------------------------------------------------
   const gn = Math.ceil(CHUNK_BASE / NOISE_GRID) + 2;
@@ -53234,9 +53258,10 @@ function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
 
   // Level 3 with the 3D ground: no natural base at all (transparent buffer).
   const ground3d = typeof frontierGround3D === 'function' && frontierGround3D(biome);
-  if (!ground3d) {
-  base.loadPixels();
-  const px = base.pixels;
+  // The base's texels -- the noise wash -- rows y0..y1 into px, painted by
+  // steps of their own (stepChunkBase). Every texel is written, alpha too, so
+  // the base starts as plain memory.
+  const paintBase = ground3d ? null : (px, y0, y1) => {
 
   // The three-way material blend is a pure function of the large-scale noise
   // value, so resolve it once into a 256-step ramp and index that per pixel.
@@ -53267,7 +53292,7 @@ function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
     }
   }
 
-  for (let y = 0; y < CHUNK_BASE; y++) {
+  for (let y = y0; y < y1; y++) {
     for (let x = 0; x < CHUNK_BASE; x++) {
       const nA = sample(latA, x, y);
       const nB = sample(latB, x, y);
@@ -53327,7 +53352,43 @@ function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
       px[o + 3] = 255;
     }
   }
-  base.updatePixels();
+  };
+  const job = { biome, cx, cy, def, lay, p, ox, oy, sample, latA, ground3d, paintBase, baseRow: 0,
+                basePx: ground3d ? null : new Uint8ClampedArray(CHUNK_BASE * CHUNK_BASE * 4),
+                ridgeGrid: null, ridgePx: null, ridgeRow: 0 };
+  if (biome === 2) {
+    const grid = forestRidgeGrid(cx, cy);
+    if (grid.maximum) { job.ridgeGrid = grid; job.ridgePx = new Uint8ClampedArray(CHUNK_TEX * CHUNK_TEX * 4); }
+  }
+  return job;
+}
+// The base's texels, `rows` rows a call; false once they are all painted.
+function stepChunkBase(job, rows = CHUNK_BASE) {
+  if (!job.paintBase || job.baseRow >= CHUNK_BASE) return false;
+  const y1 = Math.min(CHUNK_BASE, job.baseRow + rows);
+  job.paintBase(job.basePx, job.baseRow, y1);
+  job.baseRow = y1;
+  return true;
+}
+// A forest chunk's ridge colour, `rows` rows a call; false once there are none left.
+function stepChunkRidges(job, rows = CHUNK_TEX) {
+  if (!job.ridgeGrid || job.ridgeRow >= CHUNK_TEX) return false;
+  const y1 = Math.min(CHUNK_TEX, job.ridgeRow + rows);
+  forestRidgeRows(job.ridgeGrid, job.ridgePx, job.ridgeRow, y1);
+  job.ridgeRow = y1;
+  return true;
+}
+let _bakeJob = null;   // the bake finishChunkBake is drawing; bakeForestRidges takes its ridges
+function finishChunkBake(job, staticDecor, surfaceSolids) {
+  while (stepChunkBase(job)) {}
+  const { biome, cx, cy, def, lay, p, ox, oy, sample, latA, ground3d } = job;
+  const rng = makeRng(chunkHash(biome, cx, cy, 7));
+  const g   = createGraphics(CHUNK_TEX, CHUNK_TEX);
+  g.pixelDensity(1);
+  if (!ground3d) {
+  const base = createGraphics(CHUNK_BASE, CHUNK_BASE);
+  base.pixelDensity(1);
+  putGraphicsPixels(base, job.basePx);
 
   // Upscale the mottling into the working buffer. Smoothed, because soft is
   // exactly what a noise wash should be — it is the vector detail on top that
@@ -53336,9 +53397,12 @@ function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
   // buffer. Set the actual Canvas2D sampling flag without that invalid call.
   g.drawingContext.imageSmoothingEnabled = true;
   g.image(base, 0, 0, CHUNK_TEX, CHUNK_TEX);
-  }
   base.remove();
+  }
   g.noSmooth();
+  const outerJob = _bakeJob;
+  _bakeJob = job;
+  try {
 
   // -- Vector detail pass ---------------------------------------------------
   // Drawn on top of the pixel base, in texture space. All coordinates are
@@ -53383,6 +53447,7 @@ function bakeChunkTerrainAt(biome, cx, cy, staticDecor, surfaceSolids) {
   g.translate(-ox, -oy);
   bakeFortHardstanding(g, biome, ox, oy);
   g.pop();
+  } finally { _bakeJob = outerJob; }
 
   return g;
 }
@@ -55899,6 +55964,7 @@ class ChunkManager {
       decorBake: content.decorBake,   // static — stamped into the terrain buffer
       cars:  content.cars,
       tex:   null,
+      job:   null,                    // a bake under way (stepBake)
       queued: false
     };
     this.chunks.set(k, ch);
@@ -55907,21 +55973,35 @@ class ChunkManager {
     return ch;
   }
 
-  // Bake, or recover the buffer from the retire cache.
+  // Bake, or recover the buffer from the retire cache -- now, from wherever
+  // the queue had got to with it.
   bakeChunk(ch) {
-    if (ch.tex) return ch.tex;
+    while (!this.stepBake(ch)) {}
+    return ch.tex;
+  }
+
+  // One part of a chunk's bake (prepareChunkBake, stepChunkBase, a band of
+  // ridge rows, then finishChunkBake), so the queue spreads a bake over frames
+  // instead of stalling one frame for all of it. True once the chunk has its buffer.
+  stepBake(ch) {
+    if (ch.tex) return true;
     const k = ChunkManager.keyOf(ch.cx, ch.cy);
     const cached = this.texCache.get(k);
     if (cached) {
       this.texCache.delete(k);
-      ch.tex = cached;
+      ch.tex = cached; ch.job = null;
       ch.queued = false;
-      return ch.tex;
+      return true;
     }
-    ch.tex = bakeChunkTerrain(this.biome, ch.cx, ch.cy, ch.decorBake, ch.solid);
+    if (!ch.job) { ch.job = withBakedSun(() => prepareChunkBake(this.biome, ch.cx, ch.cy)); return false; }
+    if (stepChunkBase(ch.job, CHUNK_BASE_ROWS)) return false;
+    if (stepChunkRidges(ch.job, CHUNK_RIDGE_ROWS)) return false;
+    const job = ch.job;
+    ch.tex = withBakedSun(() => finishChunkBake(job, ch.decorBake, ch.solid));
+    ch.job = null;
     ch.queued = false;
     this.stats.baked++;
-    return ch.tex;
+    return true;
   }
 
   // Evicting used to destroy the buffer outright, so backtracking across a
@@ -55949,13 +56029,34 @@ class ChunkManager {
     // Load the ring around the player, and — separately — everything the
     // camera can see plus a chunk of margin, so terrain is always resident and
     // baked before it can scroll into frame.
+    //
+    // What the camera sees and the player's own ring of nine come in at once.
+    // The rest -- the outer ring, the margin past the view -- one chunk a
+    // frame, nearest first: a forest chunk's content is 10-35 ms to generate,
+    // and crossing a border used to bring in a row of five in a single frame.
+    // They are a chunk or more from the view, which takes far longer to cross
+    // than the handful of frames they wait.
+    for (let j = cy - 1; j <= cy + 1; j++) {
+      for (let i = cx - 1; i <= cx + 1; i++) this.adopt(i, j);
+    }
+    const seen = this.visibleRange(CHUNK_ADOPT_NOW_PAD);
+    for (let j = seen.j0; j <= seen.j1; j++) {
+      for (let i = seen.i0; i <= seen.i1; i++) this.adopt(i, j);
+    }
+    let next = null, nextD = Infinity;
+    const consider = (i, j) => {
+      if (this.chunks.has(ChunkManager.keyOf(i, j))) return;
+      const d = Math.max(Math.abs(i - cx), Math.abs(j - cy));
+      if (d < nextD) { nextD = d; next = [i, j]; }
+    };
     for (let j = cy - CHUNK_LOAD_R; j <= cy + CHUNK_LOAD_R; j++) {
-      for (let i = cx - CHUNK_LOAD_R; i <= cx + CHUNK_LOAD_R; i++) this.adopt(i, j);
+      for (let i = cx - CHUNK_LOAD_R; i <= cx + CHUNK_LOAD_R; i++) consider(i, j);
     }
     const vis = this.visibleRange(CHUNK_W);
     for (let j = vis.j0; j <= vis.j1; j++) {
-      for (let i = vis.i0; i <= vis.i1; i++) this.adopt(i, j);
+      for (let i = vis.i0; i <= vis.i1; i++) consider(i, j);
     }
+    if (next) this.adopt(next[0], next[1]);
 
     // Rebuild the bake queue every frame, ordered by what the camera is about
     // to need: on screen first, then outward from the player. Priority is a
@@ -55968,7 +56069,8 @@ class ChunkManager {
       const seen = ch.cx >= onScreen.i0 && ch.cx <= onScreen.i1 &&
                    ch.cy >= onScreen.j0 && ch.cy <= onScreen.j1;
       const d = Math.max(Math.abs(ch.cx - cx), Math.abs(ch.cy - cy));
-      pending.push({ k, d: seen ? -1 : d });
+      // A bake already under way finishes before another starts at its distance.
+      pending.push({ k, d: (seen ? -1 : d) - (ch.job ? 0.5 : 0) });
     }
     pending.sort((a, b) => a.d - b.d);
     this.bakeQ.length = 0;
@@ -55999,11 +56101,9 @@ class ChunkManager {
     const t0 = clock();
     let n = 0;
     while (this.bakeQ.length && n < CHUNK_BAKE_CAP) {
-      const k = this.bakeQ.shift();
-      const ch = this.chunks.get(k);
-      if (!ch || ch.tex) continue;
-      this.bakeChunk(ch);
-      n++;
+      const ch = this.chunks.get(this.bakeQ[0]);
+      if (!ch || ch.tex) { this.bakeQ.shift(); continue; }
+      if (this.stepBake(ch)) { this.bakeQ.shift(); n++; }
       if (clock() - t0 >= CHUNK_BAKE_MS) break;
     }
   }
@@ -69952,6 +70052,10 @@ function glRigFxComposite(gl, W, H, T) {
     gl.uniform1f(p._u.uMistTop, mistTop);
     gl.uniform1f(p._u.uMistDepth, 60);
     gl.uniform1f(p._u.uNight, T.night);
+    // Stick City and Sector 2 keep no pale air veil at any hour: only lamp
+    // light glows in their air. Elsewhere the day's haze fades into the
+    // night's glow as it always did.
+    gl.uniform1f(p._u.uAirVeil, currentBiome === 1 || currentBiome === 2 ? 0 : 1 - T.night);
     glRigDraw(gl, p, GLRIG_FULL);
     fx.errors = 0;
     return true;
