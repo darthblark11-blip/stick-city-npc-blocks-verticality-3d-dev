@@ -64,6 +64,32 @@ const ev = (code) => { try { r(code); } catch (e) { errors++; if (!firstErr) fir
 // frame saved mid-flight (out-air.png) and the marks after (OUT).
 // FATAL=1: a rifle kill through the game's own Corpse: its fatal spray (three
 // wound jets), the stream's drops and the puddle at their drop points.
+// BURST=1: an explosion death through the game's own explosionCorpse -- the
+// bucket of blood thrown up and raining down, and the gore -- with frames in
+// the air (AIRFRAME, AIRFRAME2) and after.
+if (process.env.BURST) {
+  r(`frameCount = 2; var __v = new Character(1540, 1720, false, 'NORMAL'); __v.isMilitary = true;
+     var __c = explosionCorpse(__v, 0.35); corpses.push(__c); emit(__v.x, __v.y, 60, color(90, 0, 0), "GORE", 0, 0, __v); 'ok'`);
+  const shot = (f, name) => {
+    vctx.setTransform(1, 0, 0, 1, 0, 0); vctx.fillStyle = '#3b414c'; vctx.fillRect(0, 0, W, H);
+    vctx.save(); vctx.translate(W / 2, H / 2); vctx.scale(ZOOM, ZOOM); vctx.translate(-CX, -CY);
+    ev(`drawBloodChunks()`); ev(`frameCount = ${f}; updateParticles()`); vctx.restore();
+    fs.writeFileSync(name, view.toBuffer('image/png'));
+  };
+  const a1 = +(process.env.AIRFRAME || 18), a2 = +(process.env.AIRFRAME2 || 48);
+  let landedAt = 0;
+  for (let f = 3; f < 300; f++) {
+    ev(`frameCount = ${f}; deltaTime = 1000 / 60; __c.update(); updateBloodPools();`);
+    if (f === a1) shot(f, OUT.replace(/\.png$/, '') + '-air1.png');
+    else if (f === a2) shot(f, OUT.replace(/\.png$/, '') + '-air2.png');
+    else { vctx.save(); vctx.translate(-1e5, -1e5); ev(`frameCount = ${f}; updateParticles()`); vctx.restore(); }
+    if (!landedAt && f > 5 && r('particles.filter(p => p.drop).length') === 0) landedAt = f;
+  }
+  shot(300, OUT);
+  console.log(JSON.stringify({ out: OUT, errors, firstErr, drops: r('_bloodDropSerial'), allLandedByFrame: landedAt,
+    left: r('particles.length'), waiting: r('_bloodLandings.length'), chunks: r('Object.keys(bloodChunks).join(" ")') }));
+  process.exit(0);
+}
 if (process.env.FATAL) {
   r(`frameCount = 2; var __v = new Character(1520, 1700, false, 'NORMAL'); __v.isMilitary = true;
      __v.decals = [{ x: 2, y: -3, sz: 4, isBulletHole: true, col: [90, 0, 0, 220] }, { x: -3, y: 2, sz: 4, isBulletHole: true, col: [90, 0, 0, 220] },
