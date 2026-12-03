@@ -10459,6 +10459,7 @@ function clearAllBlood() {
         bloodBytes -= bloodSurfaceBytes(bloodChunks[key].pg);
         bloodSurfaces--;
         bloodChunks[key].pg.remove();   // Destroys the p5.Graphics object
+        _fluidDirtyChunks.delete(bloodChunks[key]);
         delete bloodChunks[key];
         delete bloodChunkUse[key];
     }
@@ -17827,6 +17828,7 @@ function bloodPoolProgress(age, blastBlood = false) {
 function useBloodBank(id) {
   const key = String(id);
   if (bloodBankId === key) return;
+  flushFluidShades();
   if (bloodBankId !== null) bloodBanks[bloodBankId] = { chunks: bloodChunks, use: bloodChunkUse, pools: bloodPools, pitMarks: shovelBloodMarks, wallMarks: wallBloodMarks, wallFaces };
   bloodBankId = key;
   let bank = bloodBanks[key];
@@ -17841,6 +17843,7 @@ function useBloodBank(id) {
 
 // Everything, everywhere. Only a genuine restart wants this.
 function wipeAllBloodBanks() {
+  _fluidDirtyChunks.clear();
   // Each bank's wall strips once (the current bank's faces may also be banked).
   const faceBanks = new Set([wallFaces]);
   for (const id in bloodBanks) {
@@ -17944,7 +17947,7 @@ function acquireBloodChunk(key, x0, y0, x1, y1) {
   }
 
   const pg = newBloodSurface(rx1 - rx0, ry1 - ry0);
-  const fluid = !isBodyLayer(key) && typeof Player3DRefinement === 'object' && Player3DRefinement &&
+  const fluid = bloodLayerOf(key) === 0 && typeof Player3DRefinement === 'object' && Player3DRefinement &&
     typeof Player3DRefinement.createBloodFluidField === 'function'
     ? Player3DRefinement.createBloodFluidField(rx1 - rx0, ry1 - ry0) : null;
   e = { pg: pg, bx: rx0, by: ry0, fluid: fluid };
@@ -17978,6 +17981,7 @@ function trimBloodBudget(keepKey) {
     bloodBytes -= bloodSurfaceBytes(ent.pg);
     bloodSurfaces--;
     ent.pg.remove();
+    _fluidDirtyChunks.delete(ent);
     delete bank.chunks[k];
     delete bank.use[k];
   }
@@ -17989,18 +17993,87 @@ function trimBloodBudget(keepKey) {
 // on the key and nothing else, and drawBloodChunks() lays the floor down before
 // the bodies. A separate pair of dictionaries would have meant touching the
 // bank swap, the budget and the wipe for a two-line ordering problem.
-const BLOOD_LAYER_BODY = ",B";
+// Scorch has a third layer, under the floor: the floor layer holds the blood's
+// fluid alone, which is what lets its shading write without reading back
+// (flushFluidShades).
+const BLOOD_LAYER_BODY = ",B", BLOOD_LAYER_SCORCH = ",S";
 function bloodKey(cx, cy, body) { return cx + "," + cy + (body ? BLOOD_LAYER_BODY : ""); }
+function bloodScorchKey(cx, cy) { return cx + "," + cy + BLOOD_LAYER_SCORCH; }
 function isBodyLayer(key) { return key.charCodeAt(key.length - 1) === 66; }   // ',B'
+function isScorchLayer(key) { return key.charCodeAt(key.length - 1) === 83; } // ',S'
+// 0 the floor (fluid), 1 the bodies, 2 scorch.
+function bloodLayerOf(key) { const c = key.charCodeAt(key.length - 1); return c === 66 ? 1 : c === 83 ? 2 : 0; }
 
 function drawBloodChunks() {
-    drawBloodLayer(false);   // pools, splatter, scorch
-    drawBloodLayer(true);    // the bodies lying in it
+    flushFluidShades();
+    drawBloodLayer(2);   // scorch
+    drawBloodLayer(0);   // pools and splatter
+    drawBloodLayer(1);   // the bodies lying in it
 }
 
-function drawBloodLayer(body) {
+// FLUID SHADING, DEFERRED AND WRITE-ONLY. A deposit into a chunk's fluid field
+// only marks the patch it changed (markFluidDirty); once a frame, before the
+// floor is drawn, each chunk's patches are gathered into a few boxes and each
+// box is shaded once -- written with one putImageData, nothing read back. The
+// floor layer holds the fluid alone, so texels without fluid are simply clear.
+// Reading pixels from a GPU canvas stalls the GPU, and after a couple of reads
+// the browser moves the canvas to the CPU, copying it back whole -- after which
+// every change re-uploads it whole (a full chunk is 4 MB), every frame of a
+// burst of blood and of every drip reaching a wall's foot.
+const _fluidDirtyChunks = new Set();
+const FLUID_SHADE_CELL = 128;
+function markFluidDirty(e, d) {
+    if (!e || !e.fluid || !d || !d.valid) return;
+    // In chunk coordinates: the surface may grow, and its origin move, before the flush.
+    const list = e.dirty || (e.dirty = []);
+    list.push(d.x0 + e.bx, d.y0 + e.by, d.x1 + e.bx, d.y1 + e.by);
+    _fluidDirtyChunks.add(e);
+    if (list.length >= 1024) { flushFluidChunk(e); _fluidDirtyChunks.delete(e); }
+}
+const _fluidBoxes = [], _fluidCellBox = new Map();
+function flushFluidChunk(e) {
+    const d = e.dirty;
+    if (!d || !d.length) return;
+    const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement;
+    if (P3R && typeof P3R.shadeBloodFluidRect === 'function' && e.fluid) {
+        // Each patch joins the box of the cell its centre is in; boxes that touch merge.
+        _fluidCellBox.clear(); _fluidBoxes.length = 0;
+        for (let i = 0; i < d.length; i += 4) {
+            const k = (((d[i] + d[i + 2]) * 0.5 / FLUID_SHADE_CELL) | 0) * 1024 + (((d[i + 1] + d[i + 3]) * 0.5 / FLUID_SHADE_CELL) | 0);
+            const b = _fluidCellBox.get(k);
+            if (!b) { const nb = [d[i], d[i + 1], d[i + 2], d[i + 3]]; _fluidCellBox.set(k, nb); _fluidBoxes.push(nb); continue; }
+            if (d[i] < b[0]) b[0] = d[i];
+            if (d[i + 1] < b[1]) b[1] = d[i + 1];
+            if (d[i + 2] > b[2]) b[2] = d[i + 2];
+            if (d[i + 3] > b[3]) b[3] = d[i + 3];
+        }
+        for (let merged = true; merged;) {
+            merged = false;
+            for (let a = 0; a < _fluidBoxes.length; a++) for (let b = a + 1; b < _fluidBoxes.length; b++) {
+                const A = _fluidBoxes[a], B = _fluidBoxes[b];
+                if (A[0] > B[2] + 2 || B[0] > A[2] + 2 || A[1] > B[3] + 2 || B[1] > A[3] + 2) continue;
+                if (B[0] < A[0]) A[0] = B[0];
+                if (B[1] < A[1]) A[1] = B[1];
+                if (B[2] > A[2]) A[2] = B[2];
+                if (B[3] > A[3]) A[3] = B[3];
+                _fluidBoxes.splice(b--, 1); merged = true;
+            }
+        }
+        const ldx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.60, ldy = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.80;
+        const lCtx = bloodLightContext();
+        for (const b of _fluidBoxes) P3R.shadeBloodFluidRect(e.pg, e.fluid, b[0] - e.bx, b[1] - e.by, b[2] - e.bx, b[3] - e.by, ldx, ldy, lCtx, true);
+    }
+    d.length = 0;
+}
+function flushFluidShades() {
+    if (!_fluidDirtyChunks.size) return;
+    for (const e of _fluidDirtyChunks) flushFluidChunk(e);
+    _fluidDirtyChunks.clear();
+}
+
+function drawBloodLayer(layer) {
     for (let key in bloodChunks) {
-        if (isBodyLayer(key) !== body) continue;
+        if (bloodLayerOf(key) !== layer) continue;
         const e = bloodChunks[key];
         if (!e) continue;
         const coords = key.split(",");
@@ -18013,7 +18086,7 @@ function drawBloodLayer(body) {
         image(e.pg, wx, wy);
     }
     // Fallback live pool draw ONLY if unified fluid height-field is unavailable
-    if (!body && bloodPools.length && typeof Player3DRefinement === 'object' && Player3DRefinement &&
+    if (layer === 0 && bloodPools.length && typeof Player3DRefinement === 'object' && Player3DRefinement &&
         typeof Player3DRefinement.depositFluidPool !== 'function' &&
         typeof Player3DRefinement.paintVolumetricBloodPool === 'function') {
         for (let i = 0; i < bloodPools.length; i++) {
@@ -18132,16 +18205,13 @@ function stampGroundBloodVectors(mark) {
     const useFluid=typeof Player3DRefinement==='object'&&Player3DRefinement&&
         typeof Player3DRefinement.depositFluidVectors==='function'&&
         typeof Player3DRefinement.shadeBloodFluidRect==='function';
-    const ldx=typeof LIGHT_DX==='number'?LIGHT_DX:0.60,ldy=typeof LIGHT_DY==='number'?LIGHT_DY:0.80;
-    const lCtx=bloodLightContext();
     // Paint the same geometry on each crossed canvas. Canvas clipping owns
     // the seam; no new random pattern is rolled on either side of it.
     for(let cx=minCX;cx<=maxCX;cx++)for(let cy=minCY;cy<=maxCY;cy++){
         const rx=x-cx*CHUNK_SIZE,ry=y-cy*CHUNK_SIZE;
         const e=acquireBloodChunk(bloodKey(cx,cy,false),rx-spread,ry-spread,rx+spread,ry+spread);
         if(useFluid&&e.fluid){
-            const dirty=Player3DRefinement.depositFluidVectors(e.fluid,rx-e.bx,ry-e.by,paths,col);
-            if(dirty&&dirty.valid)Player3DRefinement.shadeBloodFluidRect(e.pg,e.fluid,dirty.x0,dirty.y0,dirty.x1,dirty.y1,ldx,ldy,lCtx);
+            markFluidDirty(e,Player3DRefinement.depositFluidVectors(e.fluid,rx-e.bx,ry-e.by,paths,col));
         }else{
             paintKillVectorBlood(e.pg,rx-e.bx,ry-e.by,paths,col);
         }
@@ -18571,6 +18641,7 @@ function stepWallFaces(dtSec) {
 // the drips still running on it.
 function drawBuildingWallBlood(b) {
     if (!wallFaces.size || !corpseBloodWall(b)) return;
+    const t0 = FrameProf.live ? _profNow() : 0;
     let projection = null;
     const keys = wallFaceKeys(b);
     for (let q = 0; q < 4; q++) {
@@ -18606,6 +18677,7 @@ function drawBuildingWallBlood(b) {
             }
         } finally { ctx.restore(); pop(); }
     }
+    if (t0) profSub('blood.walls', _profNow() - t0);
 }
 
 function sampleBloodFloorSlope(x, y, hint) {
@@ -18719,18 +18791,12 @@ function stampWallBaseSeamBlood(x, y, tx, ty, nx, ny, vol, col) {
     const spread = 24;
     const minCX = Math.floor((x - spread) / CHUNK_SIZE), maxCX = Math.floor((x + spread) / CHUNK_SIZE);
     const minCY = Math.floor((y - spread) / CHUNK_SIZE), maxCY = Math.floor((y + spread) / CHUNK_SIZE);
-    const ldx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.60;
-    const ldy = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.80;
-    const lCtx = bloodLightContext();
     for (let cx = minCX; cx <= maxCX; cx++) {
         for (let cy = minCY; cy <= maxCY; cy++) {
             const relX = x - cx * CHUNK_SIZE, relY = y - cy * CHUNK_SIZE;
             const e = acquireBloodChunk(bloodKey(cx, cy, false), relX - spread, relY - spread, relX + spread, relY + spread);
             if (!e.fluid) continue;
-            const dirty = Player3DRefinement.depositWallBaseSeamPool(e.fluid, relX - e.bx, relY - e.by, tx, ty, nx, ny, vol, col);
-            if (dirty && dirty.valid) {
-                Player3DRefinement.shadeBloodFluidRect(e.pg, e.fluid, dirty.x0, dirty.y0, dirty.x1, dirty.y1, ldx, ldy, lCtx);
-            }
+            markFluidDirty(e, Player3DRefinement.depositWallBaseSeamPool(e.fluid, relX - e.bx, relY - e.by, tx, ty, nx, ny, vol, col));
         }
     }
     return true;
@@ -18781,9 +18847,6 @@ function stampVolumetricBloodPool(x, y, poolData, col, progress = 1, prevProgres
     if (!useFluid && typeof Player3DRefinement.paintVolumetricBloodPool !== 'function') return false;
     const spread = Math.max(28, (poolData.spread || 60) + 18);
     const curbWorld = useFluid ? detectCityCurbEdge(x, y, poolData.baseRadius || 24) : null;
-    const ldx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.60;
-    const ldy = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.80;
-    const lCtx = bloodLightContext();
     const minCX = Math.floor((x - spread) / CHUNK_SIZE), maxCX = Math.floor((x + spread) / CHUNK_SIZE);
     const minCY = Math.floor((y - spread) / CHUNK_SIZE), maxCY = Math.floor((y + spread) / CHUNK_SIZE);
     for (let cx = minCX; cx <= maxCX; cx++) {
@@ -18802,12 +18865,9 @@ function stampVolumetricBloodPool(x, y, poolData, col, progress = 1, prevProgres
                     _curbLocalScratch.curbHeight = curbWorld.curbHeight;
                     curbLocal = _curbLocalScratch;
                 }
-                const dirty = Player3DRefinement.depositFluidPool(
+                markFluidDirty(e, Player3DRefinement.depositFluidPool(
                     e.fluid, relX - e.bx, relY - e.by, poolData, col, progress, prevProgress, curbLocal
-                );
-                if (dirty && dirty.valid) {
-                    Player3DRefinement.shadeBloodFluidRect(e.pg, e.fluid, dirty.x0, dirty.y0, dirty.x1, dirty.y1, ldx, ldy, lCtx);
-                }
+                ));
             } else {
                 Player3DRefinement.paintVolumetricBloodPool(e.pg, relX - e.bx, relY - e.by, poolData, col, progress);
             }
@@ -18838,9 +18898,6 @@ function stampTriangulatedSprayPool(worldPoints, col, progress = 1, prevProgress
     const pad = maxR * 0.55 + 14;
     const centroidX = cxSum / n, centroidY = cySum / n;
     const curbWorld = detectCityCurbEdge(centroidX, centroidY, Math.max(maxR, Math.hypot(maxX - minX, maxY - minY) * 0.5));
-    const ldx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.60;
-    const ldy = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.80;
-    const lCtx = bloodLightContext();
     const minCX = Math.floor((minX - pad) / CHUNK_SIZE), maxCX = Math.floor((maxX + pad) / CHUNK_SIZE);
     const minCY = Math.floor((minY - pad) / CHUNK_SIZE), maxCY = Math.floor((maxY + pad) / CHUNK_SIZE);
     while (_triSprayLocalPts.length < n) _triSprayLocalPts.push({ x: 0, y: 0, r: 10 });
@@ -18867,12 +18924,9 @@ function stampTriangulatedSprayPool(worldPoints, col, progress = 1, prevProgress
                 _curbLocalScratch.curbHeight = curbWorld.curbHeight;
                 curbLocal = _curbLocalScratch;
             }
-            const dirty = Player3DRefinement.depositTriangulatedSprayPool(
+            markFluidDirty(e, Player3DRefinement.depositTriangulatedSprayPool(
                 e.fluid, _triSprayLocalPts, col, progress, prevProgress, seed, curbLocal
-            );
-            if (dirty && dirty.valid) {
-                Player3DRefinement.shadeBloodFluidRect(e.pg, e.fluid, dirty.x0, dirty.y0, dirty.x1, dirty.y1, ldx, ldy, lCtx);
-            }
+            ));
         }
     }
     return true;
@@ -19079,13 +19133,14 @@ function updateBloodPools() {
 function stampGroundBlobs(x,y,blobs,col,maxSpread,isScorch=false) {
     const minCX=Math.floor((x-maxSpread)/CHUNK_SIZE),maxCX=Math.floor((x+maxSpread)/CHUNK_SIZE);
     const minCY=Math.floor((y-maxSpread)/CHUNK_SIZE),maxCY=Math.floor((y+maxSpread)/CHUNK_SIZE);
-    const useDroplets=!isScorch&&!(blobs&&blobs.length&&blobs[0].isScorch)&&
+    const scorch=isScorch||!!(blobs&&blobs.length&&blobs[0].isScorch);
+    const useDroplets=!scorch&&
         typeof Player3DRefinement==='object'&&Player3DRefinement&&typeof Player3DRefinement.paintBloodDroplets==='function';
     const ldx=typeof LIGHT_DX==='number'?LIGHT_DX:0.60,ldy=typeof LIGHT_DY==='number'?LIGHT_DY:0.80;
     // The same stage crosses each chunk seam, always on the floor layer.
     for (let cx = minCX; cx <= maxCX; cx++) {
         for (let cy = minCY; cy <= maxCY; cy++) {
-            let key = bloodKey(cx, cy, false);      // the floor
+            let key = scorch ? bloodScorchKey(cx, cy) : bloodKey(cx, cy, false);   // the floor, or the char under it
 
             let relX = x - (cx * CHUNK_SIZE);
             let relY = y - (cy * CHUNK_SIZE);
@@ -19095,10 +19150,7 @@ function stampGroundBlobs(x,y,blobs,col,maxSpread,isScorch=false) {
 
             if (useDroplets && e.fluid && typeof Player3DRefinement.depositFluidDroplets === 'function' &&
                 typeof Player3DRefinement.shadeBloodFluidRect === 'function') {
-                const dirty = Player3DRefinement.depositFluidDroplets(e.fluid, relX - e.bx, relY - e.by, blobs, col);
-                if (dirty && dirty.valid) {
-                    Player3DRefinement.shadeBloodFluidRect(pg, e.fluid, dirty.x0, dirty.y0, dirty.x1, dirty.y1, ldx, ldy, bloodLightContext());
-                }
+                markFluidDirty(e, Player3DRefinement.depositFluidDroplets(e.fluid, relX - e.bx, relY - e.by, blobs, col));
             } else if (useDroplets) {
                 Player3DRefinement.paintBloodDroplets(pg, relX - e.bx, relY - e.by, blobs, col, ldx, ldy);
             } else {
@@ -37180,7 +37232,7 @@ function particlePaint(c, opacity) {
 const BLOOD_DROPS_ON = !(typeof location !== 'undefined' && /[?&]blooddrops=0\b/.test(location.search || ''));
 const BLOOD_DROP_G = 0.12;            // world units / frame^2: ~0.4 s from chest height
 const BLOOD_DROP_LANDINGS_MAX = 420;  // marks baked a frame; the rest wait for the next
-const BLOOD_BURST_DROPS = 130;        // an explosion death's bucket
+const BLOOD_BURST_DROPS = 210;        // an explosion death's bucket
 const BLOOD_PARTICLES_MAX = 1100;     // a burst never pushes the particle list past this
 const BLOOD_DROP_MERGE_DEPTH = 60;    // fluid depth (0-255) a landing drop simply joins
 let _bloodDropSerial = 0;
@@ -37308,7 +37360,7 @@ function bloodDropLand(p) {
     const steep = Math.max(0.15, Math.min(1.3, ratio / 1.2));
     const len = p.ms * (1.05 + (p.me - 1.05) * steep);
     const wid = p.ms * p.mw * (1 + (1 - Math.min(1, ratio)) * 0.35);
-    bloodLandingPush(p.x, p.y, p.c, ang, len, wid, Math.max(0.25, Math.min(0.65, p.mn + ratio * 0.12)), 0, p.ms);
+    bloodLandingPush(p.x, p.y, p.c, ang, len, wid, Math.max(0.25, Math.min(0.65, p.mn + ratio * 0.12)), 0, p.ms, p.pools);
     const s = p.fxSeed * 13;
     if (ratio > 0.65 && p.ms > 2.6) {
         // Satellites thrown ahead of a fast, heavy drop.
@@ -37341,21 +37393,24 @@ function bloodGoreBake(p) {
 // goreSeed 0: a pinched mark (sz, the drop's size, sets how deep it pools);
 // otherwise a gore chunk with its own seed, which lies in the body layer --
 // drawn over the floor blood, so a puddle spreading under it never covers it.
-function bloodLandingPush(x, y, col, ang, len, wid, neck, goreSeed, sz) {
+function bloodLandingPush(x, y, col, ang, len, wid, neck, goreSeed, sz, pool = false) {
     const cx = Math.floor(x / CHUNK_SIZE), cy = Math.floor(y / CHUNK_SIZE), l = col.levels;
     _bloodLandings.push({ cx, cy, ck: ((cx + 32768) * 65536 + (cy + 32768)) * 2 + (goreSeed ? 1 : 0),
-        colKey: (l[0] << 16) | (l[1] << 8) | l[2], col, goreSeed,
+        colKey: (l[0] << 16) | (l[1] << 8) | l[2], col, goreSeed, pool,
         rx: x - cx * CHUNK_SIZE, ry: y - cy * CHUNK_SIZE, reach: Math.max(len, wid) + 3,
         blob: { ox: 0, oy: 0, sz: sz || wid * 1.6, ang, len, wid, neckRatio: neck } });
 }
 // DROPS THAT REACH A WALL. A drop inside a wall's footprint and below its top
-// struck it, through the face it was outside of a frame ago. A death's hits on
-// one face over WALL_HIT_WINDOW frames make one splash there (addWallSplash,
-// baked, its drips running down to pool at the foot): as big as the blood
-// that struck, at the height it struck, each drop's own streak where it hit,
-// stretched the way it was moving across the wall. An open gateway takes
-// nothing; a drop over a wall's top lands beyond it.
-const WALL_HIT_WINDOW = 5;
+// struck it, through the face it was outside of a frame ago. A spray's first
+// hits on a face (WALL_HIT_FIRST frames of them) make one splash there
+// (addWallSplash: baked, its drips running down to pool at the foot): as big
+// as the blood that struck, at the height it struck, each drop's own streak
+// where it hit, stretched the way it was moving across the wall. The rest of
+// that spray only adds its streaks to the face (addWallSpatters) until hits
+// stop for WALL_HIT_QUIET frames -- one splash, one set of drips and pools, a
+// spray, not one every few frames of it. An open gateway takes nothing; a drop
+// over a wall's top lands beyond it.
+const WALL_HIT_FIRST = 4, WALL_HIT_QUIET = 12;
 const _wallHitsPending = new Map();
 function bloodDropHitsWall(p) {
     if (!colGrid) return false;                 // no index: never a scan of every building per drop
@@ -37364,6 +37419,8 @@ function bloodDropHitsWall(p) {
     for (let i = 0; i < list.length; i++) {
         const b = list[i];
         if (!b || !(b.w > 0) || !(b.h > 0)) continue;
+        const reach = (b.w + b.h) * 0.5;               // covers the footprint at any angle
+        if (Math.abs(p.x - b.x) > reach || Math.abs(p.y - b.y) > reach) continue;
         const frame = wallBloodFrame(b), ca = frame.ca, sa = frame.sa;
         const dx = p.x - b.x, dy = p.y - b.y, px = dx * ca + dy * sa, py = -dx * sa + dy * ca;
         if (Math.abs(px) > b.w / 2 || Math.abs(py) > b.h / 2) continue;
@@ -37380,7 +37437,8 @@ function bloodDropHitsWall(p) {
         const du = faceX ? lvy : lvx, vn = Math.max(0.05, faceX ? -faceX * lvx : -faceY * lvy);
         const key = wallFaceKey(b, faceX, faceY);
         let g = _wallHitsPending.get(key);
-        if (!g) { g = { b, faceX, faceY, frame: frameCount, col: p.c, hits: [] }; _wallHitsPending.set(key, g); }
+        if (!g) { g = { b, faceX, faceY, frame: frameCount, last: frameCount, painted: 0, col: p.c, hits: [], splash: null }; _wallHitsPending.set(key, g); }
+        g.last = frameCount;
         g.hits.push({ along, v: p.z, ms: p.t === 'GORE' ? p.sz * 0.5 : (p.ms || 1.5), du, dv: p.vz, vn, gore: p.t === 'GORE', seed: p.fxSeed });
         return true;
     }
@@ -37390,24 +37448,54 @@ function flushWallHits(force) {
     if (!_wallHitsPending.size) return;
     const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement;
     for (const [key, g] of _wallHitsPending) {
-        if (!force && frameCount - g.frame < WALL_HIT_WINDOW && g.hits.length < 40) continue;
-        _wallHitsPending.delete(key);
-        if (!P3R || typeof P3R.buildWallBloodSplash !== 'function' || !bloodDropStains(g.col)) continue;
-        const rise = Math.max(4, wallBloodRise(g.b));
-        let su = 0, sv = 0, vol = 0;
-        for (const h of g.hits) { su += h.along; sv += h.v; vol += h.ms; }
-        const n = g.hits.length, along = su / n, v = Math.max(3, Math.min(rise - 2, sv / n));
-        const l = g.col.levels, col = l ? [l[0], l[1], l[2], 224] : g.col;
-        const splash = P3R.buildWallBloodSplash(Math.imul(g.hits[0].seed | 0, 2654435761) >>> 0 || 1, rise, col,
-            { impactV: v, intensity: Math.max(0.45, Math.min(1.8, 0.4 + vol / 14)) });
-        for (let i = 0; i < n; i++) {
-            const h = g.hits[i], sp = Math.hypot(h.du, h.dv), glance = Math.min(2, sp / Math.max(0.3, h.vn));
-            splash.spatters.push({ u: h.along - along, v: Math.max(1, Math.min(rise - 1, h.v)),
-                ang: sp > 0.02 ? Math.atan2(h.dv, h.du) : 0,
-                len: h.ms * (h.gore ? 0.9 : 1.1 + glance * 0.7), wid: h.ms * (h.gore ? 0.7 : 0.42), neckRatio: h.gore ? 0.6 : 0.38 });
+        if (g.hits.length) {
+            if (g.splash) { if (force || frameCount - g.painted >= 3) addWallSpatters(g, P3R); }
+            else if (force || frameCount - g.frame >= WALL_HIT_FIRST || g.hits.length >= 40) startWallSplash(g, P3R);
         }
-        addWallSplash(g.b, g.faceX, g.faceY, along, splash, col, null);
+        if (force || frameCount - g.last >= WALL_HIT_QUIET) _wallHitsPending.delete(key);
     }
+}
+// One hit's streak on the face, centred on the splash at `along`.
+function wallHitSpatter(h, along, rise) {
+    const sp = Math.hypot(h.du, h.dv), glance = Math.min(2, sp / Math.max(0.3, h.vn));
+    return { u: h.along - along, v: Math.max(1, Math.min(rise - 1, h.v)),
+        ang: sp > 0.02 ? Math.atan2(h.dv, h.du) : 0,
+        len: h.ms * (h.gore ? 0.9 : 1.1 + glance * 0.7), wid: h.ms * (h.gore ? 0.7 : 0.42), neckRatio: h.gore ? 0.6 : 0.38 };
+}
+function startWallSplash(g, P3R) {
+    const hits = g.hits;
+    g.splash = false; g.painted = frameCount;
+    if (!P3R || typeof P3R.buildWallBloodSplash !== 'function' || !bloodDropStains(g.col)) { hits.length = 0; return; }
+    const rise = Math.max(4, wallBloodRise(g.b));
+    let su = 0, sv = 0, vol = 0;
+    for (const h of hits) { su += h.along; sv += h.v; vol += h.ms; }
+    const n = hits.length, along = su / n, v = Math.max(3, Math.min(rise - 2, sv / n));
+    const l = g.col.levels, col = l ? [l[0], l[1], l[2], 224] : g.col;
+    const splash = P3R.buildWallBloodSplash(Math.imul(hits[0].seed | 0, 2654435761) >>> 0 || 1, rise, col,
+        { impactV: v, intensity: Math.max(0.45, Math.min(1.8, 0.4 + vol / 14)) });
+    for (let i = 0; i < n; i++) splash.spatters.push(wallHitSpatter(hits[i], along, rise));
+    addWallSplash(g.b, g.faceX, g.faceY, along, splash, col, null);
+    g.splash = splash; g.along = along; g.rise = rise; g.wcol = col;
+    hits.length = 0;
+}
+// The rest of a spray on a face it has already splashed: its streaks, painted
+// in as the splash's own are.
+function addWallSpatters(g, P3R) {
+    const hits = g.hits;
+    g.painted = frameCount;
+    if (!g.splash || !P3R || typeof P3R.deriveBloodPalette !== 'function') { hits.length = 0; return; }
+    const f = wallFaceFor(g.b, g.faceX, g.faceY, true);
+    const pal = P3R.deriveBloodPalette(g.wcol, bloodLightContext(), 0);
+    let reach = 0;
+    const sps = hits.map((h) => { const s = wallHitSpatter(h, g.along, g.rise); reach = Math.max(reach, Math.abs(s.u) + s.len); return s; });
+    paintIntoWallFace(f, g.along, reach + 4, (ctx) => {
+        for (let i = 0; i < sps.length; i++) {
+            const d = sps[i];
+            ctx.beginPath(); _bloodPinch(ctx, d.u, d.v, d.ang, d.len, d.wid, d.neckRatio);
+            ctx.fillStyle = i % 3 === 0 ? pal.deepCore : pal.body; ctx.fill();
+        }
+    });
+    hits.length = 0;
 }
 // A gore chunk's outline (the shape it tumbled in), into the current path.
 function bloodGoreOutline(ctx, x, y, size, angle, seed, k, dx, dy) {
@@ -37436,7 +37524,6 @@ function flushBloodLandings() {
     const n = Math.min(L.length, BLOOD_DROP_LANDINGS_MAX);
     const batch = n < L.length ? L.splice(0, n) : L;
     const ldx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.60, ldy = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.80;
-    const lCtx = typeof bloodLightContext === 'function' ? bloodLightContext() : null;
     batch.sort(_bloodLandingOrder);
     for (let i = 0; i < n;) {
         let j = i, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
@@ -37473,15 +37560,18 @@ function flushBloodLandings() {
                     // otherwise pile up into dark clots on top of it).
                     if (f) {
                         const fx = (b.ox - e.bx) | 0, fy = (b.oy - e.by) | 0;
-                        if (fx >= 0 && fy >= 0 && fx < f.w && fy < f.h && f.height[fy * f.w + fx] > BLOOD_DROP_MERGE_DEPTH) continue;
+                        if (fx >= 0 && fy >= 0 && fx < f.w && fy < f.h && f.height[fy * f.w + fx] > BLOOD_DROP_MERGE_DEPTH) {
+                            if (!batch[q].pool) continue;
+                            // An explosion's rain falling in its own blood: the puddle deepens and
+                            // spreads by the drop's own mark, a little broader.
+                            b.peak = 100; b.wid *= 1.25;
+                        }
                     }
                     _bloodDropRuns.push(b);
                 }
                 if (!_bloodDropRuns.length) { k = m; continue; }
-                if (fluidOK && e.fluid) {
-                    const d = P3R.depositFluidDroplets(e.fluid, -e.bx, -e.by, _bloodDropRuns, batch[k].col);
-                    if (d && d.valid) P3R.shadeBloodFluidRect(e.pg, e.fluid, d.x0, d.y0, d.x1, d.y1, ldx, ldy, lCtx);
-                } else P3R.paintBloodDroplets(e.pg, -e.bx, -e.by, _bloodDropRuns, batch[k].col, ldx, ldy);
+                if (fluidOK && e.fluid) markFluidDirty(e, P3R.depositFluidDroplets(e.fluid, -e.bx, -e.by, _bloodDropRuns, batch[k].col));
+                else P3R.paintBloodDroplets(e.pg, -e.bx, -e.by, _bloodDropRuns, batch[k].col, ldx, ldy);
             }
             k = m;
         }
@@ -37595,10 +37685,13 @@ function drawBloodDropBatch() {
         }
     } finally { ctx.restore(); D.length = 0; }
 }
-// EXPLOSION DEATHS: a bucket of blood thrown up from the body. Most of it is
-// flung away from the blast (angle: from the explosion through the body), a
-// third anywhere; it rises up to three figures high and rains down over about
-// a second, every drop splattering where it lands. power scales the bucket.
+// EXPLOSION DEATHS: a bucket of blood thrown up from the body. Two drops in
+// five go nearly straight up and rain back down round the body -- the central
+// rain, heavier drops that pool where they fall (one landing in blood already
+// there spreads the puddle instead of vanishing into it); the rest are flung
+// away from the blast (angle: from the explosion through the body). It rises up
+// to three figures high and rains down over a second and a half, every drop
+// splattering where it lands. power scales the bucket.
 function spawnBloodBurst(actor, angle, col = null, power = 1) {
     if (!BLOOD_DROPS_ON || !actor || !Number.isFinite(actor.x) || !Number.isFinite(actor.y)) return;
     const n = Math.max(0, Math.min(Math.round(BLOOD_BURST_DROPS * power), BLOOD_PARTICLES_MAX - particles.length));
@@ -37610,15 +37703,24 @@ function spawnBloodBurst(actor, angle, col = null, power = 1) {
     for (let i = 0; i < n; i++) {
         // The WOUND_BLOOD init draws no random(); retyped after, as the wildlife emitter does.
         const p = newParticle(ox, oy, c, 'WOUND_BLOOD', 0, 0, null);
-        p.t = 'BLOOD'; p.coned = true;
+        p.t = 'BLOOD'; p.coned = true; p.pools = true;
         const k = p.fxSeed * 17;
         const h2 = comicHitHash(k + 2), h3 = comicHitHash(k + 3);
         const h4 = comicHitHash(k + 4), h5 = comicHitHash(k + 5), h6 = comicHitHash(k + 6);
-        const dir = dir0 + (h2 + h3 - 1) * half;
-        const sp = (0.35 + Math.pow(h4, 0.8) * 1.65) * power;
-        p.vx = Math.cos(dir) * sp; p.vy = Math.sin(dir) * sp * 0.82;
-        p.vz = 2.0 + h5 * 3.2; p.z = 6 + h6 * 8; p.dragH = 0.99;
-        bloodDropShape(p, 0.72);
+        if (i % 5 < 2) {
+            // The central rain: up, and back down within a body's length or two of it.
+            const dir = h2 * Math.PI * 2, sp = (0.06 + Math.pow(h4, 1.4) * 0.62) * power;
+            p.x = actor.x + (h3 - 0.5) * 6; p.y = actor.y + (h6 - 0.5) * 4;
+            p.vx = Math.cos(dir) * sp; p.vy = Math.sin(dir) * sp * 0.82;
+            p.vz = 2.6 + h5 * 2.6; p.z = 8 + h6 * 8; p.dragH = 0.985;
+            bloodDropShape(p, 1.0);
+        } else {
+            const dir = dir0 + (h2 + h3 - 1) * half;
+            const sp = (0.35 + Math.pow(h4, 0.8) * 1.65) * power;
+            p.vx = Math.cos(dir) * sp; p.vy = Math.sin(dir) * sp * 0.82;
+            p.vz = 2.0 + h5 * 3.2; p.z = 6 + h6 * 8; p.dragH = 0.99;
+            bloodDropShape(p, 0.85);
+        }
         particles.push(p);
     }
 }
@@ -37640,7 +37742,7 @@ Particle.prototype.init = function(x, y, c, t, dX = 0, dY = 0, owner = null) {
     this.x = x; this.y = y; this.c = c; this.t = t; this.a = 255;
     this.fxSeed=0;this.fxAge=0;this.fxLife=0;this.fxAngle=0;
     this.drop=false;this.landed=false;this.z=0;this.vz=0;this.r=0;this.spin=0;this.dragH=0.85;
-    this.coned=false;this.bornFrame=typeof frameCount==='number'?frameCount:0;this.bloodOwner=owner;
+    this.coned=false;this.pools=false;this.bornFrame=typeof frameCount==='number'?frameCount:0;this.bloodOwner=owner;
     this.fxMaterial='';this.fxKind=0;this.fxStretch=1;
     shovelBindEffect(this, owner);
     if(t==='PRONE_DUST') {
@@ -69694,7 +69796,7 @@ function glRigFxPaintMask(fx) {
   if (typeof bloodChunks !== 'undefined' && bloodChunks) {
     for (const key in bloodChunks) {
       const e = bloodChunks[key];
-      if (!e || !e.pg) continue;
+      if (!e || !e.pg || key.charCodeAt(key.length - 1) === 83) continue;   // ',S': char is not liquid
       const c = key.split(',');
       const wx = parseInt(c[0]) * CHUNK_SIZE + e.bx, wy = parseInt(c[1]) * CHUNK_SIZE + e.by;
       const w = e.pg.width, h = e.pg.height;

@@ -19,7 +19,7 @@ test('blood drops all land and bake; explosion deaths throw a bucket; no random(
   assert.ok(r.landed + r.goreBaked + r.wallHits >= r.drops, `landed ${r.landed} + gore ${r.goreBaked} + walls ${r.wallHits} of ${r.drops}`);
   assert.equal(r.wallPending, 0, 'wall hits never splashed');
   assert.ok(r.marks >= r.landed * 0.8, `marks ${r.marks} for ${r.landed} landings`);
-  assert.equal(r.burst, 130, 'an explosion death throws its bucket');
+  assert.equal(r.burst, 210, 'an explosion death throws its bucket');
   assert.ok(r.goreBaked >= 40 && r.bodyLayer && r.floorLayer, 'gore baked into the body layer');
   assert.equal(r.randoms, 0, 'random() draws by the WOUND_BLOOD init and the burst');
   // A kill's blood explodes from the killshot point in a cone, not round the body.

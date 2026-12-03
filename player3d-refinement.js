@@ -5398,12 +5398,14 @@ void main() {
       const len = Number.isFinite(b.len) ? b.len : sz * 1.45;
       const wid = Math.max(0.75, Number.isFinite(b.wid) ? b.wid : sz * 0.36);
       const ca = Math.cos(ang), sa = Math.sin(ang);
+      // A blob may give its own depth (b.peak): a drop joining a puddle adds a thin film.
+      const peak = Number.isFinite(b.peak) ? b.peak : 124 + Math.min(56, sz * 9);
       // Pinched-tail to bulbous-head directional trajectory
       _depositCapsule(
         field,
         ox - ca * len * 0.45, oy - sa * len * 0.45,
         ox + ca * len * 0.55, oy + sa * len * 0.55,
-        wid * 0.38, wid * 0.98, 124 + Math.min(56, sz * 9), kindCode, 0
+        wid * 0.38, wid * 0.98, peak, kindCode, 0
       );
     }
     return _fluidDirty.valid ? _fluidDirty : null;
@@ -5696,11 +5698,15 @@ void main() {
    * Single-pass physical Beer-Lambert + Height-Gradient Normal Specular shader.
    * Shades ONLY the dirty rect (x0..x1, y0..y1) from the combined fluid height field.
    * Merged puddles share ONE continuous liquid surface and ONE unified meniscus highlight.
+   * writeOnly: the surface holds this fluid and nothing else, so texels without
+   * fluid are written clear and nothing is read back (a read from a GPU canvas
+   * stalls the GPU).
    */
-  function shadeBloodFluidRect(pg, field, x0, y0, x1, y1, lightDx = 0.60, lightDy = 0.80, lightCtx = null) {
+  function shadeBloodFluidRect(pg, field, x0, y0, x1, y1, lightDx = 0.60, lightDy = 0.80, lightCtx = null, writeOnly = false) {
     if (!pg || !field) return false;
     const ctx = pg.drawingContext || pg;
-    if (!ctx || typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return false;
+    if (!ctx || typeof ctx.putImageData !== 'function' ||
+        typeof (writeOnly ? ctx.createImageData : ctx.getImageData) !== 'function') return false;
 
     const w = field.w, h = field.h;
     // Expand by 1px for Sobel height-gradient normal accuracy
@@ -5712,7 +5718,7 @@ void main() {
     const rh = ry1 - ry0 + 1;
     if (rw <= 0 || rh <= 0) return false;
 
-    const img = ctx.getImageData(rx0, ry0, rw, rh);
+    const img = writeOnly ? ctx.createImageData(rw, rh) : ctx.getImageData(rx0, ry0, rw, rh);
     const data = img.data;
     const hArr = field.height;
     const kArr = field.kind;
