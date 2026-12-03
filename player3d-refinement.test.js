@@ -183,14 +183,27 @@ test('setObliqueTilt moves the live view tilt; explicit views never see it, and 
   const baseView = { enabled: true, offsetX: 0, offsetY: 0, height: 1000, invH: 0.001, pivotZ: 0, scale: 2, actorScale: 1 };
   const identityScaled = { a: 2, b: 0, c: 0, d: 2, e: 720, f: 450 };
   assert.equal(R.obliqueTilt(), R.OBLIQUE_TILT, 'rests at OBLIQUE_TILT');
+  assert.equal(R.obliqueSide(), 0, 'and square');
   try {
     assert.equal(R.setObliqueTilt(0.36), 0.36);
     const tilted = R.applyViewDepth(baseView, null, null, identityScaled, 4, 1440, 900, 2, 1, 36);
     assert.ok(Math.abs(tilted.offsetY / tilted.height + 0.36) < 1e-9, `tilt ratio ${tilted.offsetY / tilted.height}`);
+    assert.equal(tilted.offsetX, 0, 'no sideways offset');
     assert.equal(tilted.obliqueTilt, 0.36);
+    // Sideways, through a rotated actor frame: tops move toward screen right.
+    R.setObliqueTilt(0.2, 0.16);
+    const rotated = { a: 0, b: 2, c: -2, d: 0, e: 720, f: 450 };
+    const side = R.applyViewDepth(baseView, null, null, rotated, 4, 1440, 900, 2, 1, 36);
+    const top = { x: side.offsetX * 0.1, y: side.offsetY * 0.1 };
+    const screenX = rotated.a * top.x + rotated.c * top.y, screenY = rotated.b * top.x + rotated.d * top.y;
+    assert.ok(Math.abs(screenX / 2 - 0.16 * side.height * 0.1) < 1e-6, `screen x ${screenX}`);
+    assert.ok(Math.abs(screenY / 2 + 0.2 * side.height * 0.1) < 1e-6, `screen y ${screenY}`);
+    assert.equal(side.obliqueSide, 0.16);
     assert.strictEqual(R.applyViewDepth(baseView, null, { enabled: true }, identityScaled, 4, 1440, 900, 2, 1, 36), baseView);
-    assert.equal(R.setObliqueTilt(5), 0.6, 'held to 0.6');
-    assert.equal(R.setObliqueTilt(NaN), R.OBLIQUE_TILT, 'garbage puts it back at rest');
+    assert.equal(R.setObliqueTilt(5, -5), 0.6, 'held to 0.6');
+    assert.equal(R.obliqueSide(), -0.6, 'side held to -0.6');
+    assert.equal(R.setObliqueTilt(NaN, NaN), R.OBLIQUE_TILT, 'garbage puts it back at rest');
+    assert.equal(R.obliqueSide(), 0, 'and square');
   } finally {
     R.setObliqueTilt(R.OBLIQUE_TILT);
   }

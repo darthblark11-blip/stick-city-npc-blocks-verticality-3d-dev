@@ -10660,14 +10660,20 @@ function profEndFrame() {
   P.frames = 0; P.dtAcc = 0; P.worst = 0;
 }
 
-// HOLD THE AIM STRAIGHT UP OR DOWN AND THE CAMERA DROPS A FEW DEGREES.
+// HOLD THE AIM ONE WAY AND THE CAMERA MOVES ROUND BEHIND IT.
 //
 // Aim up for a moment and the camera eases lower behind the player: the 3D
 // figures show more of the side that faces the bottom of the screen -- his
 // back -- and the view breathes out a little, so there is more of it ahead.
-// Aim down and it eases lower in front of him: more chest and face, and the
-// view closes in a touch as the camera comes down toward him. Let go, or swing
-// the aim round to the side, and it eases back to level.
+// Aim left or right and it slides round behind him the same way: his back
+// turns toward you, and the view widens. Aim down and it eases lower in front
+// of him instead: more chest and face, and the view closes in a touch as the
+// camera comes down toward him.
+//
+// Letting go does not snap it back. It waits RELEASE ms first, and so does the
+// look-ahead toward the aim (cameraAimPan): a thumb moving between the HEAD,
+// BODY and LEGS pads lifts the stick and lands it again at zero, and every
+// switch used to swing the camera in and out. Then it eases home.
 //
 // Only the figures take the extra tilt (Player3DRefinement.setObliqueTilt), and
 // all of them do, because it is one camera. Buildings, props and the terrain
@@ -10675,48 +10681,76 @@ function profEndFrame() {
 // that moves every few seconds. Horses are flat 2D art, so while the player
 // rides, the lean stays level rather than slide him off the saddle.
 //
-// ?camlean=0 turns it off and leaves the figures at OBLIQUE_TILT exactly;
-// ?camlean=1.5 makes every part of it half again as strong.
+// ?camlean=0 turns the lean off and leaves the figures at OBLIQUE_TILT exactly;
+// ?camlean=1.5 makes it half again as strong. Neither changes the look-ahead.
 const CAM_LEAN = {
   gain: (() => {
     const m = typeof location !== 'undefined' && /[?&]camlean=([0-9.]+)/.exec(location.search || '');
     const v = m ? parseFloat(m[1]) : 1;
     return Number.isFinite(v) ? Math.max(0, Math.min(3, v)) : 1;
   })(),
-  DWELL: 600,     // ms the aim must stay up (or down) before the camera moves
-  GRACE: 250,     // ms it may stray (a re-grip, a twitch) and still count as held
-  EASE_IN: 1100,  // ms from level to fully lowered
+  DWELL: 600,     // ms the aim must stay one way before the camera moves
+  RELEASE: 700,   // ms the camera holds after the aim lets go or swings away
+  EASE_IN: 1100,  // ms from level to fully moved
   EASE_OUT: 800,  // ms back to level
-  TURN: 900,      // ms for the view to swing from aiming-up's to aiming-down's
-  CONE: 0.80,     // |sin(aim)| to start: within ~37 degrees of straight up or down
-  KEEP: 0.62,     // ...and to stay, once lowered: within ~52 degrees
-  TILT: 0.16,     // added to the figures' OBLIQUE_TILT (0.20): ~11 degrees -> ~19
-  WIDEN: 0.035,   // aiming up, the zoom eases out this much: more view ahead
-  CLOSE: 0.025,   // aiming down, it eases in this much: the camera comes down
-  sign: 0, hold: 0, away: 0, held: false, toward: 0, ramp: 0, amt: 0, dir: 0, frame: -1,
+  TURN: 900,      // ms to swing round to the opposite side (half that to the next)
+  PAN_EASE: 260,  // ms: the look-ahead's glide home once RELEASE is up (time constant)
+  CONE: 0.80,     // to start: within ~37 degrees of straight up, down, left or right
+  KEEP: 0.62,     // ...and to stay, once moved: within ~52 degrees
+  TILT: 0.16,     // how far the figures' camera moves (OBLIQUE_TILT, at rest, is 0.20)
+  WIDEN: 0.035,   // aiming up, left or right, the zoom eases out this much
+  CLOSE: 0.025,   // aiming down, it eases in this much
+  sign: 0, hold: 0, away: 0, held: false, toward: 0, ramp: 0, amt: 0,
+  x: 0, y: 0, z: 0,                 // where the lean points: figure tops (screen x, y), zoom
+  pan: 0, panAway: 0, panAngle: 0,  // the held look-ahead (cameraAimPan)
+  frame: -1,
 };
+// Up, down, left, right: the aim's axis; which way the figures' tops move on
+// screen (x right, y down, in units of TILT); and the zoom (-1 out, 1 in).
+const CAM_LEAN_DIRS = [null,
+  { ax: 0, ay: -1, x: 0, y: -1, z: -1 },  // 1 up: the camera drops behind him, to the south
+  { ax: 0, ay: 1, x: 0, y: -1, z: 1 },    // 2 down: it drops in front of him, still south
+  { ax: -1, ay: 0, x: -1, y: 0, z: -1 },  // 3 left: it slides round behind him, to the east
+  { ax: 1, ay: 0, x: 1, y: 0, z: -1 },    // 4 right: and to the west
+];
 function cameraLeanApply() {
   const L = CAM_LEAN;
   if (!(L.gain > 0)) return;
   const R = typeof Player3DRefinement === 'object' && Player3DRefinement;
-  if (R && typeof R.setObliqueTilt === 'function') R.setObliqueTilt(R.OBLIQUE_TILT + L.TILT * L.gain * L.amt);
+  if (!R || typeof R.setObliqueTilt !== 'function') return;
+  const k = L.TILT * L.gain * L.amt;
+  R.setObliqueTilt(R.OBLIQUE_TILT - k * L.y, k * L.x);
 }
 function cameraLeanReset() {
   const L = CAM_LEAN;
-  L.sign = 0; L.hold = 0; L.away = 0; L.held = false; L.toward = 0; L.ramp = 0; L.amt = 0; L.dir = 0;
+  L.sign = 0; L.hold = 0; L.away = 0; L.held = false; L.toward = 0; L.ramp = 0; L.amt = 0;
+  L.x = 0; L.y = 0; L.z = 0; L.pan = 0; L.panAway = 0; L.panAngle = 0;
   cameraLeanApply();
 }
-// Which way the player is holding the aim: 1 up, -1 down, 0 neither. Aiming
-// means the stick pushed past the same 15% the touch controls count as aiming
-// (a mouse counts while its button is down), and the direction is the way the
-// figure actually faces, so a bow drawn back still reads the way it points.
-function cameraLeanAim(cone) {
+// Which way the player is holding the aim: 1-4 as CAM_LEAN_DIRS, 0 none.
+// Aiming means the stick pushed past the same 15% the touch controls count as
+// aiming (a mouse counts while its button is down), and the direction is the
+// way the figure actually faces, so a bow drawn back reads the way it points.
+// The direction already held (`keep`) holds out to KEEP; any other must come
+// within CONE of its axis.
+function cameraLeanAim(keep) {
   if (isDead || !player || player.dead || !(player.hp > 0) || player.mounted ||
       !rightStick || !rightStick.active) return 0;
   const travel = Number.isFinite(rightStick.dist) ? rightStick.dist : Math.hypot(rightStick.dx || 0, rightStick.dy || 0);
   if (!(travel > .15)) return 0;
-  const s = Math.sin(player.aimAngle || 0);
-  return s <= -cone ? 1 : s >= cone ? -1 : 0;
+  const a = player.aimAngle || 0, ax = Math.cos(a), ay = Math.sin(a);
+  if (keep) {
+    const d = CAM_LEAN_DIRS[keep];
+    if (ax * d.ax + ay * d.ay >= CAM_LEAN.KEEP) return keep;
+  }
+  for (let i = 1; i < CAM_LEAN_DIRS.length; i++) {
+    const d = CAM_LEAN_DIRS[i];
+    if (ax * d.ax + ay * d.ay >= CAM_LEAN.CONE) return i;
+  }
+  return 0;
+}
+function cameraLeanToward(v, to, step) {
+  return v < to ? Math.min(to, v + step) : Math.max(to, v - step);
 }
 // Once a frame, from the camera. `live` when the ordinary walking camera is in
 // charge; any other camera (killcam, cutscenes, build placement) eases it out.
@@ -10724,26 +10758,30 @@ function cameraLeanStep(live) {
   const L = CAM_LEAN;
   if (L.frame === frameCount) return;
   L.frame = frameCount;
+  // Under another camera the look-ahead keeps nothing back for later.
+  if (!live) L.panAway = Math.max(L.panAway, L.RELEASE);
   if (!(L.gain > 0)) return;
   const dt = Math.min(100, Math.max(0, Number(deltaTime) || 0));
-  const aim = live ? cameraLeanAim(L.held ? L.KEEP : L.CONE) : 0;
+  const aim = live ? cameraLeanAim(L.held ? L.toward : 0) : 0;
   if (aim) {
     L.away = 0;
     if (aim !== L.sign) { L.sign = aim; L.hold = 0; }
     L.hold += dt;
-    // A flip from up to down keeps the camera lowered; the view only swings
-    // round once the new direction has been held as long as the first.
+    // A swing to another direction keeps the camera where it is; it only turns
+    // to the new side once that has been held as long as the first.
     if (L.hold >= L.DWELL) {
-      if (!L.held && L.ramp <= 0) L.dir = aim;
+      if (!L.held && L.ramp <= 0) { const d = CAM_LEAN_DIRS[aim]; L.x = d.x; L.y = d.y; L.z = d.z; }
       L.held = true; L.toward = aim;
     }
-  } else if (!live || (L.away += dt) > L.GRACE) {
+  } else if (!live || (L.away += dt) > L.RELEASE) {
     L.sign = 0; L.hold = 0; L.held = false;
   }
   L.ramp = L.held ? Math.min(1, L.ramp + dt / L.EASE_IN) : Math.max(0, L.ramp - dt / L.EASE_OUT);
-  if (L.held && L.dir !== L.toward) {
-    const step = 2 * dt / L.TURN;
-    L.dir = L.dir < L.toward ? Math.min(L.toward, L.dir + step) : Math.max(L.toward, L.dir - step);
+  if (L.held) {
+    const d = CAM_LEAN_DIRS[L.toward], step = 2 * dt / L.TURN;
+    L.x = cameraLeanToward(L.x, d.x, step);
+    L.y = cameraLeanToward(L.y, d.y, step);
+    L.z = cameraLeanToward(L.z, d.z, step);
   }
   L.amt = L.ramp * L.ramp * (3 - 2 * L.ramp);
   cameraLeanApply();
@@ -10752,7 +10790,23 @@ function cameraLeanStep(live) {
 function cameraLeanZoom() {
   const L = CAM_LEAN, k = L.amt * L.gain;
   if (!(k > 0)) return 1;
-  return 1 - k * (L.dir >= 0 ? L.WIDEN * L.dir : L.CLOSE * L.dir);
+  return 1 + k * (L.z < 0 ? L.WIDEN * L.z : L.CLOSE * L.z);
+}
+// The walking camera's look-ahead toward the aim, in world units: 150 at full
+// stick. It rises with the stick at once; when the aim lets go or eases off it
+// holds for RELEASE ms and only then glides back. It points where the aim
+// points while the stick is held, and stays put while it is not -- a figure
+// that is not aiming turns to face where it walks, and the camera should not
+// swing round with it in the moment a thumb moves between the aim pads.
+function cameraAimPan() {
+  const L = CAM_LEAN;
+  const dt = Math.min(100, Math.max(0, Number(deltaTime) || 0));
+  const travel = rightStick && rightStick.active && Number.isFinite(rightStick.dist) ? Math.max(0, rightStick.dist) : 0;
+  const want = 150 * travel;
+  if ((want >= L.pan || travel > .15) && player) L.panAngle = player.aimAngle || 0;
+  if (want >= L.pan) { L.pan = want; L.panAway = 0; }
+  else if ((L.panAway += dt) > L.RELEASE) L.pan = want + (L.pan - want) * Math.exp(-dt / L.PAN_EASE);
+  return L.pan;
 }
 
 function draw() {
@@ -11188,11 +11242,13 @@ function drawGameFrame() {
         zoom = lerp(zoom, _bz !== null ? _bz : (inOverworldView ? 0.45 : targetZoom * cameraLeanZoom()), _bz !== null ? 0.14 : 0.1);
         if (window.currentPan === undefined) window.currentPan = 0;
 
-        let targetPan = rightStick.active ? (150 * rightStick.dist) : 0; 
+        // The look-ahead toward the aim holds a moment when the aim lets go --
+        // a thumb moving between the aim pads -- before it eases home.
+        let targetPan = cameraAimPan();
         window.currentPan = lerp(window.currentPan, targetPan, 0.1);
-        
-        let targetCamX = player.x + cos(player.aimAngle) * window.currentPan;
-        let targetCamY = player.y + sin(player.aimAngle) * window.currentPan;
+
+        let targetCamX = player.x + cos(CAM_LEAN.panAngle) * window.currentPan;
+        let targetCamY = player.y + sin(CAM_LEAN.panAngle) * window.currentPan;
         
         camX = lerp(camX, targetCamX - (width / 2) / zoom, 0.08);
         camY = lerp(camY, targetCamY - (height / 2) / zoom, 0.08);
@@ -42503,7 +42559,7 @@ function loadGame() {
           if(actorStance(player)==='PRONE'&&!stanceProneSpotClear(player))resetActorStance(player,'CROUCH');
           // A chamber save must reopen on its player, rather than easing from
           // the lift entry across several screens of unlit rock.
-          window.currentPan=0;camX=player.x-width/(2*zoom);camY=player.y-height/(2*zoom);
+          window.currentPan=0;cameraLeanReset();camX=player.x-width/(2*zoom);camY=player.y-height/(2*zoom);
           viewLeft=camX;viewRight=camX+width/zoom;viewTop=camY;viewBottom=camY+height/zoom;
         }
     }

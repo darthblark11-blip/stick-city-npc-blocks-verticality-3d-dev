@@ -891,16 +891,20 @@
   // head mathematically round (~1.02 aspect, never egg-stretched!).
   const OBLIQUE_TILT = 0.20;
 
-  // The live camera's tilt. OBLIQUE_TILT is where it rests; game.js eases it a
-  // few degrees lower while the aim is held straight up or down (CAM_LEAN), and
+  // The live camera's tilt: how far a raised point moves on screen per unit of
+  // height, `up` toward the top of the screen (the camera to the south) and
+  // `right` toward the right (the camera to the west). It rests at OBLIQUE_TILT
+  // and 0; game.js moves it while the aim is held one way (CAM_LEAN), and
   // every figure drawn through the live view takes the same tilt that frame.
   // Explicit camera descriptors (stamps, cutscenes, tests) never see it.
-  let obliqueTiltNow = OBLIQUE_TILT;
-  function setObliqueTilt(t) {
-    obliqueTiltNow = Number.isFinite(t) ? Math.max(0, Math.min(0.6, t)) : OBLIQUE_TILT;
+  let obliqueTiltNow = OBLIQUE_TILT, obliqueSideNow = 0;
+  function setObliqueTilt(up, right = 0) {
+    obliqueTiltNow = Number.isFinite(up) ? Math.max(0, Math.min(0.6, up)) : OBLIQUE_TILT;
+    obliqueSideNow = Number.isFinite(right) ? Math.max(-0.6, Math.min(0.6, right)) : 0;
     return obliqueTiltNow;
   }
   function obliqueTilt() { return obliqueTiltNow; }
+  function obliqueSide() { return obliqueSideNow; }
 
   function applyViewDepth(view, context, explicit, matrix, determinant, vw, vh, scale, actorScale, maxZ) {
     if (!view || !view.enabled) return view;
@@ -920,8 +924,14 @@
     const syY = (matrix.a / determinant) * scale;
     const tiltDist = -obliqueTiltNow * height;
 
-    const offsetX = view.offsetX + syX * tiltDist;
-    const offsetY = view.offsetY + syY * tiltDist;
+    let offsetX = view.offsetX + syX * tiltDist;
+    let offsetY = view.offsetY + syY * tiltDist;
+    if (obliqueSideNow) {
+      // Screen +X into actor-local space the same way: inverse(A) * (1, 0).
+      const sideDist = obliqueSideNow * height;
+      offsetX += (matrix.d / determinant) * scale * sideDist;
+      offsetY += (-matrix.b / determinant) * scale * sideDist;
+    }
     if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY)) return view;
 
     return {
@@ -931,6 +941,7 @@
       height,
       invH: 1 / height,
       obliqueTilt: obliqueTiltNow,
+      obliqueSide: obliqueSideNow,
     };
   }
 
@@ -6092,6 +6103,7 @@ void main() {
     OBLIQUE_TILT,
     setObliqueTilt,
     obliqueTilt,
+    obliqueSide,
     BLOOD_KIND_CRIMSON,
     BLOOD_KIND_ICHOR,
     BLOOD_KIND_OIL,
