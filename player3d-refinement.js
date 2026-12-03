@@ -4205,57 +4205,128 @@ void main() {
       clamp(a, 0, 1).toFixed(3) + ')';
   }
 
-  function deriveBloodPalette(col) {
-    const [r, g, b, a255] = extractBloodRGBA(col);
-    const alpha = clamp(a255 / 255, 0.25, 1);
-    const isOil = r < 45 && g < 45 && b < 45;
-    const isAlien = g > r * 1.15 && g > b * 1.3;
-    const isCrimson = !isOil && !isAlien && r >= g * 1.6;
+  // =========================================================================
+  // Pass 03 Blood Refinement (Marker: PASS_03_BLOOD)
+  // Tuned Parameters:
+  // sizeVariance=1.65, density=0.55, gravity=580,
+  // dripRate=1.75, wetReflectivity=1,
+  // surfaceAdherence=0.98, poolViscosity=0.66, dryingRate=0.55
+  // =========================================================================
+  const BLOOD_P3_DEFAULTS = Object.freeze({
+    sizeVariance: 1.65,
+    density: 0.55,
+    gravity: 580,
+    dripRate: 1.75,
+    wetReflectivity: 1,
+    surfaceAdherence: 0.98,
+    poolViscosity: 0.66,
+    dryingRate: 0.55,
+  });
 
-    // Rich arterial crimson baseline if classic flat (90,0,0) was passed
-    const br = isCrimson ? clamp(Math.max(r, 114), 92, 160) : r;
-    const bg = isCrimson ? clamp(Math.max(g, 9), 4, 34) : g;
-    const bb = isCrimson ? clamp(Math.max(b, 15), 8, 38) : b;
+  function parseRgbColor(col, defR = 152, defG = 18, defB = 26, defA = 1) {
+    if (!col) return { r: defR, g: defG, b: defB, a: defA };
+    if (Array.isArray(col) || (col.levels && col.levels.length >= 3)) {
+      const [r, g, b, a255] = extractBloodRGBA(col);
+      return { r, g, b, a: clamp(a255 / 255, 0.25, 1) };
+    }
+    if (typeof col === 'string') {
+      const m = col.match(/rgba?\s*\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (m) {
+        return {
+          r: clamp(Number(m[1]) || 0, 0, 255),
+          g: clamp(Number(m[2]) || 0, 0, 255),
+          b: clamp(Number(m[3]) || 0, 0, 255),
+          a: m[4] !== undefined ? clamp(Number(m[4]), 0.25, 1) : defA,
+        };
+      }
+    }
+    if (typeof col === 'object' && Number.isFinite(col.r)) {
+      return {
+        r: clamp(Number(col.r) || 0, 0, 255),
+        g: clamp(Number(col.g) || 0, 0, 255),
+        b: clamp(Number(col.b) || 0, 0, 255),
+        a: Number.isFinite(col.a) ? clamp(col.a > 1 ? col.a / 255 : col.a, 0.25, 1) : defA,
+      };
+    }
+    return { r: defR, g: defG, b: defB, a: defA };
+  }
+
+  function deriveBloodPalette(col, lightCtx = null, oxidation = 0) {
+    const parsed = parseRgbColor(col, 152, 18, 26, 1);
+    const pr = parsed.r, pg = parsed.g, pb = parsed.b, alpha = parsed.a;
+    const isOil = pr < 45 && pg < 45 && pb < 45;
+    const isAlien = pg > pr * 1.15 && pg > pb * 1.3;
+    const isCrimson = !isOil && !isAlien && pr >= pg * 1.6;
+
+    const br = isCrimson ? clamp(Math.max(pr, 114), 92, 160) : pr;
+    const bg = isCrimson ? clamp(Math.max(pg, 9), 4, 34) : pg;
+    const bb = isCrimson ? clamp(Math.max(pb, 15), 8, 38) : pb;
+
+    const ox = clamp(Number(oxidation) || 0, 0, 1);
+    const contrast = lightCtx && Number.isFinite(lightCtx.contrast) ? lightCtx.contrast : 0.78;
+    const sunW = lightCtx && Number.isFinite(lightCtx.sunWeight) ? lightCtx.sunWeight : 0.75;
+    const localW = lightCtx && Number.isFinite(lightCtx.localWeight) ? lightCtx.localWeight : 0.0;
+
+    // Respond naturally to night darkness & streetlamp warmth (no glowing red pools at night)
+    const nightAmt = 1 - smoothstep(0.08, 0.52, contrast);
+    const warmLamp = clamp(localW * (1 - sunW), 0, 1);
+    const wet = clamp(BLOOD_P3_DEFAULTS.wetReflectivity * (1 - ox * 0.72), 0, 1);
+    const lumaScale = clamp(1.0 - nightAmt * 0.44 - ox * 0.34, 0.28, 1.08);
+
+    const sr = nightAmt > 0.5 ? 184 : (warmLamp > 0.35 ? 255 : 252);
+    const sg = nightAmt > 0.5 ? 212 : (warmLamp > 0.35 ? 224 : 244);
+    const sb = nightAmt > 0.5 ? 255 : (warmLamp > 0.35 ? 176 : 238);
+
+    const specAlpha = clamp((0.12 + 0.28 * wet) * (1 - nightAmt * 0.20 + warmLamp * 0.18), 0.03, 0.48);
+    const glintAlpha = clamp((0.18 + 0.40 * wet) * (1 - nightAmt * 0.16 + warmLamp * 0.20), 0.05, 0.68);
 
     if (isOil) {
       return {
         kind: 'oil',
         alpha,
-        soak: rgbaStr(10, 10, 12, 0.34 * alpha),
-        shadowLip: rgbaStr(4, 5, 8, 0.56 * alpha),
-        edge: rgbaStr(30, 32, 38, 0.86 * alpha),
-        body: rgbaStr(18, 19, 24, 0.94 * alpha),
-        deepCore: rgbaStr(7, 8, 11, 0.96 * alpha),
-        clot: rgbaStr(42, 48, 58, 0.42 * alpha),
-        specular: rgbaStr(148, 174, 210, 0.36 * alpha),
-        glint: rgbaStr(210, 228, 252, 0.52 * alpha),
+        wetness: wet,
+        soak: rgbaStr(10 * lumaScale, 10 * lumaScale, 12 * lumaScale, 0.34 * BLOOD_P3_DEFAULTS.surfaceAdherence * alpha),
+        shadowLip: rgbaStr(4, 5, 8, 0.24 * alpha),
+        edge: rgbaStr(30 * lumaScale, 32 * lumaScale, 38 * lumaScale, 0.86 * alpha),
+        body: rgbaStr(18 * lumaScale, 19 * lumaScale, 24 * lumaScale, 0.94 * alpha),
+        deepCore: rgbaStr(7 * lumaScale, 8 * lumaScale, 11 * lumaScale, 0.96 * alpha),
+        clot: rgbaStr(42 * lumaScale, 48 * lumaScale, 58 * lumaScale, 0.42 * alpha),
+        specular: rgbaStr(148, 174, 210, specAlpha * alpha),
+        glint: rgbaStr(210, 228, 252, glintAlpha * alpha),
       };
     }
     if (isAlien) {
       return {
         kind: 'ichor',
         alpha,
-        soak: rgbaStr(br * 0.46, bg * 0.50, bb * 0.38, 0.34 * alpha),
-        shadowLip: rgbaStr(br * 0.24, bg * 0.28, bb * 0.16, 0.46 * alpha),
-        edge: rgbaStr(br * 0.96, bg * 0.98, bb * 0.90, 0.86 * alpha),
-        body: rgbaStr(br * 0.78, bg * 0.86, bb * 0.62, 0.92 * alpha),
-        deepCore: rgbaStr(br * 0.46, bg * 0.56, bb * 0.26, 0.84 * alpha),
-        clot: rgbaStr(br * 0.36, bg * 0.44, bb * 0.18, 0.55 * alpha),
-        specular: rgbaStr(236, 255, 176, 0.40 * alpha),
-        glint: rgbaStr(252, 255, 224, 0.58 * alpha),
+        wetness: wet,
+        soak: rgbaStr(br * 0.46 * lumaScale, bg * 0.50 * lumaScale, bb * 0.38 * lumaScale, 0.34 * BLOOD_P3_DEFAULTS.surfaceAdherence * alpha),
+        shadowLip: rgbaStr(br * 0.24 * lumaScale, bg * 0.28 * lumaScale, bb * 0.16 * lumaScale, 0.24 * alpha),
+        edge: rgbaStr(br * 0.96 * lumaScale, bg * 0.98 * lumaScale, bb * 0.90 * lumaScale, 0.86 * alpha),
+        body: rgbaStr(br * 0.78 * lumaScale, bg * 0.86 * lumaScale, bb * 0.62 * lumaScale, 0.92 * alpha),
+        deepCore: rgbaStr(br * 0.46 * lumaScale, bg * 0.56 * lumaScale, bb * 0.26 * lumaScale, 0.88 * alpha),
+        clot: rgbaStr(br * 0.36 * lumaScale, bg * 0.44 * lumaScale, bb * 0.18 * lumaScale, 0.55 * alpha),
+        specular: rgbaStr(236, 255, 176, specAlpha * alpha),
+        glint: rgbaStr(252, 255, 224, glintAlpha * alpha),
       };
     }
+
+    const r = br * lumaScale * (1 - ox * 0.24);
+    const g = bg * lumaScale * (1 - ox * 0.32);
+    const b = bb * lumaScale * (1 + nightAmt * 0.14 - ox * 0.22);
+
     return {
       kind: 'blood',
       alpha,
-      soak: rgbaStr(br * 0.36, bg * 0.26, bb * 0.34, 0.28 * alpha),
-      shadowLip: rgbaStr(br * 0.20, bg * 0.12, bb * 0.20, 0.22 * alpha),
-      edge: rgbaStr(br * 0.88, bg * 0.80, bb * 0.86, 0.84 * alpha),
-      body: rgbaStr(br * 0.72, bg * 0.62, bb * 0.70, 0.93 * alpha),
-      deepCore: rgbaStr(br * 0.38, bg * 0.24, bb * 0.36, 0.95 * alpha),
-      clot: rgbaStr(br * 0.24, bg * 0.14, bb * 0.22, 0.42 * alpha),
-      specular: rgbaStr(218, 174, 178, 0.14 * alpha),
-      glint: rgbaStr(242, 214, 214, 0.22 * alpha),
+      wetness: wet,
+      soak: rgbaStr(r * 0.32, g * 0.22, b * 0.30, (0.26 + ox * 0.16) * BLOOD_P3_DEFAULTS.surfaceAdherence * alpha),
+      shadowLip: rgbaStr(r * 0.18, g * 0.10, b * 0.16, 0.16 * alpha),
+      edge: rgbaStr(r * 0.86, g * 0.68, b * 0.76, 0.86 * alpha),
+      body: rgbaStr(r * 0.68, g * 0.48, b * 0.56, 0.94 * alpha),
+      deepCore: rgbaStr(r * 0.34, g * 0.18, b * 0.26, 0.97 * alpha),
+      clot: rgbaStr(r * 0.20, g * 0.10, b * 0.16, (0.34 + ox * 0.26) * alpha),
+      specular: rgbaStr(sr, sg, sb, specAlpha * alpha),
+      glint: rgbaStr(sr, sg, sb, glintAlpha * alpha),
     };
   }
 
@@ -4323,11 +4394,11 @@ void main() {
         const d = Math.cos(th - fingers[f].ang);
         if (d > 0) mod += fingers[f].amp * Math.pow(d, fingers[f].sharp);
       }
-      // Local rotated contour with subtle 3D oblique ground-plane foreshortening
+      // Local rotated ellipse stretch before world slope stretch
       const lx = Math.cos(th) * baseRadius * mod;
       const ly = Math.sin(th) * baseRadius * aspect * mod;
       let wx = ca * lx - sa * ly;
-      let wy = (sa * lx + ca * ly) * 0.80;
+      let wy = sa * lx + ca * ly;
 
       // Downhill gravity pull: blood creeps and elongates along terrain slope
       if (slopeMag > 0.04) {
@@ -4521,25 +4592,60 @@ void main() {
   }
 
   /**
-   * Renders a layered volumetric blood pool onto either a p5 Graphics/renderer
-   * (via .drawingContext) or a raw CanvasRenderingContext2D.
+   * Zero-allocation pinched spatter silhouette (PASS_03_BLOOD).
    */
-  function paintVolumetricBloodPool(g, x, y, poolData, col, progress = 1, options = {}) {
-    if (!g || !poolData || !poolData.contour) return false;
+  function tracePinchedSpatter(ctx, ox, oy, ang, len, wid, neckRatio) {
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    const uTail = -len * 0.78;
+    const uNeck = -len * 0.12;
+    const uHead = len * 0.52;
+    const uTip = len * 0.92;
+    const vNeck = wid * neckRatio;
+    const vHead = wid * 0.96;
+
+    const tailX = ox + ca * uTail, tailY = oy + sa * uTail;
+    const neckLX = ox + ca * uNeck + sa * vNeck, neckLY = oy + sa * uNeck - ca * vNeck;
+    const headLX = ox + ca * uHead + sa * vHead, headLY = oy + sa * uHead - ca * vHead;
+    const tipX = ox + ca * uTip, tipY = oy + sa * uTip;
+    const headRX = ox + ca * uHead - sa * vHead, headRY = oy + sa * uHead + ca * vHead;
+    const neckRX = ox + ca * uNeck - sa * vNeck, neckRY = oy + sa * uNeck + ca * vNeck;
+
+    ctx.beginPath();
+    ctx.moveTo(tailX, tailY);
+    ctx.bezierCurveTo(neckLX, neckLY, headLX, headLY, tipX, tipY);
+    ctx.bezierCurveTo(headRX, headRY, neckRX, neckRY, tailX, tailY);
+    ctx.closePath();
+  }
+
+  /**
+   * Renders a layered volumetric blood pool (PASS_03_BLOOD) onto either a p5
+   * Graphics/renderer (via .drawingContext) or a raw CanvasRenderingContext2D.
+   */
+  function paintVolumetricBloodPool(g, x, y, poolData, col, progress = 1, lightCtx = null, oxidation = 0) {
+    if (!g || !poolData || !poolData.contour || poolData.contour.length < 3) return false;
     const ctx = g.drawingContext || g;
     if (!ctx || typeof ctx.beginPath !== 'function') return false;
-    const p = clamp(Number(progress), 0, 1);
+
+    const p = clamp(Number(progress) || 0, 0, 1);
     if (p <= 0.005) return false;
 
-    const pal = deriveBloodPalette(col);
-    // Smooth continuous cubic ease-out so pools ooze cleanly without stutter
-    const ease = 1 - Math.pow(1 - p, 2.8);
-    const scale = 0.16 + 0.84 * ease;
-    const fadeIn = smoothstep(0.0, 0.16, p);
-    const ldx = poolData.lightDx || 0.60;
-    const ldy = poolData.lightDy || 0.80;
+    let resolvedLight = lightCtx;
+    let resolvedOx = oxidation;
+    let optWetness = undefined;
+    if (lightCtx && typeof lightCtx === 'object' && (lightCtx.lightCtx !== undefined || lightCtx.oxidation !== undefined || lightCtx.wetness !== undefined)) {
+      resolvedLight = lightCtx.lightCtx !== undefined ? lightCtx.lightCtx : lightCtx;
+      if (Number.isFinite(lightCtx.oxidation)) resolvedOx = lightCtx.oxidation;
+      if (Number.isFinite(lightCtx.wetness)) optWetness = clamp(lightCtx.wetness, 0, 1);
+    }
+
+    const pal = deriveBloodPalette(col, resolvedLight, resolvedOx);
+    const easeExp = 2.4 + BLOOD_P3_DEFAULTS.poolViscosity * 1.4;
+    const ease = 1 - Math.pow(1 - p, easeExp);
+    const scale = 0.15 + 0.85 * ease;
+    const fadeIn = smoothstep(0.0, 0.14, p);
     const br = poolData.baseRadius || 18;
-    const wetness = Number.isFinite(options.wetness) ? clamp(options.wetness, 0, 1) : 1;
+    const baseWet = optWetness !== undefined ? optWetness : (poolData.wetness !== undefined ? poolData.wetness : 1);
+    const wetness = pal.wetness * baseWet;
 
     ctx.save();
     try {
@@ -4547,109 +4653,115 @@ void main() {
       ctx.translate(x, y);
       ctx.scale(scale, scale);
 
-      // 1. Soft capillary ground-absorption stain (hugs asphalt/dirt, no floating drop shadow)
+      // 1. Capillary asphalt absorption halo (hugs ground grain, no floating drop shadow)
       ctx.save();
-      ctx.scale(1.045, 1.045);
+      ctx.scale(1.055, 1.055);
       traceClosedSmoothPath(ctx, poolData.contour);
       ctx.fillStyle = pal.soak;
       ctx.fill();
       ctx.restore();
 
-      // 2. Unified thin liquid body + coalesced perimeter lobes in a single arterial depth wash
+      // 2. Single unified liquid silhouette (eliminates Pass 02 semi-transparent lobe seams)
+      // Elliptical gradient matches 0.80 oblique ground-plane foreshortening
+      ctx.save();
+      ctx.scale(1, 0.80);
       if (typeof ctx.createRadialGradient === 'function') {
         const cx = poolData.coreOffset ? poolData.coreOffset[0] : 0;
-        const cy = poolData.coreOffset ? poolData.coreOffset[1] : 0;
-        const grad = ctx.createRadialGradient(cx, cy, br * 0.05, cx, cy, br * 1.32);
+        const cy = poolData.coreOffset ? poolData.coreOffset[1] / 0.80 : 0;
+        const grad = ctx.createRadialGradient(cx, cy, br * 0.06, cx, cy, br * 1.38);
         grad.addColorStop(0, pal.deepCore);
-        grad.addColorStop(0.52, pal.body);
+        grad.addColorStop(0.56, pal.body);
         grad.addColorStop(1, pal.edge);
         ctx.fillStyle = grad;
       } else {
         ctx.fillStyle = pal.body;
       }
+      ctx.scale(1, 1 / 0.80);
       traceClosedSmoothPath(ctx, poolData.contour);
       ctx.fill();
+      ctx.restore();
 
-      // Secondary coalesced tendrils creeping outward smoothly as the pool settles
-      for (let i = 0; i < (poolData.lobes || []).length; i++) {
-        const lobe = poolData.lobes[i];
-        if (p <= lobe.delay) continue;
-        const lp = clamp((p - lobe.delay) / Math.max(0.22, 1 - lobe.delay), 0, 1);
-        const ls = 0.25 + 0.75 * (1 - Math.pow(1 - lp, 2.4));
-        ctx.save();
-        ctx.translate(lobe.cx * (1 - ls), lobe.cy * (1 - ls));
-        ctx.scale(ls, ls);
-        traceClosedSmoothPath(ctx, lobe.points);
-        ctx.fillStyle = pal.body;
-        ctx.fill();
-        ctx.restore();
-      }
+      // 3. Downhill gravity rivulets with tapered neck & viscous tip bead
+      const rivulets = poolData.rivulets;
+      if (rivulets && rivulets.length) {
+        for (let i = 0; i < rivulets.length; i++) {
+          const rv = rivulets[i];
+          if (p <= rv.delay) continue;
+          const rp = clamp((p - rv.delay) / Math.max(0.20, 1 - rv.delay), 0, 1);
+          const rease = 1 - Math.pow(1 - rp, 2.3);
+          const endX = rv.p0[0] + (rv.tip[0] - rv.p0[0]) * rease;
+          const endY = rv.p0[1] + (rv.tip[1] - rv.p0[1]) * rease;
+          const c1x = rv.p0[0] + (rv.p1[0] - rv.p0[0]) * rease;
+          const c1y = rv.p0[1] + (rv.p1[1] - rv.p0[1]) * rease;
+          const c2x = rv.p0[0] + (rv.p2[0] - rv.p0[0]) * rease;
+          const c2y = rv.p0[1] + (rv.p2[1] - rv.p0[1]) * rease;
 
-      // 3. Downhill slope rivulets / gravity runnels (flat on surface, no thick drop shadow)
-      for (let i = 0; i < (poolData.rivulets || []).length; i++) {
-        const rv = poolData.rivulets[i];
-        if (p <= rv.delay) continue;
-        const rp = clamp((p - rv.delay) / Math.max(0.22, 1 - rv.delay), 0, 1);
-        const rease = 1 - Math.pow(1 - rp, 2.2);
-        const endX = rv.p0[0] + (rv.tip[0] - rv.p0[0]) * rease;
-        const endY = rv.p0[1] + (rv.tip[1] - rv.p0[1]) * rease;
-        const c1x = rv.p0[0] + (rv.p1[0] - rv.p0[0]) * rease;
-        const c1y = rv.p0[1] + (rv.p1[1] - rv.p0[1]) * rease;
-        const c2x = rv.p0[0] + (rv.p2[0] - rv.p0[0]) * rease;
-        const c2y = rv.p0[1] + (rv.p2[1] - rv.p0[1]) * rease;
-
-        ctx.save();
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.beginPath();
-        ctx.moveTo(rv.p0[0], rv.p0[1]);
-        ctx.bezierCurveTo(c1x, c1y, c2x, c2y, endX, endY);
-        ctx.strokeStyle = pal.body;
-        ctx.lineWidth = rv.width * 1.1;
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.arc(endX, endY, rv.width * 0.62, 0, Math.PI * 2);
-        ctx.fillStyle = pal.deepCore;
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // 4. Fine sharp directional spatter specks breaking off the outer edge
-      for (let i = 0; i < (poolData.droplets || []).length; i++) {
-        const dr = poolData.droplets[i];
-        if (p <= dr.delay) continue;
-        const dp = smoothstep(dr.delay, Math.min(1, dr.delay + 0.25), p);
-        ctx.save();
-        ctx.globalAlpha *= dp;
-        traceTeardrop(ctx, dr.x, dr.y, dr.ang, dr.len * 1.15, dr.wid * 0.72);
-        ctx.fillStyle = pal.edge;
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // 5. Razor-thin wet surface reflection along the up-light meniscus (subtle, never glossy ketchup)
-      if (wetness > 0.20 && p > 0.30) {
-        const specAlpha = smoothstep(0.30, 0.85, p) * wetness * 0.68;
-        ctx.save();
-        ctx.globalAlpha *= specAlpha;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        for (let a = 0; a < (poolData.specArcs || []).length; a++) {
-          const arc = poolData.specArcs[a];
-          if (arc.length < 3) continue;
+          ctx.save();
+          ctx.lineCap = 'round';
           ctx.beginPath();
-          ctx.moveTo(arc[0][0], arc[0][1]);
-          for (let k = 1; k < arc.length - 1; k++) {
-            const mx = (arc[k][0] + arc[k + 1][0]) * 0.5;
-            const my = (arc[k][1] + arc[k + 1][1]) * 0.5;
-            ctx.quadraticCurveTo(arc[k][0], arc[k][1], mx, my);
-          }
-          const last = arc[arc.length - 1];
-          ctx.lineTo(last[0], last[1]);
-          ctx.strokeStyle = pal.specular;
-          ctx.lineWidth = clamp(br * 0.042, 0.65, 1.15);
+          ctx.moveTo(rv.p0[0], rv.p0[1]);
+          ctx.bezierCurveTo(c1x, c1y, c2x, c2y, endX, endY);
+          ctx.strokeStyle = pal.body;
+          ctx.lineWidth = rv.width * (0.95 + 0.25 * (1 - rease));
           ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(endX, endY, rv.width * 0.68, 0, Math.PI * 2);
+          ctx.fillStyle = pal.deepCore;
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // 4. Non-uniform pinched satellite droplets around perimeter
+      const droplets = poolData.droplets;
+      if (droplets && droplets.length) {
+        for (let i = 0; i < droplets.length; i++) {
+          const dr = droplets[i];
+          if (p <= dr.delay) continue;
+          const dp = smoothstep(dr.delay, Math.min(1, dr.delay + 0.24), p);
+          ctx.save();
+          ctx.globalAlpha = (ctx.globalAlpha || 1) * dp;
+          tracePinchedSpatter(ctx, dr.x, dr.y, dr.ang, dr.len, dr.wid, dr.neckRatio || 0.42);
+          ctx.fillStyle = i % 3 === 0 ? pal.body : pal.edge;
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // 5. Grazing-angle Fresnel meniscus reflection (responds to sun, lamp, or moonlight)
+      if (wetness > 0.12 && p > 0.24) {
+        const specAlpha = smoothstep(0.24, 0.80, p) * wetness;
+        ctx.save();
+        ctx.globalAlpha = (ctx.globalAlpha || 1) * specAlpha;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        const specArcs = poolData.specArcs;
+        if (specArcs && specArcs.length) {
+          for (let a = 0; a < specArcs.length; a++) {
+            const arc = specArcs[a];
+            if (!arc || arc.length < 3) continue;
+            ctx.beginPath();
+            ctx.moveTo(arc[0][0], arc[0][1]);
+            for (let k = 1; k < arc.length - 1; k++) {
+              const mx = (arc[k][0] + arc[k + 1][0]) * 0.5;
+              const my = (arc[k][1] + arc[k + 1][1]) * 0.5;
+              ctx.quadraticCurveTo(arc[k][0], arc[k][1], mx, my);
+            }
+            ctx.lineTo(arc[arc.length - 1][0], arc[arc.length - 1][1]);
+            ctx.strokeStyle = pal.specular;
+            ctx.lineWidth = clamp(br * 0.048, 0.7, 1.4);
+            ctx.stroke();
+
+            // Tight peak glint along midpoint of the light-facing meniscus
+            const mid = Math.floor(arc.length * 0.5);
+            ctx.beginPath();
+            ctx.moveTo(arc[Math.max(0, mid - 1)][0], arc[Math.max(0, mid - 1)][1]);
+            ctx.quadraticCurveTo(arc[mid][0], arc[mid][1], arc[Math.min(arc.length - 1, mid + 1)][0], arc[Math.min(arc.length - 1, mid + 1)][1]);
+            ctx.strokeStyle = pal.glint;
+            ctx.lineWidth = clamp(br * 0.025, 0.5, 0.9);
+            ctx.stroke();
+          }
         }
         ctx.restore();
       }
@@ -4660,48 +4772,52 @@ void main() {
   }
 
   /**
-   * Builds sharp, high-velocity directional impact spatter streaks & jagged
-   * micro-flecks to replace simple ovals on bullet impacts, kills, and sprays.
+   * Builds clustered, pinched directional blood droplets (PASS_03_BLOOD)
+   * aligned to the 0.80 oblique ground plane.
    */
   function buildOrganicBloodDroplets(angle, radius, seed, count = 4) {
     const s = ((Number(seed) | 0) ^ 0x2f6e2b1) >>> 0 || 1;
     const rnd = makePrng(s);
     const baseAng = Number.isFinite(angle) ? angle : rnd() * Math.PI * 2;
-    const ca = Math.cos(baseAng), sa = Math.sin(baseAng);
     const out = [];
-    const n = Math.max(1, Math.min(12, Math.floor(count)));
-    const maxR = Math.min(30, (Number(radius) || 18) * 1.05);
+    const n = Math.max(1, Math.min(16, Math.round(count * BLOOD_P3_DEFAULTS.density)));
+    const maxR = Math.min(38, (Number(radius) || 18) * 1.18 * BLOOD_P3_DEFAULTS.sizeVariance);
+
+    // Cluster angles organically instead of uniform fan distribution
+    const c0 = (rnd() - 0.5) * 0.45;
+    const c1 = (rnd() - 0.5) * 0.45;
+    const c2 = (rnd() - 0.5) * 0.65;
+
     for (let i = 0; i < n; i++) {
-      const t = i / Math.max(1, n - 1);
-      const reach = 2.0 + Math.pow(rnd(), 0.78) * maxR;
-      const spread = (rnd() - 0.5) * (6.5 + t * 9.5);
-      const ox = ca * reach - sa * spread;
-      const oy = (sa * reach + ca * spread) * 0.82;
-      const dir = Math.atan2(oy, ox) + (rnd() - 0.5) * 0.22;
-      const isStreak = (i % 3 !== 2);
-      const sz = isStreak ? (2.2 + rnd() * 3.6) : (1.1 + rnd() * 1.8);
+      const cOff = i % 3 === 0 ? c0 : (i % 3 === 1 ? c1 : c2);
+      const dir = baseAng + cOff + (rnd() + rnd() - 1) * 0.28;
+      const reach = 2.0 + Math.pow(rnd(), 0.72) * maxR;
+      const ox = Math.cos(dir) * reach;
+      const oy = Math.sin(dir) * reach * 0.80; // 3D oblique ground plane
+      const sz = (0.9 + Math.pow(rnd(), 2.1) * 4.4) * BLOOD_P3_DEFAULTS.sizeVariance;
+      const elongated = 1.15 + Math.pow(rnd(), 0.8) * 1.45;
       out.push({
         ox,
         oy,
         sz,
         ang: dir,
-        len: isStreak ? sz * (1.55 + rnd() * 1.15) : sz * (0.95 + rnd() * 0.45),
-        wid: isStreak ? sz * (0.22 + rnd() * 0.16) : sz * (0.34 + rnd() * 0.18),
-        jagged: isStreak ? (0.18 + rnd() * 0.24) : 0,
+        len: sz * elongated,
+        wid: sz * (0.28 + rnd() * 0.24),
+        neckRatio: 0.28 + rnd() * 0.26,
       });
     }
     return out;
   }
 
   /**
-   * Renders sharp directional spatter streaks & irregular micro-flecks onto a p5
-   * graphics buffer or CanvasRenderingContext2D (no chunky ovals or ketchup glints).
+   * Renders pinched organic blood droplets (PASS_03_BLOOD) onto a p5 graphics
+   * buffer or CanvasRenderingContext2D.
    */
-  function paintBloodDroplets(g, x, y, blobs, col, lightDx = 0.60, lightDy = 0.80) {
+  function paintBloodDroplets(g, x, y, blobs, col, lightDx = 0.60, lightDy = 0.80, lightCtx = null) {
     if (!g || !Array.isArray(blobs) || !blobs.length) return false;
     const ctx = g.drawingContext || g;
     if (!ctx || typeof ctx.beginPath !== 'function') return false;
-    const pal = deriveBloodPalette(col);
+    const pal = deriveBloodPalette(col, lightCtx, 0.08);
     ctx.save();
     try {
       ctx.translate(x, y);
@@ -4709,29 +4825,12 @@ void main() {
         const b = blobs[i];
         const ox = Number(b.ox) || 0;
         const oy = Number(b.oy) || 0;
-        const sz = Math.max(0.9, Number(b.sz) || 2.5);
+        const sz = Math.max(0.8, Number(b.sz) || 2.2);
         const ang = Number.isFinite(b.ang) ? b.ang : Math.atan2(oy, ox);
-        const len = Number.isFinite(b.len) ? b.len : sz * 1.45;
-        const wid = Number.isFinite(b.wid) ? b.wid : sz * 0.28;
-        const ca = Math.cos(ang), sa = Math.sin(ang);
-
-        // Tapered high-velocity whip streak / jagged splash polygon (flat on ground)
-        const p = (u, v) => [ox + ca * u - sa * v, oy + sa * u + ca * v];
-        const back = p(-len * 0.95, 0);
-        const midL = p(-len * 0.10, -wid * 1.08);
-        const bulgeL = p(len * 0.48, -wid * 0.72);
-        const tip = p(len * 1.05, 0);
-        const bulgeR = p(len * 0.48, wid * 0.72);
-        const midR = p(-len * 0.10, wid * 1.08);
-
-        ctx.beginPath();
-        ctx.moveTo(back[0], back[1]);
-        ctx.quadraticCurveTo(midL[0], midL[1], bulgeL[0], bulgeL[1]);
-        ctx.lineTo(tip[0], tip[1]);
-        ctx.lineTo(bulgeR[0], bulgeR[1]);
-        ctx.quadraticCurveTo(midR[0], midR[1], back[0], back[1]);
-        ctx.closePath();
-        ctx.fillStyle = (i % 3 === 0) ? pal.deepCore : (i % 3 === 1 ? pal.body : pal.edge);
+        const len = Number.isFinite(b.len) ? b.len : sz * 1.4;
+        const wid = Number.isFinite(b.wid) ? b.wid : sz * 0.34;
+        tracePinchedSpatter(ctx, ox, oy, ang, len, wid, b.neckRatio || 0.38);
+        ctx.fillStyle = i % 3 === 0 ? pal.deepCore : (i % 3 === 1 ? pal.body : pal.edge);
         ctx.fill();
       }
     } finally {
@@ -4814,8 +4913,1180 @@ void main() {
     return true;
   }
 
+
+  // =========================================================================
+  // Nova-Inspired Physics Fluid Blood Surrogate (Unified Height-Field,
+  // Beer-Lambert Optical Thickness, Surface-Normal Fresnel Specular,
+  // 90-Degree Curb Bends, & Gravity Wall Drips + Base-Seam Pooling)
+  // =========================================================================
+
+  const BLOOD_KIND_EMPTY = 0;
+  const BLOOD_KIND_CRIMSON = 1;
+  const BLOOD_KIND_ICHOR = 2;
+  const BLOOD_KIND_OIL = 3;
+
+  // Precomputed Beer-Lambert optical absorption LUTs (256 thickness levels x 4 RGBA)
+  // Zero Math.exp / Math.pow in the hot pixel shading loop for locked 60 FPS mobile.
+  const _BLOOD_LUT = {
+    [BLOOD_KIND_CRIMSON]: new Uint8Array(256 * 4),
+    [BLOOD_KIND_ICHOR]: new Uint8Array(256 * 4),
+    [BLOOD_KIND_OIL]: new Uint8Array(256 * 4),
+  };
+
+  (function initBloodOpticalLUTs() {
+    const cLut = _BLOOD_LUT[BLOOD_KIND_CRIMSON];
+    const iLut = _BLOOD_LUT[BLOOD_KIND_ICHOR];
+    const oLut = _BLOOD_LUT[BLOOD_KIND_OIL];
+
+    for (let h = 0; h < 256; h++) {
+      const off = h * 4;
+      if (h === 0) {
+        cLut[off + 3] = 0; iLut[off + 3] = 0; oLut[off + 3] = 0;
+        continue;
+      }
+      if (h < 20) {
+        // Capillary asphalt/concrete soak skirt (absorbs softly into ground grain)
+        const t = h / 20;
+        const a = Math.round(t * t * 118);
+        cLut[off] = 66; cLut[off + 1] = 8; cLut[off + 2] = 12; cLut[off + 3] = a;
+        iLut[off] = 92; iLut[off + 1] = 112; iLut[off + 2] = 22; iLut[off + 3] = a;
+        oLut[off] = 14; oLut[off + 1] = 15; oLut[off + 2] = 18; oLut[off + 3] = a;
+      } else {
+        // True liquid film: Beer-Lambert absorption I = I0 * exp(-alpha * tau)
+        const tau = (h - 20) / 235;
+        const alpha = Math.round(clamp(168 + Math.pow(tau, 0.42) * 84, 168, 252));
+
+        // Crimson arterial -> venous -> deep coagulated oxblood core
+        const cr = Math.round(clamp(162 * Math.exp(-1.28 * tau) + 14 * (1 - tau), 24, 178));
+        const cg = Math.round(clamp(22 * Math.exp(-2.65 * tau) + 2, 3, 28));
+        const cb = Math.round(clamp(28 * Math.exp(-2.15 * tau) + 4, 5, 34));
+        cLut[off] = cr; cLut[off + 1] = cg; cLut[off + 2] = cb; cLut[off + 3] = alpha;
+
+        // Alien ichor
+        const ir = Math.round(clamp(196 * Math.exp(-1.05 * tau) + 18, 42, 215));
+        const ig = Math.round(clamp(232 * Math.exp(-0.88 * tau) + 22, 68, 245));
+        const ib = Math.round(clamp(54 * Math.exp(-1.75 * tau) + 6, 8, 66));
+        iLut[off] = ir; iLut[off + 1] = ig; iLut[off + 2] = ib; iLut[off + 3] = alpha;
+
+        // Viscous oil
+        const or_ = Math.round(clamp(34 * Math.exp(-1.45 * tau) + 5, 5, 42));
+        const og = Math.round(clamp(36 * Math.exp(-1.45 * tau) + 6, 6, 44));
+        const ob = Math.round(clamp(44 * Math.exp(-1.35 * tau) + 8, 8, 52));
+        oLut[off] = or_; oLut[off + 1] = og; oLut[off + 2] = ob; oLut[off + 3] = alpha;
+      }
+    }
+  })();
+
+  function classifyBloodKind(col) {
+    const parsed = parseRgbColor(col, 152, 18, 26, 1);
+    if (parsed.r < 45 && parsed.g < 45 && parsed.b < 45) return BLOOD_KIND_OIL;
+    if (parsed.g > parsed.r * 1.15 && parsed.g > parsed.b * 1.3) return BLOOD_KIND_ICHOR;
+    return BLOOD_KIND_CRIMSON;
+  }
+
+  /**
+   * Compact per-chunk fluid height/thickness state.
+   * Stores accumulated film thickness (0..255), fluid species, and riser-occlusion mask.
+   */
+  function createBloodFluidField(w, h) {
+    const iw = Math.max(1, w | 0);
+    const ih = Math.max(1, h | 0);
+    const field = {
+      w: iw,
+      h: ih,
+      height: new Uint8Array(iw * ih),
+      kind: new Uint8Array(iw * ih),
+      riser: new Uint8Array(iw * ih), // >0 marks 90-degree vertical curb riser face
+      grow(oldBx, oldBy, newBx, newBy, newW, newH) {
+        const nw = Math.max(1, newW | 0);
+        const nh = Math.max(1, newH | 0);
+        const nextH = new Uint8Array(nw * nh);
+        const nextK = new Uint8Array(nw * nh);
+        const nextR = new Uint8Array(nw * nh);
+        const dx = (oldBx - newBx) | 0;
+        const dy = (oldBy - newBy) | 0;
+        const ow = this.w, oh = this.h;
+        for (let y = 0; y < oh; y++) {
+          const ty = y + dy;
+          if (ty < 0 || ty >= nh) continue;
+          const srcRow = y * ow;
+          const dstRow = ty * nw + dx;
+          for (let x = 0; x < ow; x++) {
+            const tx = x + dx;
+            if (tx < 0 || tx >= nw) continue;
+            const hVal = this.height[srcRow + x];
+            if (hVal !== 0) {
+              nextH[dstRow + x] = hVal;
+              nextK[dstRow + x] = this.kind[srcRow + x];
+              nextR[dstRow + x] = this.riser[srcRow + x];
+            }
+          }
+        }
+        this.w = nw;
+        this.h = nh;
+        this.height = nextH;
+        this.kind = nextK;
+        this.riser = nextR;
+      },
+      clear() {
+        this.height.fill(0);
+        this.kind.fill(0);
+        this.riser.fill(0);
+      },
+    };
+    return field;
+  }
+
+  // Reusable scratch dirty rect to avoid per-stamp object allocations
+  const _fluidDirty = { x0: 0, y0: 0, x1: 0, y1: 0, valid: false };
+
+  function _resetFluidDirty() {
+    _fluidDirty.x0 = 1e9;
+    _fluidDirty.y0 = 1e9;
+    _fluidDirty.x1 = -1e9;
+    _fluidDirty.y1 = -1e9;
+    _fluidDirty.valid = false;
+  }
+
+  function _expandFluidDirty(x0, y0, x1, y1, w, h) {
+    const cx0 = Math.max(0, Math.floor(x0));
+    const cy0 = Math.max(0, Math.floor(y0));
+    const cx1 = Math.min(w - 1, Math.ceil(x1));
+    const cy1 = Math.min(h - 1, Math.ceil(y1));
+    if (cx1 < cx0 || cy1 < cy0) return;
+    if (cx0 < _fluidDirty.x0) _fluidDirty.x0 = cx0;
+    if (cy0 < _fluidDirty.y0) _fluidDirty.y0 = cy0;
+    if (cx1 > _fluidDirty.x1) _fluidDirty.x1 = cx1;
+    if (cy1 > _fluidDirty.y1) _fluidDirty.y1 = cy1;
+    _fluidDirty.valid = true;
+  }
+
+  // Smooth coalescence operator: merges overlapping fluid volumes without harsh seams
+  function _coalesceTexel(field, idx, deltaH, kindCode, riserFlag) {
+    if (deltaH <= 0.25) return;
+    const oldH = field.height[idx];
+    // Lubrication film union: existing liquid slightly resists infinite piling while deepening core
+    const add = deltaH * (1 - 0.24 * (oldH / 255));
+    const nextH = oldH + add;
+    field.height[idx] = nextH >= 255 ? 255 : (nextH | 0);
+    if (kindCode && (oldH < 18 || deltaH >= oldH * 0.35)) {
+      field.kind[idx] = kindCode;
+    } else if (field.kind[idx] === 0) {
+      field.kind[idx] = kindCode || BLOOD_KIND_CRIMSON;
+    }
+    if (riserFlag && riserFlag > field.riser[idx]) {
+      field.riser[idx] = riserFlag;
+    }
+  }
+
+  // Precomputes a 64-bin polar radius table from poolData.contour for O(1) pixel evaluation
+  function _ensurePoolPolarLUT(poolData) {
+    if (poolData._polarR) return poolData._polarR;
+    const contour = poolData.contour;
+    const bins = 64;
+    const lut = new Float32Array(bins);
+    if (!contour || contour.length < 3) {
+      lut.fill(poolData.baseRadius || 16);
+      poolData._polarR = lut;
+      return lut;
+    }
+    const n = contour.length;
+    const angles = new Float32Array(n);
+    const rads = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const px = contour[i][0], py = contour[i][1];
+      let a = Math.atan2(py, px);
+      if (a < 0) a += Math.PI * 2;
+      angles[i] = a;
+      rads[i] = Math.hypot(px, py);
+    }
+    for (let b = 0; b < bins; b++) {
+      const th = (b / bins) * Math.PI * 2;
+      let bestR = poolData.baseRadius || 16;
+      let bestD = 1e9;
+      let secondR = bestR;
+      let secondD = 1e9;
+      for (let i = 0; i < n; i++) {
+        let d = Math.abs(angles[i] - th);
+        if (d > Math.PI) d = Math.PI * 2 - d;
+        if (d < bestD) {
+          secondD = bestD; secondR = bestR;
+          bestD = d; bestR = rads[i];
+        } else if (d < secondD) {
+          secondD = d; secondR = rads[i];
+        }
+      }
+      const sum = bestD + secondD;
+      lut[b] = sum > 1e-5 ? (bestR * secondD + secondR * bestD) / sum : bestR;
+    }
+    poolData._polarR = lut;
+    return lut;
+  }
+
+  function _samplePolarLUT(lut, dx, dy) {
+    let a = Math.atan2(dy, dx);
+    if (a < 0) a += Math.PI * 2;
+    const f = (a * 10.185916357881302); // 64 / (2*PI)
+    const i0 = (f | 0) & 63;
+    const i1 = (i0 + 1) & 63;
+    const t = f - (f | 0);
+    return lut[i0] + (lut[i1] - lut[i0]) * t;
+  }
+
+  function _depositCapsule(field, x0, y0, x1, y1, r0, r1, peakH, kindCode, riserFlag) {
+    const w = field.w, h = field.h;
+    const maxR = Math.max(r0, r1) + 2;
+    const bx0 = Math.max(0, Math.floor(Math.min(x0, x1) - maxR));
+    const by0 = Math.max(0, Math.floor(Math.min(y0, y1) - maxR));
+    const bx1 = Math.min(w - 1, Math.ceil(Math.max(x0, x1) + maxR));
+    const by1 = Math.min(h - 1, Math.ceil(Math.max(y0, y1) + maxR));
+    if (bx1 < bx0 || by1 < by0) return;
+    _expandFluidDirty(bx0, by0, bx1, by1, w, h);
+
+    const vx = x1 - x0, vy = y1 - y0;
+    const lenSq = vx * vx + vy * vy;
+    for (let py = by0; py <= by1; py++) {
+      const row = py * w;
+      const dy0 = py - y0;
+      for (let px = bx0; px <= bx1; px++) {
+        const dx0 = px - x0;
+        let t = lenSq > 1e-4 ? (dx0 * vx + dy0 * vy) / lenSq : 0;
+        if (t < 0) t = 0; else if (t > 1) t = 1;
+        const cx = x0 + vx * t;
+        const cy = y0 + vy * t;
+        const rad = r0 + (r1 - r0) * t;
+        const dSq = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+        const soakR = rad * 1.18;
+        if (dSq >= soakR * soakR) continue;
+        const d = Math.sqrt(dSq);
+        let dh;
+        if (d <= rad) {
+          const u = 1 - (d * d) / (rad * rad + 1e-4);
+          dh = peakH * (0.28 + 0.72 * Math.sqrt(u));
+        } else {
+          const u = 1 - (d - rad) / (soakR - rad + 1e-4);
+          dh = 18 * u * u;
+        }
+        _coalesceTexel(field, row + px, dh, kindCode, riserFlag);
+      }
+    }
+  }
+
+  /**
+   * Action-conditioned thin-film fluid deposition for a blood pool.
+   * Uses telescoping delta deposition (progress - prevProgress) so growing pools
+   * never self-stack, while overlapping separate pools coalesce seamlessly.
+   * Optional curbInfo: { edgeX, edgeY, nx, ny, curbHeight } in field-local coords.
+   */
+  function depositFluidPool(field, x, y, poolData, colOrKind, progress = 1, prevProgress = 0, curbInfo = null) {
+    if (!field || !poolData) return null;
+    const p = clamp(Number(progress) || 0, 0, 1);
+    const pPrev = clamp(Number(prevProgress) || 0, 0, p);
+    if (p <= 0.005 || p <= pPrev + 1e-4) return null;
+
+    const kindCode = typeof colOrKind === 'number' ? colOrKind : classifyBloodKind(colOrKind);
+    const lut = _ensurePoolPolarLUT(poolData);
+    const easeExp = 2.4 + BLOOD_P3_DEFAULTS.poolViscosity * 1.4;
+    const easeNow = 1 - Math.pow(1 - p, easeExp);
+    const easePrev = pPrev > 0.005 ? 1 - Math.pow(1 - pPrev, easeExp) : 0;
+    const scaleNow = 0.15 + 0.85 * easeNow;
+    const scalePrev = pPrev > 0.005 ? 0.15 + 0.85 * easePrev : 0;
+    const fadeNow = smoothstep(0.0, 0.14, p);
+    const fadePrev = pPrev > 0.005 ? smoothstep(0.0, 0.14, pPrev) : 0;
+
+    const maxExtent = (poolData.maxExtent || poolData.baseRadius || 24) * scaleNow * 1.15 + 4;
+    const w = field.w, h = field.h;
+    const bx0 = Math.max(0, Math.floor(x - maxExtent));
+    const by0 = Math.max(0, Math.floor(y - maxExtent));
+    const bx1 = Math.min(w - 1, Math.ceil(x + maxExtent));
+    const by1 = Math.min(h - 1, Math.ceil(y + maxExtent));
+
+    _resetFluidDirty();
+    if (bx1 >= bx0 && by1 >= by0) {
+      _expandFluidDirty(bx0, by0, bx1, by1, w, h);
+      const peakNow = (142 + Math.min(48, (poolData.baseRadius || 18) * 1.4)) * fadeNow;
+      const peakPrev = (142 + Math.min(48, (poolData.baseRadius || 18) * 1.4)) * fadePrev;
+      const hasCurb = !!(curbInfo && Number.isFinite(curbInfo.edgeX));
+      const cEx = hasCurb ? curbInfo.edgeX : 0;
+      const cEy = hasCurb ? curbInfo.edgeY : 0;
+      const cNx = hasCurb ? curbInfo.nx : 0;
+      const cNy = hasCurb ? curbInfo.ny : 0;
+
+      for (let py = by0; py <= by1; py++) {
+        const row = py * w;
+        const dy = py - y;
+        for (let px = bx0; px <= bx1; px++) {
+          const dx = px - x;
+          // If this pool is on a sidewalk next to a curb, clip direct flat spill past the curb lip
+          // (the 90-degree curb bend solver handles vertical riser + gutter pooling separately!)
+          let curbLipBoost = 1.0;
+          if (hasCurb) {
+            const signedOut = (px - cEx) * cNx + (py - cEy) * cNy;
+            if (signedOut > 0.5) continue;
+            // Surface tension pinning slightly thickens fluid right at the curb lip
+            if (signedOut > -3.5) curbLipBoost = 1.18;
+          }
+
+          const dist = Math.hypot(dx, dy);
+          const baseR = _samplePolarLUT(lut, dx, dy);
+          const rNow = baseR * scaleNow;
+          const soakNow = rNow * 1.08;
+          if (dist >= soakNow) continue;
+
+          let hNow;
+          if (dist <= rNow) {
+            const u = 1 - (dist * dist) / (rNow * rNow + 1e-4);
+            // Thin-film lubrication dome profile: flat glossy core, curved capillary meniscus edge
+            hNow = (22 + peakNow * Math.pow(u, 0.48)) * curbLipBoost;
+          } else {
+            const u = 1 - (dist - rNow) / (soakNow - rNow + 1e-4);
+            hNow = 19 * u * u * fadeNow;
+          }
+
+          let hPrev = 0;
+          if (scalePrev > 0) {
+            const rPrev = baseR * scalePrev;
+            const soakPrev = rPrev * 1.08;
+            if (dist <= rPrev) {
+              const u = 1 - (dist * dist) / (rPrev * rPrev + 1e-4);
+              hPrev = (22 + peakPrev * Math.pow(u, 0.48)) * curbLipBoost;
+            } else if (dist < soakPrev) {
+              const u = 1 - (dist - rPrev) / (soakPrev - rPrev + 1e-4);
+              hPrev = 19 * u * u * fadePrev;
+            }
+          }
+
+          const dh = hNow - hPrev;
+          if (dh > 0.35) {
+            _coalesceTexel(field, row + px, dh, kindCode, 0);
+          }
+        }
+      }
+    }
+
+    // Deposit downhill gravity rivulets seamlessly into the same height field
+    const rivulets = poolData.rivulets;
+    if (rivulets && rivulets.length) {
+      for (let i = 0; i < rivulets.length; i++) {
+        const rv = rivulets[i];
+        if (p <= rv.delay) continue;
+        const rpNow = clamp((p - rv.delay) / Math.max(0.20, 1 - rv.delay), 0, 1);
+        const rpPrev = pPrev > rv.delay ? clamp((pPrev - rv.delay) / Math.max(0.20, 1 - rv.delay), 0, 1) : 0;
+        if (rpNow <= rpPrev + 0.01) continue;
+        const e0 = 1 - Math.pow(1 - rpPrev, 2.3);
+        const e1 = 1 - Math.pow(1 - rpNow, 2.3);
+        const sx = x + (rv.p0[0] + (rv.tip[0] - rv.p0[0]) * e0) * scaleNow;
+        const sy = y + (rv.p0[1] + (rv.tip[1] - rv.p0[1]) * e0) * scaleNow;
+        const ex = x + (rv.p0[0] + (rv.tip[0] - rv.p0[0]) * e1) * scaleNow;
+        const ey = y + (rv.p0[1] + (rv.tip[1] - rv.p0[1]) * e1) * scaleNow;
+        const rw = Math.max(1.2, (rv.width || 2.2) * 0.58 * scaleNow);
+        _depositCapsule(field, sx, sy, ex, ey, rw, rw * 0.92, 138, kindCode, 0);
+      }
+    }
+
+    // Deposit perimeter satellite droplets once their delay threshold crosses
+    const droplets = poolData.droplets;
+    if (droplets && droplets.length) {
+      for (let i = 0; i < droplets.length; i++) {
+        const dr = droplets[i];
+        if (p >= dr.delay && pPrev < dr.delay) {
+          const dx = x + dr.x * scaleNow;
+          const dy = y + dr.y * scaleNow;
+          const len = (dr.len || 3) * scaleNow;
+          const wid = Math.max(0.9, (dr.wid || 1.4) * scaleNow);
+          const ca = Math.cos(dr.ang || 0), sa = Math.sin(dr.ang || 0);
+          _depositCapsule(
+            field,
+            dx - ca * len * 0.42, dy - sa * len * 0.42,
+            dx + ca * len * 0.58, dy + sa * len * 0.58,
+            wid * 0.45, wid * 0.95, 128, kindCode, 0
+          );
+        }
+      }
+    }
+
+    // 90-degree curb bend solver: when sidewalk pool reaches the curb lip,
+    // bend 90 degrees vertically down the curb riser face, then 90 degrees into the street gutter!
+    if (curbInfo && Number.isFinite(curbInfo.edgeX)) {
+      const reach = (poolData.baseRadius || 18) * scaleNow * 1.05;
+      const distToEdge = -((x - curbInfo.edgeX) * curbInfo.nx + (y - curbInfo.edgeY) * curbInfo.ny);
+      if (reach > distToEdge - 1) {
+        const overflowNow = clamp((reach - distToEdge + 1) / Math.max(8, (poolData.baseRadius || 18) * 0.9), 0, 1);
+        const reachPrev = (poolData.baseRadius || 18) * scalePrev * 1.05;
+        const overflowPrev = scalePrev > 0 ? clamp((reachPrev - distToEdge + 1) / Math.max(8, (poolData.baseRadius || 18) * 0.9), 0, 1) : 0;
+        if (overflowNow > overflowPrev + 0.01) {
+          _depositCurbBendInternal(field, x, y, curbInfo, poolData, kindCode, overflowNow, overflowPrev);
+        }
+      }
+    }
+
+    return _fluidDirty.valid ? _fluidDirty : null;
+  }
+
+  function _depositCurbBendInternal(field, x, y, curbInfo, poolData, kindCode, ovNow, ovPrev) {
+    const nx = curbInfo.nx, ny = curbInfo.ny;
+    const tx = -ny, ty = nx;
+    const curbH = curbInfo.curbHeight || 7;
+    // Project pool center onto the curb edge line
+    const alongDist = (x - curbInfo.edgeX) * tx + (y - curbInfo.edgeY) * ty;
+    const lipX = curbInfo.edgeX + tx * alongDist;
+    const lipY = curbInfo.edgeY + ty * alongDist;
+
+    const halfSpan = Math.min(24, (poolData.baseRadius || 18) * 0.65);
+    const seed = (poolData.seed || 1337) ^ 0x51a7c9;
+    const rnd = makePrng(seed >>> 0 || 1);
+    const streamCount = 2 + Math.floor(rnd() * 3);
+
+    for (let i = 0; i < streamCount; i++) {
+      const frac = streamCount === 1 ? 0 : (i / (streamCount - 1) - 0.5) * 2;
+      const uOff = frac * halfSpan * 0.85 + (rnd() - 0.5) * 4.5;
+      const streamDelay = 0.06 + rnd() * 0.28;
+      if (ovNow <= streamDelay) continue;
+      const spNow = clamp((ovNow - streamDelay) / Math.max(0.25, 1 - streamDelay), 0, 1);
+      const spPrev = ovPrev > streamDelay ? clamp((ovPrev - streamDelay) / Math.max(0.25, 1 - streamDelay), 0, 1) : 0;
+      if (spNow <= spPrev + 0.01) continue;
+
+      const startX = lipX + tx * uOff;
+      const startY = lipY + ty * uOff;
+      const wStream = 1.4 + rnd() * 1.4;
+
+      // Phase 1 (0..0.48): 90-degree vertical drop down the curb riser face (marked with riser=180 for shadow shading)
+      const rNow = Math.min(1, spNow / 0.48);
+      const rPrev = Math.min(1, spPrev / 0.48);
+      if (rNow > rPrev) {
+        const d0 = rPrev * curbH;
+        const d1 = rNow * curbH;
+        _depositCapsule(
+          field,
+          startX + nx * d0, startY + ny * d0,
+          startX + nx * d1, startY + ny * d1,
+          wStream * 0.95, wStream * 0.80, 148, kindCode, 180
+        );
+      }
+
+      // Phase 2 (0.45..1.0): second 90-degree bend horizontally into the street asphalt gutter!
+      if (spNow > 0.45) {
+        const gNow = clamp((spNow - 0.45) / 0.55, 0, 1);
+        const gPrev = spPrev > 0.45 ? clamp((spPrev - 0.45) / 0.55, 0, 1) : 0;
+        const gutLen = 6 + rnd() * 12;
+        const gutSpread = (rnd() - 0.5) * 5;
+        const gx0 = startX + nx * (curbH + gPrev * gutLen) + tx * (gPrev * gutSpread);
+        const gy0 = startY + ny * (curbH + gPrev * gutLen) + ty * (gPrev * gutSpread);
+        const gx1 = startX + nx * (curbH + gNow * gutLen) + tx * (gNow * gutSpread);
+        const gy1 = startY + ny * (curbH + gNow * gutLen) + ty * (gNow * gutSpread);
+        _depositCapsule(field, gx0, gy0, gx1, gy1, wStream * 0.85, wStream * (1.2 + gNow * 1.4), 132, kindCode, 0);
+      }
+    }
+  }
+
+  /**
+   * Deposits directional organic droplets (shotgun, single shot, arterial, slash)
+   * directly into the unified fluid height field so spatters coalesce seamlessly with pools.
+   */
+  function depositFluidDroplets(field, x, y, blobs, colOrKind) {
+    if (!field || !Array.isArray(blobs) || !blobs.length) return null;
+    const kindCode = typeof colOrKind === 'number' ? colOrKind : classifyBloodKind(colOrKind);
+    _resetFluidDirty();
+
+    for (let i = 0; i < blobs.length; i++) {
+      const b = blobs[i];
+      if (!b || b.isScorch) continue;
+      const ox = x + (Number(b.ox) || 0);
+      const oy = y + (Number(b.oy) || 0);
+      const sz = Math.max(0.8, Number(b.sz) || 2.2);
+      const ang = Number.isFinite(b.ang) ? b.ang : Math.atan2(b.oy || 0, b.ox || 1);
+      const len = Number.isFinite(b.len) ? b.len : sz * 1.45;
+      const wid = Math.max(0.75, Number.isFinite(b.wid) ? b.wid : sz * 0.36);
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      // Pinched-tail to bulbous-head directional trajectory
+      _depositCapsule(
+        field,
+        ox - ca * len * 0.45, oy - sa * len * 0.45,
+        ox + ca * len * 0.55, oy + sa * len * 0.55,
+        wid * 0.38, wid * 0.98, 124 + Math.min(56, sz * 9), kindCode, 0
+      );
+    }
+    return _fluidDirty.valid ? _fluidDirty : null;
+  }
+
+  /**
+   * Deposits directional kill / sword vector fan polygons into the unified fluid height field.
+   */
+  function depositFluidVectors(field, x, y, paths, colOrKind) {
+    if (!field || !Array.isArray(paths) || !paths.length) return null;
+    const kindCode = typeof colOrKind === 'number' ? colOrKind : classifyBloodKind(colOrKind);
+    _resetFluidDirty();
+    const w = field.w, h = field.h;
+
+    for (let pIdx = 0; pIdx < paths.length; pIdx++) {
+      const pts = paths[pIdx] && paths[pIdx].points;
+      if (!pts || pts.length < 3) continue;
+      let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+      let cx = 0, cy = 0;
+      const n = pts.length;
+      for (let i = 0; i < n; i++) {
+        const vx = x + pts[i][0], vy = y + pts[i][1];
+        cx += vx; cy += vy;
+        if (vx < minX) minX = vx;
+        if (vx > maxX) maxX = vx;
+        if (vy < minY) minY = vy;
+        if (vy > maxY) maxY = vy;
+      }
+      cx /= n; cy /= n;
+      const bx0 = Math.max(0, Math.floor(minX - 2));
+      const by0 = Math.max(0, Math.floor(minY - 2));
+      const bx1 = Math.min(w - 1, Math.ceil(maxX + 2));
+      const by1 = Math.min(h - 1, Math.ceil(maxY + 2));
+      if (bx1 < bx0 || by1 < by0) continue;
+      _expandFluidDirty(bx0, by0, bx1, by1, w, h);
+
+      const peakH = pIdx === 0 ? 156 : (paths[pIdx].tone ? 112 : 134);
+      const radEst = Math.max(2, Math.hypot(maxX - minX, maxY - minY) * 0.5);
+
+      for (let py = by0; py <= by1; py++) {
+        const row = py * w;
+        for (let px = bx0; px <= bx1; px++) {
+          // Ray-casting point-in-polygon
+          let inside = false;
+          for (let i = 0, j = n - 1; i < n; j = i++) {
+            const xi = x + pts[i][0], yi = y + pts[i][1];
+            const xj = x + pts[j][0], yj = y + pts[j][1];
+            if (((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / ((yj - yi) || 1e-6) + xi)) {
+              inside = !inside;
+            }
+          }
+          if (!inside) continue;
+          const dNorm = clamp(Math.hypot(px - cx, py - cy) / radEst, 0, 1);
+          const dh = 24 + peakH * (1 - 0.52 * dNorm * dNorm);
+          _coalesceTexel(field, row + px, dh, kindCode, 0);
+        }
+      }
+    }
+    return _fluidDirty.valid ? _fluidDirty : null;
+  }
+
+  /**
+   * Deposits a dynamically growing triangulated puddle from 2 or 3+ continuous
+   * blood spray drop points (e.g. multi-hole auto-fire weapon deaths) into the
+   * unified fluid height field. Drop-point lobes pool first, then coalesce
+   * smoothly across the triangulated interior and connecting meniscus bridges.
+   */
+  function depositTriangulatedSprayPool(field, points, colOrKind, progress = 1, prevProgress = 0, seed = 1, curbInfo = null) {
+    if (!field || !Array.isArray(points) || points.length < 2) return null;
+    const p = clamp(Number(progress) || 0, 0, 1);
+    const pPrev = clamp(Number(prevProgress) || 0, 0, p);
+    if (p <= 0.005 || p <= pPrev + 1e-4) return null;
+
+    const kindCode = typeof colOrKind === 'number' ? colOrKind : classifyBloodKind(colOrKind);
+    const easeExp = 2.4 + BLOOD_P3_DEFAULTS.poolViscosity * 1.4;
+    const easeNow = 1 - Math.pow(1 - p, easeExp);
+    const easePrev = pPrev > 0.005 ? 1 - Math.pow(1 - pPrev, easeExp) : 0;
+    const scaleNow = 0.20 + 0.80 * easeNow;
+    const scalePrev = pPrev > 0.005 ? 0.20 + 0.80 * easePrev : 0;
+    const fadeNow = smoothstep(0.0, 0.14, p);
+    const fadePrev = pPrev > 0.005 ? smoothstep(0.0, 0.14, pPrev) : 0;
+    // Triangulated interior / edge bridges coalesce once drop points have wet the floor
+    const bridgeNow = smoothstep(0.20, 0.92, p);
+    const bridgePrev = pPrev > 0.005 ? smoothstep(0.20, 0.92, pPrev) : 0;
+
+    const n = points.length;
+    let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+    let maxR = 8;
+    for (let i = 0; i < n; i++) {
+      const pt = points[i];
+      const r = Math.max(5, Number(pt.r) || 10);
+      if (r > maxR) maxR = r;
+      if (pt.x - r < minX) minX = pt.x - r;
+      if (pt.x + r > maxX) maxX = pt.x + r;
+      if (pt.y - r < minY) minY = pt.y - r;
+      if (pt.y + r > maxY) maxY = pt.y + r;
+    }
+
+    const pad = maxR * 0.45 + 4;
+    const w = field.w, h = field.h;
+    const bx0 = Math.max(0, Math.floor(minX - pad));
+    const by0 = Math.max(0, Math.floor(minY - pad));
+    const bx1 = Math.min(w - 1, Math.ceil(maxX + pad));
+    const by1 = Math.min(h - 1, Math.ceil(maxY + pad));
+    if (bx1 < bx0 || by1 < by0) return null;
+
+    _resetFluidDirty();
+    _expandFluidDirty(bx0, by0, bx1, by1, w, h);
+
+    const hasCurb = !!(curbInfo && Number.isFinite(curbInfo.edgeX));
+    const cEx = hasCurb ? curbInfo.edgeX : 0;
+    const cEy = hasCurb ? curbInfo.edgeY : 0;
+    const cNx = hasCurb ? curbInfo.nx : 0;
+    const cNy = hasCurb ? curbInfo.ny : 0;
+
+    const s0 = ((seed >>> 0) || 1);
+    const ph1 = (s0 & 1023) * 0.0061359;
+    const ph2 = ((s0 >>> 10) & 1023) * 0.0061359;
+    const peakBase = 148 + Math.min(36, maxR * 1.4);
+    const peakNow = peakBase * fadeNow;
+    const peakPrev = peakBase * fadePrev;
+
+    // Precompute triangle area sign for 3+ point fan triangulation (P0, Pi, Pi+1)
+    const p0x = points[0].x, p0y = points[0].y;
+
+    for (let py = by0; py <= by1; py++) {
+      const row = py * w;
+      for (let px = bx0; px <= bx1; px++) {
+        let curbLipBoost = 1.0;
+        if (hasCurb) {
+          const signedOut = (px - cEx) * cNx + (py - cEy) * cNy;
+          if (signedOut > 0.5) continue;
+          if (signedOut > -3.5) curbLipBoost = 1.18;
+        }
+
+        // 1. Evaluate drop-point vertex lobes (smooth max across vertices)
+        let uNow = 0, uPrev = 0;
+        let soakNowU = 0, soakPrevU = 0;
+        for (let i = 0; i < n; i++) {
+          const pt = points[i];
+          const dx = px - pt.x, dy = py - pt.y;
+          const d = Math.hypot(dx, dy);
+          const ang = Math.atan2(dy, dx);
+          const mod = 1 + 0.13 * Math.cos(ang * 2 + ph1 + i * 1.9) + 0.08 * Math.sin(ang * 3 + ph2 - i * 1.3);
+          const baseR = (Math.max(5, Number(pt.r) || 10)) * mod;
+
+          const rN = baseR * scaleNow;
+          if (d <= rN) {
+            const u = 1 - (d * d) / (rN * rN + 1e-4);
+            if (u > uNow) uNow = u;
+          } else if (d < rN * 1.09) {
+            const su = 1 - (d - rN) / (rN * 0.09 + 1e-4);
+            if (su > soakNowU) soakNowU = su;
+          }
+
+          if (scalePrev > 0) {
+            const rP = baseR * scalePrev;
+            if (d <= rP) {
+              const u = 1 - (d * d) / (rP * rP + 1e-4);
+              if (u > uPrev) uPrev = u;
+            } else if (d < rP * 1.09) {
+              const su = 1 - (d - rP) / (rP * 0.09 + 1e-4);
+              if (su > soakPrevU) soakPrevU = su;
+            }
+          }
+        }
+
+        // 2. Evaluate triangulated interior + connecting meniscus edge bridges
+        if (bridgeNow > 0.005) {
+          let insideTri = false;
+          if (n >= 3) {
+            for (let t = 1; t < n - 1; t++) {
+              const ax = p0x, ay = p0y;
+              const bx = points[t].x, by = points[t].y;
+              const cx = points[t + 1].x, cy = points[t + 1].y;
+              const v0x = cx - ax, v0y = cy - ay;
+              const v1x = bx - ax, v1y = by - ay;
+              const v2x = px - ax, v2y = py - ay;
+              const dot00 = v0x * v0x + v0y * v0y;
+              const dot01 = v0x * v1x + v0y * v1y;
+              const dot02 = v0x * v2x + v0y * v2y;
+              const dot11 = v1x * v1x + v1y * v1y;
+              const dot12 = v1x * v2x + v1y * v2y;
+              const denom = dot00 * dot11 - dot01 * dot01;
+              if (Math.abs(denom) > 1e-4) {
+                const inv = 1 / denom;
+                const bu = (dot11 * dot02 - dot01 * dot12) * inv;
+                const bv = (dot00 * dot12 - dot01 * dot02) * inv;
+                if (bu >= 0 && bv >= 0 && bu + bv <= 1) {
+                  insideTri = true;
+                  break;
+                }
+              }
+            }
+          }
+
+          // Edge distance across triangle perimeter (or single segment for 2 points)
+          const edgeCount = n === 2 ? 1 : n;
+          let minEdgeD = 1e9;
+          let edgeMod = 1.0;
+          for (let e = 0; e < edgeCount; e++) {
+            const a = points[e];
+            const b = points[(e + 1) % n];
+            const ex = b.x - a.x, ey = b.y - a.y;
+            const lenSq = ex * ex + ey * ey;
+            const tProj = lenSq > 1e-4 ? clamp(((px - a.x) * ex + (py - a.y) * ey) / lenSq, 0, 1) : 0;
+            const cx = a.x + ex * tProj, cy = a.y + ey * tProj;
+            const dE = Math.hypot(px - cx, py - cy);
+            if (dE < minEdgeD) {
+              minEdgeD = dE;
+              edgeMod = 0.84 + 0.16 * Math.sin(tProj * Math.PI) + 0.08 * Math.cos(tProj * 6.283 + ph1 + e);
+            }
+          }
+
+          const bridgeHalfW = maxR * 0.56 * edgeMod;
+          const bwNow = bridgeHalfW * bridgeNow;
+          if (insideTri) {
+            const triU = 0.72 * bridgeNow;
+            if (triU > uNow) uNow = triU;
+          } else if (minEdgeD <= bwNow) {
+            const eu = (1 - (minEdgeD * minEdgeD) / (bwNow * bwNow + 1e-4)) * (0.78 * bridgeNow);
+            if (eu > uNow) uNow = eu;
+          } else if (minEdgeD < bwNow * 1.12) {
+            const su = (1 - (minEdgeD - bwNow) / (bwNow * 0.12 + 1e-4)) * bridgeNow;
+            if (su > soakNowU) soakNowU = su;
+          }
+
+          if (bridgePrev > 0.005) {
+            const bwPrev = bridgeHalfW * bridgePrev;
+            if (insideTri) {
+              const triU = 0.72 * bridgePrev;
+              if (triU > uPrev) uPrev = triU;
+            } else if (minEdgeD <= bwPrev) {
+              const eu = (1 - (minEdgeD * minEdgeD) / (bwPrev * bwPrev + 1e-4)) * (0.78 * bridgePrev);
+              if (eu > uPrev) uPrev = eu;
+            } else if (minEdgeD < bwPrev * 1.12) {
+              const su = (1 - (minEdgeD - bwPrev) / (bwPrev * 0.12 + 1e-4)) * bridgePrev;
+              if (su > soakPrevU) soakPrevU = su;
+            }
+          }
+        }
+
+        let hNow = 0;
+        if (uNow > 0) {
+          hNow = (22 + peakNow * Math.pow(uNow, 0.48)) * curbLipBoost;
+        } else if (soakNowU > 0) {
+          hNow = 19 * soakNowU * soakNowU * fadeNow;
+        }
+
+        let hPrev = 0;
+        if (uPrev > 0) {
+          hPrev = (22 + peakPrev * Math.pow(uPrev, 0.48)) * curbLipBoost;
+        } else if (soakPrevU > 0) {
+          hPrev = 19 * soakPrevU * soakPrevU * fadePrev;
+        }
+
+        const dh = hNow - hPrev;
+        if (dh > 0.35) {
+          _coalesceTexel(field, row + px, dh, kindCode, 0);
+        }
+      }
+    }
+
+    return _fluidDirty.valid ? _fluidDirty : null;
+  }
+
+  /**
+   * Deposits an elongated wall-base seam meniscus pool hugging a wall face
+   * when vertical wall gravity drips reach the floor junction.
+   */
+  function depositWallBaseSeamPool(field, x, y, tx, ty, nx, ny, vol, colOrKind) {
+    if (!field) return null;
+    const kindCode = typeof colOrKind === 'number' ? colOrKind : classifyBloodKind(colOrKind);
+    _resetFluidDirty();
+    const halfLen = clamp(4 + vol * 7.5, 3.5, 16);
+    const width = clamp(2.2 + vol * 3.8, 1.8, 7.5);
+    // Hugs the wall seam slightly outward along wall normal (nx, ny)
+    const cx = x + nx * (width * 0.55);
+    const cy = y + ny * (width * 0.55);
+    _depositCapsule(
+      field,
+      cx - tx * halfLen, cy - ty * halfLen,
+      cx + tx * halfLen, cy + ty * halfLen,
+      width * 0.72, width * 0.72, 138 + Math.min(44, vol * 28), kindCode, 0
+    );
+    return _fluidDirty.valid ? _fluidDirty : null;
+  }
+
+  /**
+   * Single-pass physical Beer-Lambert + Height-Gradient Normal Specular shader.
+   * Shades ONLY the dirty rect (x0..x1, y0..y1) from the combined fluid height field.
+   * Merged puddles share ONE continuous liquid surface and ONE unified meniscus highlight.
+   */
+  function shadeBloodFluidRect(pg, field, x0, y0, x1, y1, lightDx = 0.60, lightDy = 0.80, lightCtx = null) {
+    if (!pg || !field) return false;
+    const ctx = pg.drawingContext || pg;
+    if (!ctx || typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return false;
+
+    const w = field.w, h = field.h;
+    // Expand by 1px for Sobel height-gradient normal accuracy
+    const rx0 = Math.max(0, Math.floor(x0) - 1);
+    const ry0 = Math.max(0, Math.floor(y0) - 1);
+    const rx1 = Math.min(w - 1, Math.ceil(x1) + 1);
+    const ry1 = Math.min(h - 1, Math.ceil(y1) + 1);
+    const rw = rx1 - rx0 + 1;
+    const rh = ry1 - ry0 + 1;
+    if (rw <= 0 || rh <= 0) return false;
+
+    const img = ctx.getImageData(rx0, ry0, rw, rh);
+    const data = img.data;
+    const hArr = field.height;
+    const kArr = field.kind;
+    const rArr = field.riser;
+
+    // 3D light direction pointing TOWARD the light source (opposite shadow cast vector)
+    const lLen = Math.hypot(lightDx, lightDy) || 1;
+    const lx = -(lightDx / lLen) * 0.68;
+    const ly = -(lightDy / lLen) * 0.68;
+    const lz = 0.733;
+
+    // Half-vector H = normalize(L + V) for oblique camera view V = (0, 0.34, 0.94)
+    let hx = lx;
+    let hy = ly + 0.34;
+    let hz = lz + 0.94;
+    const hLen = Math.hypot(hx, hy, hz) || 1;
+    hx /= hLen; hy /= hLen; hz /= hLen;
+
+    const contrast = lightCtx && Number.isFinite(lightCtx.contrast) ? lightCtx.contrast : 0.78;
+    const nightAmt = 1 - smoothstep(0.08, 0.52, contrast);
+    const lumaScale = clamp(1.0 - nightAmt * 0.42, 0.36, 1.04);
+    const specStrength = BLOOD_P3_DEFAULTS.wetReflectivity * (1.0 - nightAmt * 0.25);
+
+    const specR = nightAmt > 0.5 ? 186 : 254;
+    const specG = nightAmt > 0.5 ? 214 : 244;
+    const specB = nightAmt > 0.5 ? 255 : 238;
+
+    for (let y = 0; y < rh; y++) {
+      const fy = ry0 + y;
+      const fRow = fy * w;
+      const dRow = y * rw;
+      const fRowUp = (fy > 0 ? fy - 1 : fy) * w;
+      const fRowDn = (fy + 1 < h ? fy + 1 : fy) * w;
+
+      for (let x = 0; x < rw; x++) {
+        const fx = rx0 + x;
+        const fIdx = fRow + fx;
+        const hv = hArr[fIdx];
+        if (hv === 0) continue; // Preserve any existing non-fluid paint (e.g. scorch marks)
+
+        const kind = kArr[fIdx] || BLOOD_KIND_CRIMSON;
+        const lut = _BLOOD_LUT[kind] || _BLOOD_LUT[BLOOD_KIND_CRIMSON];
+        const lOff = hv * 4;
+        let r = lut[lOff] * lumaScale;
+        let g = lut[lOff + 1] * lumaScale;
+        let b = lut[lOff + 2] * lumaScale;
+        const a = lut[lOff + 3];
+
+        // 90-degree vertical curb riser occlusion: darker vertical plane sells the 90-degree drop
+        const riserVal = rArr[fIdx];
+        if (riserVal > 0) {
+          r *= 0.62;
+          g *= 0.58;
+          b *= 0.64;
+        }
+
+        // Height-gradient surface normal for liquid film (hv >= 20)
+        if (hv >= 20) {
+          const fxL = fx > 0 ? fx - 1 : fx;
+          const fxR = fx + 1 < w ? fx + 1 : fx;
+          const gx = hArr[fRow + fxL] - hArr[fRow + fxR];
+          const gy = hArr[fRowUp + fx] - hArr[fRowDn + fx];
+          const gz = 34.0;
+          const invN = 1 / Math.sqrt(gx * gx + gy * gy + gz * gz);
+          const nx = gx * invN;
+          const ny = gy * invN;
+          const nz = gz * invN;
+
+          // Subtle directional meniscus shading (grounded lip shadow + gentle top light)
+          const ndotl = nx * lx + ny * ly + nz * lz;
+          const diff = 0.84 + 0.24 * clamp(ndotl, -0.5, 1.0);
+          r *= diff;
+          g *= diff;
+          b *= diff;
+
+          // Unified wet Fresnel + Blinn-Phong specular along curved outer meniscus ONLY
+          // (Interior flat basin has gx~0, gy~0 -> zero fake stacked interior glints!)
+          const slopeSq = nx * nx + ny * ny;
+          if (slopeSq > 0.015 && specStrength > 0.05) {
+            const ndoth = nx * hx + ny * hy + nz * hz;
+            if (ndoth > 0.55) {
+              const s2 = ndoth * ndoth;
+              const s4 = s2 * s2;
+              const s8 = s4 * s4;
+              const s16 = s8 * s8;
+              const s32 = s16 * s16;
+              const meniscusMask = clamp((slopeSq - 0.015) * 4.2, 0, 1);
+              const fresnel = 0.35 + 0.65 * Math.pow(1 - nz, 2);
+              const spec = clamp((s16 * 0.28 + s32 * 0.95) * meniscusMask * fresnel * specStrength, 0, 0.82);
+              r += (specR - r) * spec;
+              g += (specG - g) * spec;
+              b += (specB - b) * spec;
+            }
+          }
+        }
+
+        const pOff = (dRow + x) * 4;
+        data[pOff] = r > 255 ? 255 : (r < 0 ? 0 : r | 0);
+        data[pOff + 1] = g > 255 ? 255 : (g < 0 ? 0 : g | 0);
+        data[pOff + 2] = b > 255 ? 255 : (b < 0 ? 0 : b | 0);
+        data[pOff + 3] = a;
+      }
+    }
+
+    ctx.putImageData(img, rx0, ry0);
+    return true;
+  }
+
+  // =========================================================================
+  // Physics-Driven Wall Splatter, Gravity Drips, & Wall-Base Seam Pooling
+  // =========================================================================
+
+  /**
+   * Builds a physics-grounded wall splatter with organic impact splash,
+   * radiating pinched wall droplets, and Rayleigh-Taylor gravity drips that
+   * flow down the masonry and pool at the wall-sidewalk base seam.
+   */
+  function buildWallBloodSplash(seed, rise, col, opts = {}) {
+    const s = ((Number(seed) | 0) ^ 0x6c8e9cf5) >>> 0 || 1;
+    const rnd = makePrng(s);
+    const wallRise = Math.max(8, Number(rise) || 24);
+    const impactV = clamp(
+      Number.isFinite(opts.impactV) ? opts.impactV : wallRise * (0.46 + rnd() * 0.32),
+      3,
+      wallRise - 2
+    );
+    const intensity = clamp(Number(opts.intensity) || 1.0, 0.45, 1.8);
+    const coreR = clamp((5.5 + rnd() * 5.0) * intensity, 3.5, Math.min(18, wallRise * 0.45));
+
+    // Organic multi-harmonic wall impact silhouette (16 pts)
+    const p2 = rnd() * Math.PI * 2, p3 = rnd() * Math.PI * 2, p5 = rnd() * Math.PI * 2;
+    const contour = [];
+    for (let i = 0; i < 16; i++) {
+      const th = (i / 16) * Math.PI * 2;
+      const mod = 1 + 0.18 * Math.sin(2 * th + p2) + 0.14 * Math.cos(3 * th + p3) + 0.08 * Math.sin(5 * th + p5);
+      const u = Math.cos(th) * coreR * (1.15 + rnd() * 0.18) * mod;
+      const v = impactV + Math.sin(th) * coreR * 0.88 * mod;
+      contour.push([u, clamp(v, 0.8, wallRise - 0.8)]);
+    }
+
+    // Radiating pinched spatter droplets across the masonry face
+    const spatters = [];
+    const spatCount = Math.round((8 + rnd() * 8) * intensity);
+    for (let i = 0; i < spatCount; i++) {
+      const ang = rnd() * Math.PI * 2;
+      const reach = coreR * (0.85 + Math.pow(rnd(), 0.72) * 2.4);
+      const su = Math.cos(ang) * reach * 1.25;
+      const sv = clamp(impactV + Math.sin(ang) * reach * 0.85, 1.0, wallRise - 1.0);
+      const sz = (1.1 + Math.pow(rnd(), 1.9) * 3.2) * intensity;
+      spatters.push({
+        u: su,
+        v: sv,
+        ang,
+        len: sz * (1.2 + rnd() * 1.3),
+        wid: sz * (0.30 + rnd() * 0.25),
+        neckRatio: 0.30 + rnd() * 0.25,
+      });
+    }
+
+    // Gravity-driven Rayleigh-Taylor drips spawning from the lower rim of the wall splash
+    const dripCount = Math.max(2, Math.min(8, Math.round((3 + rnd() * 4) * intensity)));
+    const drips = [];
+    for (let i = 0; i < dripCount; i++) {
+      const frac = dripCount === 1 ? 0 : (i / (dripCount - 1) - 0.5) * 2;
+      const u = frac * coreR * 0.92 + (rnd() - 0.5) * 3.5;
+      const vStart = clamp(impactV - coreR * (0.15 + rnd() * 0.45), 2.0, wallRise - 1.5);
+      const vol = (0.42 + rnd() * 0.85) * intensity;
+      // Heavy drips reach the base seam (v=0); light drips stall naturally mid-wall
+      const reachesBase = vol > 0.58;
+      const stallV = reachesBase ? 0.4 : clamp(vStart - (3 + rnd() * (vStart * 0.65)), 1.4, vStart - 1.0);
+      drips.push({
+        u,
+        vStart,
+        v: vStart,
+        vel: 0,
+        vol,
+        initVol: vol,
+        w: clamp(0.85 + vol * 1.15, 0.8, 2.8),
+        headR: clamp(1.1 + vol * 1.35, 1.0, 3.3),
+        wobbleAmp: 0.35 + rnd() * 0.85,
+        wobbleFreq: 0.22 + rnd() * 0.25,
+        wobblePhase: rnd() * Math.PI * 2,
+        stallV,
+        delay: rnd() * 0.45,
+        age: 0,
+        pooled: false,
+        active: true,
+      });
+    }
+
+    return {
+      impactV,
+      coreR,
+      contour,
+      spatters,
+      drips,
+      age: 0,
+      hasActiveDrips: drips.length > 0,
+    };
+  }
+
+  const _wallBaseDeposits = [];
+
+  /**
+   * Advances physics-driven wall gravity drips (lubrication velocity v ~ g*vol/mu(t)).
+   * Returns a reused scratch array of { u, vol } for any drips that just reached
+   * the wall-floor base seam so the caller can pool them onto the sidewalk fluid field.
+   */
+  function stepWallBloodDrips(splash, dtSec = 1 / 60) {
+    _wallBaseDeposits.length = 0;
+    if (!splash || !splash.hasActiveDrips || !splash.drips) return _wallBaseDeposits;
+    const dt = clamp(Number(dtSec) || (1 / 60), 0.001, 0.06);
+    splash.age += dt;
+    const gWall = (BLOOD_P3_DEFAULTS.gravity || 580) * 0.032 * (BLOOD_P3_DEFAULTS.dripRate || 1.75);
+    const drying = BLOOD_P3_DEFAULTS.dryingRate || 0.55;
+    let anyActive = false;
+
+    for (let i = 0; i < splash.drips.length; i++) {
+      const d = splash.drips[i];
+      if (!d.active) continue;
+      d.age += dt;
+      if (d.age < d.delay) {
+        anyActive = true;
+        continue;
+      }
+      // Coagulation/drying increases effective wall viscosity over time
+      const muEff = 1.0 + d.age * drying * 0.65;
+      const vTarget = (gWall * Math.pow(Math.max(0.08, d.vol), 1.15)) / muEff;
+      d.vel += (vTarget - d.vel) * Math.min(1, dt * 6.5);
+      const stepV = d.vel * dt;
+      d.v -= stepV;
+      // Trail consumes a fraction of drip head volume
+      d.vol = Math.max(0.05, d.vol - stepV * 0.018);
+
+      if (d.v <= d.stallV) {
+        d.v = d.stallV;
+        d.vel = 0;
+        d.active = false;
+        if (d.stallV <= 0.8 && !d.pooled) {
+          d.pooled = true;
+          _wallBaseDeposits.push({ u: d.u, vol: Math.max(0.25, d.vol * 1.15) });
+        }
+      } else {
+        anyActive = true;
+      }
+    }
+    splash.hasActiveDrips = anyActive;
+    return _wallBaseDeposits;
+  }
+
+  /**
+   * Renders the organic wall splatter, radiating pinched wall spatters,
+   * meandering tapered gravity rivulets, and glossy bulbous drip heads.
+   */
+  function paintWallBloodSplash(ctx, splash, col, rise, lightCtx = null) {
+    if (!ctx || !splash || !splash.contour) return false;
+    const ox = clamp((splash.age || 0) * 0.018, 0, 0.45);
+    const pal = deriveBloodPalette(col, lightCtx, ox);
+
+    ctx.save();
+    try {
+      // 1. Subtle masonry soak halo behind impact core
+      ctx.save();
+      traceClosedSmoothPath(ctx, splash.contour);
+      ctx.fillStyle = pal.soak;
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = pal.soak;
+      ctx.stroke();
+      ctx.fill();
+      ctx.restore();
+
+      // 2. Main organic impact core with deep venous center
+      traceClosedSmoothPath(ctx, splash.contour);
+      ctx.fillStyle = pal.body;
+      ctx.fill();
+
+      ctx.save();
+      ctx.translate(0, splash.impactV);
+      ctx.scale(0.62, 0.58);
+      ctx.translate(0, -splash.impactV);
+      traceClosedSmoothPath(ctx, splash.contour);
+      ctx.fillStyle = pal.deepCore;
+      ctx.fill();
+      ctx.restore();
+
+      // 3. Radiating pinched spatter droplets on the masonry
+      const sp = splash.spatters;
+      if (sp && sp.length) {
+        for (let i = 0; i < sp.length; i++) {
+          const d = sp[i];
+          tracePinchedSpatter(ctx, d.u, d.v, d.ang, d.len, d.wid, d.neckRatio || 0.38);
+          ctx.fillStyle = i % 3 === 0 ? pal.deepCore : pal.body;
+          ctx.fill();
+        }
+      }
+
+      // 4. Gravity-driven meandering vertical drips + bulbous glossy drip heads
+      const drips = splash.drips;
+      if (drips && drips.length) {
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (let i = 0; i < drips.length; i++) {
+          const d = drips[i];
+          const runLen = d.vStart - d.v;
+          if (runLen <= 0.15) continue;
+
+          const segs = Math.max(3, Math.min(10, Math.ceil(runLen / 2.6)));
+          ctx.beginPath();
+          let prevU = d.u;
+          ctx.moveTo(d.u, d.vStart);
+          for (let s = 1; s <= segs; s++) {
+            const frac = s / segs;
+            const curV = d.vStart - runLen * frac;
+            const curU = d.u + Math.sin(curV * d.wobbleFreq + d.wobblePhase) * d.wobbleAmp * Math.min(1, frac * 2.2);
+            ctx.lineTo(curU, curV);
+            prevU = curU;
+          }
+          ctx.strokeStyle = pal.body;
+          ctx.lineWidth = d.w;
+          ctx.stroke();
+
+          // Narrow dark venous centerline along thicker drips
+          if (d.w > 1.35) {
+            ctx.strokeStyle = pal.deepCore;
+            ctx.lineWidth = d.w * 0.45;
+            ctx.stroke();
+          }
+
+          // Bulbous teardrop drip head at tip (prevU, d.v)
+          const hr = d.headR * (0.72 + 0.28 * (d.vol / Math.max(0.1, d.initVol)));
+          ctx.beginPath();
+          ctx.ellipse(prevU, d.v + hr * 0.25, hr * 0.85, hr * 1.12, 0, 0, Math.PI * 2);
+          ctx.fillStyle = pal.deepCore;
+          ctx.fill();
+
+          // Tiny wet meniscus glint on the bulbous drip head
+          if (pal.wetness > 0.18) {
+            ctx.beginPath();
+            ctx.arc(prevU - hr * 0.24, d.v + hr * 0.42, Math.max(0.42, hr * 0.26), 0, Math.PI * 2);
+            ctx.fillStyle = pal.glint;
+            ctx.fill();
+          }
+
+          // Wall-base horizontal meniscus crease where drip pools at the sidewalk seam
+          if (d.pooled) {
+            ctx.beginPath();
+            ctx.ellipse(prevU, 0.9, hr * 2.6, Math.max(0.9, hr * 0.65), 0, 0, Math.PI * 2);
+            ctx.fillStyle = pal.deepCore;
+            ctx.fill();
+          }
+        }
+      }
+    } finally {
+      ctx.restore();
+    }
+    return true;
+  }
+
   return {
     OBLIQUE_TILT,
+    BLOOD_KIND_CRIMSON,
+    BLOOD_KIND_ICHOR,
+    BLOOD_KIND_OIL,
+    classifyBloodKind,
+    createBloodFluidField,
+    depositFluidPool,
+    depositFluidDroplets,
+    depositFluidVectors,
+    depositTriangulatedSprayPool,
+    depositWallBaseSeamPool,
+    shadeBloodFluidRect,
+    buildWallBloodSplash,
+    stepWallBloodDrips,
+    paintWallBloodSplash,
     FRAGMENT_SOURCE,
     CORPSE_LANDING_STATES,
     axialPostureFrame,
@@ -4836,6 +6107,8 @@ void main() {
     solvePlayerCorpsePose,
     blendPlayerCorpsePoseExtras,
     corpsePartMatchesRegion,
+    BLOOD_P3_DEFAULTS,
+    tracePinchedSpatter,
     deriveBloodPalette,
     buildVolumetricBloodPool,
     paintVolumetricBloodPool,

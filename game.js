@@ -11204,8 +11204,11 @@ viewBottom = camY + height / zoom + shakePad;
   // whoever is crossing.
   if (BIOME_ACTIVE) drawBiomeDecks();
   drawShovelExcavationGround();
-  updateBloodPools();
-  drawBloodChunks();
+  { const t0 = FrameProf.live ? _profNow() : 0;
+    updateBloodPools();
+    const t1 = t0 ? _profNow() : 0;
+    drawBloodChunks();
+    if (t0) { profSub('blood.update', t1 - t0); profSub('blood.draw', _profNow() - t1); } }
   profLap('blood');
 
   if (typeof updateSludges === 'function') updateSludges();
@@ -17911,6 +17914,9 @@ function acquireBloodChunk(key, x0, y0, x1, y1) {
     const uy1 = Math.max(ry1, e.by + e.pg.height);
     const pg = newBloodSurface(ux1 - ux0, uy1 - uy0);
     pg.image(e.pg, e.bx - ux0, e.by - uy0);
+    if (e.fluid && typeof e.fluid.grow === 'function') {
+      e.fluid.grow(e.bx, e.by, ux0, uy0, ux1 - ux0, uy1 - uy0);
+    }
     bloodBytes -= bloodSurfaceBytes(e.pg);
     releaseBloodSurface(e.pg);
     e.pg = pg; e.bx = ux0; e.by = uy0;
@@ -17921,7 +17927,10 @@ function acquireBloodChunk(key, x0, y0, x1, y1) {
   }
 
   const pg = newBloodSurface(rx1 - rx0, ry1 - ry0);
-  e = { pg: pg, bx: rx0, by: ry0 };
+  const fluid = !isBodyLayer(key) && typeof Player3DRefinement === 'object' && Player3DRefinement &&
+    typeof Player3DRefinement.createBloodFluidField === 'function'
+    ? Player3DRefinement.createBloodFluidField(rx1 - rx0, ry1 - ry0) : null;
+  e = { pg: pg, bx: rx0, by: ry0, fluid: fluid };
   bloodChunks[key] = e;
   bloodBytes += bloodSurfaceBytes(pg);
   bloodSurfaces++;
@@ -17986,6 +17995,23 @@ function drawBloodLayer(body) {
         if (wy > viewBottom || wy + e.pg.height < viewTop)  continue;
         image(e.pg, wx, wy);
     }
+    // Fallback live pool draw ONLY if unified fluid height-field is unavailable
+    if (!body && bloodPools.length && typeof Player3DRefinement === 'object' && Player3DRefinement &&
+        typeof Player3DRefinement.depositFluidPool !== 'function' &&
+        typeof Player3DRefinement.paintVolumetricBloodPool === 'function') {
+        for (let i = 0; i < bloodPools.length; i++) {
+            const pool = bloodPools[i];
+            if (!pool || !pool.volumetric) continue;
+            const spread = pool.volumetric.spread || 50;
+            if (pool.x + spread < viewLeft || pool.x - spread > viewRight || pool.y + spread < viewTop || pool.y - spread > viewBottom) continue;
+            const total = pool.poolFrames || bloodPoolFrames(pool.blastBlood);
+            const hold = Number.isFinite(pool.hold) ? pool.hold : (pool.blastBlood ? BLAST_BLOOD_POOL_HOLD_FRAMES : BLOOD_POOL_HOLD_FRAMES);
+            const prog = Math.max(0, Math.min(1, (pool.age - hold) / Math.max(1, total - hold)));
+            if (prog > 0.005) {
+                Player3DRefinement.paintVolumetricBloodPool(window, pool.x, pool.y, pool.volumetric, pool.col, prog);
+            }
+        }
+    }
 }
 
 // Small impact/trail marks share the wildlife ink and the budgeted floor bank.
@@ -18029,6 +18055,9 @@ function stampImpactBlood(x, y, angle, radius, seed, owner = null) {
         }
     }
     depositSmallBlood(x, y, blobs, 34, owner);
+    if (!owner || !(shovelRenderDepth(owner) > 0 || owner.shovelDepthTarget > 0)) {
+        spawnImpactWallBlood(x, y, angle, radius, seed);
+    }
 }
 // A kill adds one directional vector stain; the existing oval pools still grow
 // beneath the corpse. These paths are baked once, rather than kept as a new
@@ -18083,12 +18112,22 @@ function stampGroundBloodVectors(mark) {
     const {x,y,paths,spread,col}=mark;
     const minCX=Math.floor((x-spread)/CHUNK_SIZE),maxCX=Math.floor((x+spread)/CHUNK_SIZE);
     const minCY=Math.floor((y-spread)/CHUNK_SIZE),maxCY=Math.floor((y+spread)/CHUNK_SIZE);
+    const useFluid=typeof Player3DRefinement==='object'&&Player3DRefinement&&
+        typeof Player3DRefinement.depositFluidVectors==='function'&&
+        typeof Player3DRefinement.shadeBloodFluidRect==='function';
+    const ldx=typeof LIGHT_DX==='number'?LIGHT_DX:0.60,ldy=typeof LIGHT_DY==='number'?LIGHT_DY:0.80;
+    const lCtx=bloodLightContext();
     // Paint the same geometry on each crossed canvas. Canvas clipping owns
     // the seam; no new random pattern is rolled on either side of it.
     for(let cx=minCX;cx<=maxCX;cx++)for(let cy=minCY;cy<=maxCY;cy++){
         const rx=x-cx*CHUNK_SIZE,ry=y-cy*CHUNK_SIZE;
         const e=acquireBloodChunk(bloodKey(cx,cy,false),rx-spread,ry-spread,rx+spread,ry+spread);
-        paintKillVectorBlood(e.pg,rx-e.bx,ry-e.by,paths,col);
+        if(useFluid&&e.fluid){
+            const dirty=Player3DRefinement.depositFluidVectors(e.fluid,rx-e.bx,ry-e.by,paths,col);
+            if(dirty&&dirty.valid)Player3DRefinement.shadeBloodFluidRect(e.pg,e.fluid,dirty.x0,dirty.y0,dirty.x1,dirty.y1,ldx,ldy,lCtx);
+        }else{
+            paintKillVectorBlood(e.pg,rx-e.bx,ry-e.by,paths,col);
+        }
     }
 }
 // A surviving sword contact flings a small curved fan beyond the victim.
@@ -18320,9 +18359,13 @@ function spawnCorpseWallImpactBlood(c, contact) {
         const top=Math.max(2,up-rnd()*rise*.2),bottom=Math.max(.6,top-(4+rnd()*rise*.5));
         blobs.push({u:(rnd()-.5)*27,v:(top+bottom)*.5,w:1.4+rnd()*1.7,h:top-bottom+1});
     }
+    const splash = typeof Player3DRefinement === 'object' && Player3DRefinement &&
+        typeof Player3DRefinement.buildWallBloodSplash === 'function'
+        ? Player3DRefinement.buildWallBloodSplash(seed, rise, col, { intensity: 1.05 }) : null;
+    const tx = faceY ? ca : -sa, ty = faceY ? sa : ca;
     const key=wallBloodKey(b),marks=wallBloodMarks.get(key)||[];
     if (!wallBloodMarks.has(key)) wallBloodMarks.set(key,marks);
-    marks.push({x,y,nx,ny,faceX,faceY,along:faceX?localY:localX,col,blobs,serial:_wallBloodSerial});wallBloodCount++;
+    marks.push({x,y,nx,ny,tx,ty,faceX,faceY,along:faceX?localY:localX,col,blobs,splash,serial:_wallBloodSerial});wallBloodCount++;
     while(marks.length>WALL_BLOOD_FACE_MAX){marks.shift();wallBloodCount--;}
     pruneWallBlood(wallBloodMarks,WALL_BLOOD_BANK_MAX);
     // The vector bank has a separate global ceiling; a long campaign cannot
@@ -18383,8 +18426,13 @@ function drawBuildingWallBlood(b) {
         push();translate(m.x,m.y);applyMatrix(tx,ty,ux,uy,0,0);
         const ctx=drawingContext;
         ctx.save();ctx.beginPath();ctx.rect(u0,.5,u1-u0,rise-1);ctx.clip();
-        noStroke();fill(...m.col);
-        for(const blob of m.blobs)ellipse(blob.u,blob.v,blob.w,blob.h);
+        if (m.splash && typeof Player3DRefinement === 'object' && Player3DRefinement &&
+            typeof Player3DRefinement.paintWallBloodSplash === 'function') {
+            Player3DRefinement.paintWallBloodSplash(ctx, m.splash, m.col, rise, bloodLightContext());
+        } else {
+            noStroke();fill(...m.col);
+            for(const blob of m.blobs)ellipse(blob.u,blob.v,blob.w,blob.h);
+        }
         ctx.restore();pop();
     }
 }
@@ -18422,9 +18470,160 @@ function buildGameVolumetricBlood(x, y, opts = {}) {
     });
 }
 
-function stampVolumetricBloodPool(x, y, poolData, col, progress = 1) {
-    if (!poolData || typeof Player3DRefinement !== 'object' || !Player3DRefinement || typeof Player3DRefinement.paintVolumetricBloodPool !== 'function') return false;
-    const spread = Math.max(24, poolData.spread || 60);
+// Every fluid shade is a pixel read and write on a blood chunk
+// (shadeBloodFluidRect: getImageData, putImageData) -- timed wherever it runs
+// (a pool growing, a bullet's impact, a wall drip landing) as blood.shade.
+if (typeof Player3DRefinement === 'object' && Player3DRefinement &&
+    typeof Player3DRefinement.shadeBloodFluidRect === 'function' && !Player3DRefinement._shadeTimed) {
+  const shade = Player3DRefinement.shadeBloodFluidRect;
+  Player3DRefinement.shadeBloodFluidRect = function () {
+    if (!FrameProf.live) return shade.apply(this, arguments);
+    const t0 = _profNow();
+    try { return shade.apply(this, arguments); } finally { profSub('blood.shade', _profNow() - t0); }
+  };
+  Player3DRefinement._shadeTimed = true;
+}
+const _bloodLightCtxScratch = { contrast: 0.78, sunWeight: 0.75, localWeight: 0.0 };
+function bloodLightContext() {
+    let contrast = 0.78, sunW = 0.75;
+    if (typeof currentLevel === 'number' && currentLevel === 2) {
+        contrast = 0.24; sunW = 0.12;
+    } else if (typeof dayTime === 'number' && Number.isFinite(dayTime)) {
+        const daylight = Math.max(0, Math.sin(dayTime));
+        contrast = 0.20 + daylight * 0.65;
+        sunW = daylight;
+    }
+    _bloodLightCtxScratch.contrast = contrast;
+    _bloodLightCtxScratch.sunWeight = sunW;
+    _bloodLightCtxScratch.localWeight = 0.0;
+    return _bloodLightCtxScratch;
+}
+
+// Analytical O(1) sidewalk curb-edge detector for 90-degree curb bends on the 1200-unit city grid
+const _curbEdgeScratch = { edgeX: 0, edgeY: 0, nx: 0, ny: 0, curbHeight: 7 };
+const _curbLocalScratch = { edgeX: 0, edgeY: 0, nx: 0, ny: 0, curbHeight: 7 };
+function detectCityCurbEdge(x, y, radius) {
+    if (typeof currentLevel !== 'number' || (currentLevel !== 1 && currentLevel !== 2 && currentLevel !== 3)) return null;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const grid = 1200;
+    const bX = Math.floor(x / grid);
+    const bY = Math.floor(y / grid);
+    const lim = currentLevel === 1 ? 3 : 1;
+    if (bX < -lim || bX > lim || bY < -lim || bY > lim) return null;
+    const startX = bX * grid + 120;
+    const startY = bY * grid + 120;
+    const endX = startX + 960;
+    const endY = startY + 960;
+    // Must originate on the elevated block/sidewalk (inside [startX, endX] x [startY, endY])
+    if (x < startX || x > endX || y < startY || y > endY) return null;
+    const r = Math.max(12, Number(radius) || 26);
+    const dN = y - startY;
+    const dS = endY - y;
+    const dW = x - startX;
+    const dE = endX - x;
+    const minD = Math.min(dN, dS, dW, dE);
+    // Sidewalk width is 45; only bend if pool is on the sidewalk ring and can reach the curb lip
+    if (minD > Math.min(45, r + 6)) return null;
+    if (minD === dN) {
+        _curbEdgeScratch.edgeX = x; _curbEdgeScratch.edgeY = startY;
+        _curbEdgeScratch.nx = 0; _curbEdgeScratch.ny = -1;
+    } else if (minD === dS) {
+        _curbEdgeScratch.edgeX = x; _curbEdgeScratch.edgeY = endY;
+        _curbEdgeScratch.nx = 0; _curbEdgeScratch.ny = 1;
+    } else if (minD === dW) {
+        _curbEdgeScratch.edgeX = startX; _curbEdgeScratch.edgeY = y;
+        _curbEdgeScratch.nx = -1; _curbEdgeScratch.ny = 0;
+    } else {
+        _curbEdgeScratch.edgeX = endX; _curbEdgeScratch.edgeY = y;
+        _curbEdgeScratch.nx = 1; _curbEdgeScratch.ny = 0;
+    }
+    _curbEdgeScratch.curbHeight = 7;
+    return _curbEdgeScratch;
+}
+
+function stampWallBaseSeamBlood(x, y, tx, ty, nx, ny, vol, col) {
+    if (typeof Player3DRefinement !== 'object' || !Player3DRefinement ||
+        typeof Player3DRefinement.depositWallBaseSeamPool !== 'function' ||
+        typeof Player3DRefinement.shadeBloodFluidRect !== 'function') return false;
+    const spread = 24;
+    const minCX = Math.floor((x - spread) / CHUNK_SIZE), maxCX = Math.floor((x + spread) / CHUNK_SIZE);
+    const minCY = Math.floor((y - spread) / CHUNK_SIZE), maxCY = Math.floor((y + spread) / CHUNK_SIZE);
+    const ldx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.60;
+    const ldy = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.80;
+    const lCtx = bloodLightContext();
+    for (let cx = minCX; cx <= maxCX; cx++) {
+        for (let cy = minCY; cy <= maxCY; cy++) {
+            const relX = x - cx * CHUNK_SIZE, relY = y - cy * CHUNK_SIZE;
+            const e = acquireBloodChunk(bloodKey(cx, cy, false), relX - spread, relY - spread, relX + spread, relY + spread);
+            if (!e.fluid) continue;
+            const dirty = Player3DRefinement.depositWallBaseSeamPool(e.fluid, relX - e.bx, relY - e.by, tx, ty, nx, ny, vol, col);
+            if (dirty && dirty.valid) {
+                Player3DRefinement.shadeBloodFluidRect(e.pg, e.fluid, dirty.x0, dirty.y0, dirty.x1, dirty.y1, ldx, ldy, lCtx);
+            }
+        }
+    }
+    return true;
+}
+
+function spawnImpactWallBlood(x, y, angle, radius, seed) {
+    if (typeof activeBuildings === 'undefined' || !activeBuildings || !activeBuildings.length) return;
+    if (typeof Player3DRefinement !== 'object' || !Player3DRefinement ||
+        typeof Player3DRefinement.buildWallBloodSplash !== 'function') return;
+    const reach = Math.min(44, Math.max(22, (Number(radius) || 20) * 1.4));
+    const pxW = x + Math.cos(angle || 0) * (reach * 0.55);
+    const pyW = y + Math.sin(angle || 0) * (reach * 0.55);
+    let best = null;
+    for (let i = 0; i < activeBuildings.length; i++) {
+        const b = activeBuildings[i];
+        if (!corpseBloodWall(b)) continue;
+        const frame = wallBloodFrame(b), ca = frame.ca, sa = frame.sa;
+        const px = (pxW - b.x) * ca + (pyW - b.y) * sa;
+        const py = -(pxW - b.x) * sa + (pyW - b.y) * ca;
+        const lx = Math.max(-b.w / 2, Math.min(b.w / 2, px));
+        const ly = Math.max(-b.h / 2, Math.min(b.h / 2, py));
+        const dx = px - lx, dy = py - ly;
+        const d = Math.hypot(dx, dy);
+        if (d > reach || d < 0.01) continue;
+        if (!best || d < best.d) {
+            const faceX = Math.abs(dx) >= Math.abs(dy) ? Math.sign(dx) : 0;
+            const faceY = faceX ? 0 : Math.sign(dy);
+            best = {
+                b, d, faceX, faceY, ca, sa, lx, ly,
+                x: b.x + lx * ca - ly * sa,
+                y: b.y + lx * sa + ly * ca,
+                nx: faceX * ca - faceY * sa,
+                ny: faceX * sa + faceY * ca,
+            };
+        }
+    }
+    if (!best || (best.b.isGovFortress && inOpenGateway(best.b, best.x))) return;
+    const projection = corpseWallProjection(best.b), rise = projection.rise;
+    const col = [108, 10, 16, 224];
+    const splash = Player3DRefinement.buildWallBloodSplash(seed ^ (++_wallBloodSerial), rise, col, { intensity: 0.72 });
+    const tx = best.faceY ? best.ca : -best.sa, ty = best.faceY ? best.sa : best.ca;
+    const key = wallBloodKey(best.b), marks = wallBloodMarks.get(key) || [];
+    if (!wallBloodMarks.has(key)) wallBloodMarks.set(key, marks);
+    marks.push({
+        x: best.x, y: best.y, nx: best.nx, ny: best.ny, tx, ty,
+        faceX: best.faceX, faceY: best.faceY,
+        along: best.faceX ? best.ly : best.lx,
+        col, blobs: [], splash, serial: _wallBloodSerial,
+    });
+    wallBloodCount++;
+    while (marks.length > WALL_BLOOD_FACE_MAX) { marks.shift(); wallBloodCount--; }
+    pruneWallBlood(wallBloodMarks, WALL_BLOOD_BANK_MAX);
+}
+
+function stampVolumetricBloodPool(x, y, poolData, col, progress = 1, prevProgress = 0) {
+    if (!poolData || typeof Player3DRefinement !== 'object' || !Player3DRefinement) return false;
+    const useFluid = typeof Player3DRefinement.depositFluidPool === 'function' &&
+        typeof Player3DRefinement.shadeBloodFluidRect === 'function';
+    if (!useFluid && typeof Player3DRefinement.paintVolumetricBloodPool !== 'function') return false;
+    const spread = Math.max(28, (poolData.spread || 60) + 18);
+    const curbWorld = useFluid ? detectCityCurbEdge(x, y, poolData.baseRadius || 24) : null;
+    const ldx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.60;
+    const ldy = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.80;
+    const lCtx = bloodLightContext();
     const minCX = Math.floor((x - spread) / CHUNK_SIZE), maxCX = Math.floor((x + spread) / CHUNK_SIZE);
     const minCY = Math.floor((y - spread) / CHUNK_SIZE), maxCY = Math.floor((y + spread) / CHUNK_SIZE);
     for (let cx = minCX; cx <= maxCX; cx++) {
@@ -18433,10 +18632,102 @@ function stampVolumetricBloodPool(x, y, poolData, col, progress = 1) {
             const relX = x - cx * CHUNK_SIZE;
             const relY = y - cy * CHUNK_SIZE;
             const e = acquireBloodChunk(key, relX - spread, relY - spread, relX + spread, relY + spread);
-            Player3DRefinement.paintVolumetricBloodPool(e.pg, relX - e.bx, relY - e.by, poolData, col, progress);
+            if (useFluid && e.fluid) {
+                let curbLocal = null;
+                if (curbWorld) {
+                    _curbLocalScratch.edgeX = curbWorld.edgeX - cx * CHUNK_SIZE - e.bx;
+                    _curbLocalScratch.edgeY = curbWorld.edgeY - cy * CHUNK_SIZE - e.by;
+                    _curbLocalScratch.nx = curbWorld.nx;
+                    _curbLocalScratch.ny = curbWorld.ny;
+                    _curbLocalScratch.curbHeight = curbWorld.curbHeight;
+                    curbLocal = _curbLocalScratch;
+                }
+                const dirty = Player3DRefinement.depositFluidPool(
+                    e.fluid, relX - e.bx, relY - e.by, poolData, col, progress, prevProgress, curbLocal
+                );
+                if (dirty && dirty.valid) {
+                    Player3DRefinement.shadeBloodFluidRect(e.pg, e.fluid, dirty.x0, dirty.y0, dirty.x1, dirty.y1, ldx, ldy, lCtx);
+                }
+            } else {
+                Player3DRefinement.paintVolumetricBloodPool(e.pg, relX - e.bx, relY - e.by, poolData, col, progress);
+            }
         }
     }
     return true;
+}
+
+// Pre-allocated scratch pool for triangulated multi-hole spray drop points (zero per-frame GC)
+const _triSprayLocalPts = [];
+function stampTriangulatedSprayPool(worldPoints, col, progress = 1, prevProgress = 0, seed = 1) {
+    if (!Array.isArray(worldPoints) || worldPoints.length < 2) return false;
+    if (typeof Player3DRefinement !== 'object' || !Player3DRefinement ||
+        typeof Player3DRefinement.depositTriangulatedSprayPool !== 'function' ||
+        typeof Player3DRefinement.shadeBloodFluidRect !== 'function') return false;
+    let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9, cxSum = 0, cySum = 0, maxR = 10;
+    const n = worldPoints.length;
+    for (let i = 0; i < n; i++) {
+        const pt = worldPoints[i];
+        const r = Math.max(6, Number(pt.r) || 10);
+        if (r > maxR) maxR = r;
+        if (pt.x - r < minX) minX = pt.x - r;
+        if (pt.x + r > maxX) maxX = pt.x + r;
+        if (pt.y - r < minY) minY = pt.y - r;
+        if (pt.y + r > maxY) maxY = pt.y + r;
+        cxSum += pt.x; cySum += pt.y;
+    }
+    const pad = maxR * 0.55 + 14;
+    const centroidX = cxSum / n, centroidY = cySum / n;
+    const curbWorld = detectCityCurbEdge(centroidX, centroidY, Math.max(maxR, Math.hypot(maxX - minX, maxY - minY) * 0.5));
+    const ldx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.60;
+    const ldy = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.80;
+    const lCtx = bloodLightContext();
+    const minCX = Math.floor((minX - pad) / CHUNK_SIZE), maxCX = Math.floor((maxX + pad) / CHUNK_SIZE);
+    const minCY = Math.floor((minY - pad) / CHUNK_SIZE), maxCY = Math.floor((maxY + pad) / CHUNK_SIZE);
+    while (_triSprayLocalPts.length < n) _triSprayLocalPts.push({ x: 0, y: 0, r: 10 });
+    _triSprayLocalPts.length = n;
+    for (let cx = minCX; cx <= maxCX; cx++) {
+        for (let cy = minCY; cy <= maxCY; cy++) {
+            const key = bloodKey(cx, cy, false);
+            const relMinX = minX - cx * CHUNK_SIZE, relMaxX = maxX - cx * CHUNK_SIZE;
+            const relMinY = minY - cy * CHUNK_SIZE, relMaxY = maxY - cy * CHUNK_SIZE;
+            const e = acquireBloodChunk(key, relMinX - pad, relMinY - pad, relMaxX + pad, relMaxY + pad);
+            if (!e.fluid) continue;
+            for (let i = 0; i < n; i++) {
+                const pt = worldPoints[i], dst = _triSprayLocalPts[i];
+                dst.x = pt.x - cx * CHUNK_SIZE - e.bx;
+                dst.y = pt.y - cy * CHUNK_SIZE - e.by;
+                dst.r = pt.r || 10;
+            }
+            let curbLocal = null;
+            if (curbWorld) {
+                _curbLocalScratch.edgeX = curbWorld.edgeX - cx * CHUNK_SIZE - e.bx;
+                _curbLocalScratch.edgeY = curbWorld.edgeY - cy * CHUNK_SIZE - e.by;
+                _curbLocalScratch.nx = curbWorld.nx;
+                _curbLocalScratch.ny = curbWorld.ny;
+                _curbLocalScratch.curbHeight = curbWorld.curbHeight;
+                curbLocal = _curbLocalScratch;
+            }
+            const dirty = Player3DRefinement.depositTriangulatedSprayPool(
+                e.fluid, _triSprayLocalPts, col, progress, prevProgress, seed, curbLocal
+            );
+            if (dirty && dirty.valid) {
+                Player3DRefinement.shadeBloodFluidRect(e.pg, e.fluid, dirty.x0, dirty.y0, dirty.x1, dirty.y1, ldx, ldy, lCtx);
+            }
+        }
+    }
+    return true;
+}
+
+// Small static droplet mark for landed gibs (never spawns a dynamic growing puddle)
+function stampStaticGibBlood(x, y, col) {
+    const seed = ((Math.imul((x * 16) | 0, 0x9e3779b9) ^ Math.imul((y * 16) | 0, 0x85ebca6b)) >>> 0) || 1;
+    let blobs;
+    if (typeof Player3DRefinement === 'object' && Player3DRefinement && typeof Player3DRefinement.buildOrganicBloodDroplets === 'function') {
+        blobs = Player3DRefinement.buildOrganicBloodDroplets((seed & 63) * 0.1, 7, seed, 3);
+    } else {
+        blobs = [{ ox: 0, oy: 0, sz: 4.5 }, { ox: 3, oy: -2, sz: 2.8 }, { ox: -2.5, oy: 2.5, sz: 2.4 }];
+    }
+    stampGroundBlobs(x, y, blobs, col || color(108, 10, 16, 220), 18, false);
 }
 
 function drawCorpseVolumetricPool(r, c, ox, oy, baseRadius, aspect = 0.72, col = null) {
@@ -18447,7 +18738,7 @@ function drawCorpseVolumetricPool(r, c, ox, oy, baseRadius, aspect = 0.72, col =
             const seed = (typeof Player3DRefinement.ensurePlayerCorpseSeed === 'function' ? Player3DRefinement.ensurePlayerCorpseSeed(c) : 1) ^ 0x71c3a5;
             c._corpseBloodPool = buildGameVolumetricBlood(c.x || 0, c.y || 0, {
                 seed,
-                baseRadius: Math.max(12, baseRadius || 21),
+                baseRadius: Math.min(20, Math.max(10, (baseRadius || 18) * 0.78)),
                 aspect: aspect || 0.72,
                 angle: 0,
                 canyonHint: c._canyonZ,
@@ -18487,7 +18778,7 @@ function spawnSplatter(x, y, t = "HIDDEN", col = null, owner = null, timing = nu
         const hitAng = owner && Number.isFinite(owner.bA) ? owner.bA :
             (owner && owner.fallHit && Number.isFinite(owner.fallHit.angle) ? owner.fallHit.angle : undefined);
         volumetric = buildGameVolumetricBlood(x, y, {
-            baseRadius: blastBlood ? random(24, 34) : random(18, 28),
+            baseRadius: blastBlood ? random(16, 23) : random(12, 18),
             angle: hitAng,
             canyonHint: owner && owner._canyonZ,
         });
@@ -18505,15 +18796,31 @@ function spawnSplatter(x, y, t = "HIDDEN", col = null, owner = null, timing = nu
         return;
     }
     if(t!=="SCORCH"){
-        if (volumetric) {
-            bloodPools.push({x,y,col:finalCol,volumetric,stage:0,hold,poolFrames,age:0,blastBlood});
-        } else {
-            blobs.sort((a,b)=>a.ox*a.ox+a.oy*a.oy-b.ox*b.ox-b.oy*b.oy);
-            for(let i=0;i<blobs.length;i++){
-                blobs[i].delay=hold+Math.floor(i*(poolFrames-hold-blobFrames)/Math.max(1,blobs.length-1));
-                blobs[i].stage=0;
+        // Dynamic growing puddles are restricted to continuous blood spray drop points
+        // (wall spray drip puddles are deposited separately via stepWallBloodDrips).
+        if (timing === 'SPRAY_DROP') {
+            const sprayHold = 4;
+            const sprayFrames = Math.max(96, Math.min(220, poolFrames));
+            if (volumetric) {
+                bloodPools.push({x,y,col:finalCol,volumetric,stage:0,hold:sprayHold,poolFrames:sprayFrames,age:0,blastBlood:false,source:'SPRAY_DROP'});
+            } else {
+                blobs.sort((a,b)=>a.ox*a.ox+a.oy*a.oy-b.ox*b.ox-b.oy*b.oy);
+                for(let i=0;i<blobs.length;i++){
+                    blobs[i].delay=sprayHold+Math.floor(i*(sprayFrames-sprayHold-blobFrames)/Math.max(1,blobs.length-1));
+                    blobs[i].stage=0;
+                }
+                bloodPools.push({x,y,col:finalCol,blobs,age:0,blastBlood:false,source:'SPRAY_DROP'});
             }
-            bloodPools.push({x,y,col:finalCol,blobs,age:0,blastBlood});
+        } else {
+            // Non-spray impacts leave a static organic spatter without spawning a dynamic puddle
+            const seed = ((Math.imul((x * 16) | 0, 0x9e3779b9) ^ Math.imul((y * 16) | 0, 0x85ebca6b) ^ frameCount) >>> 0) || 1;
+            const hitAng = owner && Number.isFinite(owner.bA) ? owner.bA :
+                (owner && owner.fallHit && Number.isFinite(owner.fallHit.angle) ? owner.fallHit.angle : (seed & 63) * 0.1);
+            const staticBlobs = (typeof Player3DRefinement === 'object' && Player3DRefinement &&
+                typeof Player3DRefinement.buildOrganicBloodDroplets === 'function')
+                ? Player3DRefinement.buildOrganicBloodDroplets(hitAng, blastBlood ? 18 : 11, seed, blastBlood ? 7 : 4)
+                : [{ ox: 0, oy: 0, sz: blastBlood ? 9 : 6 }, { ox: 4, oy: -3, sz: 4 }, { ox: -4, oy: 3, sz: 3.5 }];
+            stampGroundBlobs(x, y, staticBlobs, finalCol, blastBlood ? 36 : 24, false);
         }
     }else stampGroundBlobs(x,y,blobs,color(15,15,15,220),maxSpread,true);
 }
@@ -18555,6 +18862,20 @@ function updateBloodPools() {
     for(let i=bloodPools.length-1;i>=0;i--){
         const pool=bloodPools[i];
         pool.age++;
+        if(pool.triPoints&&pool.triPoints.length>=2){
+            const total=pool.poolFrames||160;
+            const hold=Number.isFinite(pool.hold)?pool.hold:4;
+            const prog=Math.max(0,Math.min(1,(pool.age-hold)/Math.max(1,total-hold)));
+            const prevProg=Number.isFinite(pool.bakedProg)?pool.bakedProg:0;
+            if(prog>prevProg+0.045||pool.age>=total){
+                stampTriangulatedSprayPool(pool.triPoints,pool.col,pool.age>=total?1:prog,prevProg,pool.seed||1);
+                pool.bakedProg=pool.age>=total?1:prog;
+            }
+            if(pool.age>=total){
+                bloodPools.splice(i,1);
+            }
+            continue;
+        }
         // Upgrade wildlife or legacy blob pools into organic volumetric pools lazily
         if(!pool.volumetric&&pool.blobs&&pool.blobs.length&&typeof Player3DRefinement==='object'&&Player3DRefinement&&typeof Player3DRefinement.buildVolumetricBloodPool==='function'){
             let maxR=14;
@@ -18568,13 +18889,15 @@ function updateBloodPools() {
             const total=pool.poolFrames||bloodPoolFrames(pool.blastBlood);
             const hold=Number.isFinite(pool.hold)?pool.hold:(pool.blastBlood?BLAST_BLOOD_POOL_HOLD_FRAMES:BLOOD_POOL_HOLD_FRAMES);
             const prog=Math.max(0,Math.min(1,(pool.age-hold)/Math.max(1,total-hold)));
-            const steps=8;
-            const targetStage=prog<=0?0:Math.min(steps,Math.ceil(prog*steps));
-            if(targetStage>(pool.stage||0)){
-                pool.stage=targetStage;
-                stampVolumetricBloodPool(pool.x,pool.y,pool.volumetric,pool.col,targetStage/steps);
+            const prevProg=Number.isFinite(pool.bakedProg)?pool.bakedProg:0;
+            // Telescoping fluid-field coalescence: smoothly advance into chunk height-field every few frames
+            if(prog>prevProg+0.045||pool.age>=total){
+                stampVolumetricBloodPool(pool.x,pool.y,pool.volumetric,pool.col,pool.age>=total?1:prog,prevProg);
+                pool.bakedProg=pool.age>=total?1:prog;
             }
-            if(pool.age>=total)bloodPools.splice(i,1);
+            if(pool.age>=total){
+                bloodPools.splice(i,1);
+            }
             continue;
         }
         const brushes=[],blobFrames=pool.blastBlood?BLAST_BLOOD_POOL_BLOB_FRAMES:BLOOD_POOL_BLOB_FRAMES;
@@ -18584,6 +18907,30 @@ function updateBloodPools() {
         }
         if(brushes.length)stampGroundBlobs(pool.x,pool.y,brushes,pool.col,70);
         if(pool.age>=bloodPoolFrames(pool.blastBlood))bloodPools.splice(i,1);
+    }
+    // Step physics-driven wall gravity drips and deposit base-seam meniscus pools on floor contact
+    if(wallBloodMarks.size&&typeof Player3DRefinement==='object'&&Player3DRefinement&&
+       typeof Player3DRefinement.stepWallBloodDrips==='function'){
+        const dtSec=Math.min(0.05,(typeof deltaTime==='number'&&Number.isFinite(deltaTime)?deltaTime:16.67)*0.001);
+        for(const marks of wallBloodMarks.values()){
+            for(let j=0;j<marks.length;j++){
+                const m=marks[j];
+                if(!m.splash||!m.splash.hasActiveDrips)continue;
+                const deposits=Player3DRefinement.stepWallBloodDrips(m.splash,dtSec);
+                if(deposits&&deposits.length){
+                    const tx=Number.isFinite(m.tx)?m.tx:-m.ny;
+                    const ty=Number.isFinite(m.ty)?m.ty:m.nx;
+                    for(let k=0;k<deposits.length;k++){
+                        const dep=deposits[k];
+                        stampWallBaseSeamBlood(
+                            m.x+tx*dep.u+m.nx*1.5,
+                            m.y+ty*dep.u+m.ny*1.5,
+                            tx,ty,m.nx,m.ny,dep.vol,m.col
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -18604,7 +18951,13 @@ function stampGroundBlobs(x,y,blobs,col,maxSpread,isScorch=false) {
                                              relX + maxSpread, relY + maxSpread);
             const pg = e.pg;
 
-            if (useDroplets) {
+            if (useDroplets && e.fluid && typeof Player3DRefinement.depositFluidDroplets === 'function' &&
+                typeof Player3DRefinement.shadeBloodFluidRect === 'function') {
+                const dirty = Player3DRefinement.depositFluidDroplets(e.fluid, relX - e.bx, relY - e.by, blobs, col);
+                if (dirty && dirty.valid) {
+                    Player3DRefinement.shadeBloodFluidRect(pg, e.fluid, dirty.x0, dirty.y0, dirty.x1, dirty.y1, ldx, ldy, bloodLightContext());
+                }
+            } else if (useDroplets) {
                 Player3DRefinement.paintBloodDroplets(pg, relX - e.bx, relY - e.by, blobs, col, ldx, ldy);
             } else {
                 pg.fill(col);
@@ -20638,9 +20991,91 @@ function drawFatalWound(c,r) {
     r.fill(...col);r.ellipse(p.x,p.y,w.sz*p.scale,w.sz*p.scale);
   }r.pop();
 }
+// A fatal spray's drop points: where its stream lands, stopped at a wall face,
+// and the one puddle they make (Gemini blood pass, "Puddles complete").
+function _clampSprayDropToWalls(ox, oy, dx, dy) {
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1 || typeof activeBuildings === 'undefined' || !activeBuildings || !activeBuildings.length) {
+    return { x: ox + dx, y: oy + dy };
+  }
+  // Short 3-step ray sample so a spray drop point stops cleanly at a wall face
+  const steps = 3;
+  let lastX = ox, lastY = oy;
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps;
+    const tx = ox + dx * t, ty = oy + dy * t;
+    let blocked = false;
+    for (let i = 0; i < activeBuildings.length; i++) {
+      const b = activeBuildings[i];
+      if (!b || b.isGrassLot || b.isParkingLot || b.isPond || b.isRiver || b.isDeck || b.isRoad) continue;
+      if (Math.abs(tx - b.x) < b.w * 0.5 && Math.abs(ty - b.y) < b.h * 0.5) { blocked = true; break; }
+    }
+    if (blocked) return { x: lastX, y: lastY };
+    lastX = tx; lastY = ty;
+  }
+  return { x: lastX, y: lastY };
+}
+
+function spawnFatalSprayDropPuddle(c, col) {
+  const s = c.fatalSpray;
+  if (!s || s._dropPoolSpawned) return;
+  s._dropPoolSpawned = true;
+  c._sprayDropPoolSpawned = true;
+  const sites = s.cuts || s.wounds;
+  if (!sites || !sites.length) return;
+  const dropPoints = [];
+  // Matches WOUND_BLOOD geometric flight sum(0.85^k, k=0..15) * avgSpeed (~18..22 world units)
+  const dropDist = sites.length > 1 ? 19 : 21;
+  for (let i = 0; i < sites.length; i++) {
+    const w = sites[i];
+    const p = s.cuts ? swordCutPoint(c, w) : fatalWoundPoint(c, w);
+    if (!p) continue;
+    const baseA = s.cuts ? p.angle
+      : (s.wounds.length > 1 ? p.frameAngle : p.angle) + (s.directions ? s.directions[i] : 0);
+    const landed = _clampSprayDropToWalls(p.x, p.y, Math.cos(baseA) * dropDist, Math.sin(baseA) * dropDist);
+    dropPoints.push({ x: landed.x, y: landed.y, r: sites.length > 1 ? 10.5 : 13.5, angle: baseA });
+  }
+  if (!dropPoints.length) return;
+  if (dropPoints.length >= 2) {
+    // Triangulate multiple continuous blood spray drop points (auto-fire / multi-hole deaths) into ONE unified puddle
+    let cx = 0, cy = 0;
+    for (let i = 0; i < dropPoints.length; i++) { cx += dropPoints[i].x; cy += dropPoints[i].y; }
+    cx /= dropPoints.length; cy /= dropPoints.length;
+    bloodPools.push({
+      x: cx, y: cy, col: col || color(108, 10, 16, 226),
+      triPoints: dropPoints, seed: s.seed || 1,
+      hold: 4, poolFrames: Math.max(115, s.left + 30),
+      age: 0, blastBlood: false, source: 'SPRAY_DROP'
+    });
+  } else {
+    // Single continuous blood spray drop point (e.g. standard pistol headshot #1/#2/#3) -> ONE dynamic puddle
+    const dp = dropPoints[0];
+    const volumetric = buildGameVolumetricBlood(dp.x, dp.y, {
+      baseRadius: dp.r,
+      angle: dp.angle,
+      seed: s.seed || 1,
+      canyonHint: c && c._canyonZ,
+    });
+    if (volumetric) {
+      bloodPools.push({
+        x: dp.x, y: dp.y, col: col || color(108, 10, 16, 226),
+        volumetric, stage: 0, hold: 4, poolFrames: Math.max(105, s.left + 24),
+        age: 0, blastBlood: false, source: 'SPRAY_DROP'
+      });
+    } else {
+      spawnSplatter(dp.x, dp.y, "BLOOD", col, c, "SPRAY_DROP");
+    }
+  }
+}
+
 function advanceFatalSpray(c) {
   const s=c.fatalSpray;if(!s||s.left<=0)return;
   const age=FATAL_SPRAY_FRAMES-s.left;s.left--;
+  // The spray's own drop points make the one puddle it leaves, ten frames in.
+  if(age===10&&!s._dropPoolSpawned){
+    const dropCol=c.eT==='BUG'||c.eT==='SNAIL'||c.eT==='SNAIL_HYBRID'?color(200,230,40,226):color(108,10,16,226);
+    spawnFatalSprayDropPuddle(c,dropCol);
+  }
   if(age%2!==0)return;
   // A local sequence keeps this added effect from rerolling existing gore,
   // limb or overkill randomness. The pooled particle shares the blood painter.
@@ -22170,14 +22605,15 @@ class Corpse {
     if ((this.dT === 8 || this.dT === 9) && this.bloodTimer > 0) {
         this.bloodTimer--; const head=headWoundPoint(this);let headX=head.x,headY=head.y;
         if (this.bloodTimer % 2 === 0) { let sA = head.angle + random(-0.6, 0.6); emit(headX, headY, 1, bCol, "BLOOD", cos(sA) * random(2, 6), sin(sA) * random(2, 6), this); }
-        if (this.bloodTimer % 20 === 0) { spawnSplatter(headX + random(-15, 15), headY + random(-15, 15), "BLOOD", bCol, this); }
+        // One puddle, where the head's spray lands (it was one every 20 frames, scattered).
+        if (this.bloodTimer === 170 && !this.fatalSpray && !this._sprayDropPoolSpawned) { this._sprayDropPoolSpawned = true; const drop = _clampSprayDropToWalls(headX, headY, cos(head.angle) * 20, sin(head.angle) * 20); spawnSplatter(drop.x, drop.y, "BLOOD", bCol, this, "SPRAY_DROP"); }
     }
     if (this.dT === 5 || this.dT === 9) { 
         for(let b of this.bits) { 
             if (this.stopMotionTimer > 0) { corpsePieceStep(this,b,.93); } else { b.vx = 0; b.vy = 0; b.vr = 0; }
             let isBrainMeat = (this.dT === 9 && b.type === 'meat') || (this.dT === 5 && (b.type === 'heart' || b.type === 'meat' || b.type === 'intestine' || b.type === 'brain'));
             if (frameCount % 3 === 0 && abs(b.vx) > 1 && isBrainMeat && this.stopMotionTimer > 0) emit(this.x + b.x, this.y + b.y, 1, bCol, "BLOOD", 0, 0, this);
-            if (abs(b.vx) < 0.5 && !b.splat) { if (isBrainMeat) spawnSplatter(this.x + b.x, this.y + b.y, "BLOOD", bCol, this); b.splat = true; }
+            if (abs(b.vx) < 0.5 && !b.splat) { if (isBrainMeat) stampStaticGibBlood(this.x + b.x, this.y + b.y, bCol); b.splat = true; }
         } 
         if (this.dT === 5 && this.bloodTimer > 0) {
             this.bloodTimer--; if (this.bloodTimer % 4 === 0 && this.bloodTimer > 100) emit(this.x, this.y, 3, bCol, "GORE", 0, 0, this);

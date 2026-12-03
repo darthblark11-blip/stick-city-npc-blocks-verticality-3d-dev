@@ -1,0 +1,83 @@
+'use strict';
+// The game's own blood code (spawnSplatter, stampImpactBlood, the pools in
+// updateBloodPools, wall splashes and their drips) on level 1, with real
+// canvases behind the blood chunks and the view, saved as a PNG. Runs the
+// current build, or any game.js / player3d-refinement.js pair given:
+//   HEADLESS_NATIVE=1 node tools/headless/blood-scene.js out.png [game.js] [player3d-refinement.js]
+// Needs @napi-rs/canvas resolvable (NODE_PATH) -- it is not a game dependency.
+const fs = require('fs'), path = require('path');
+const { createCanvas } = require('@napi-rs/canvas');
+const { load, stub } = require('./load.js');
+const ROOT = path.resolve(__dirname, '..', '..');
+const OUT = process.argv[2] || 'blood-scene.png';
+const sources = {};
+if (process.argv[3]) sources['game.js'] = fs.readFileSync(process.argv[3], 'utf8');
+if (process.argv[4]) sources['player3d-refinement.js'] = fs.readFileSync(process.argv[4], 'utf8');
+
+const W = 920, H = 560, ZOOM = +(process.env.ZOOM || 1), CX = +(process.env.CX || 1760), CY = +(process.env.CY || 1730);
+const view = createCanvas(W, H), vctx = view.getContext('2d');
+let errors = 0, firstErr = null;
+const css = (c) => {
+  const l = c && c.levels ? c.levels : Array.isArray(c) ? c : [c, c, c, 255];
+  return `rgba(${l[0] | 0},${l[1] | 0},${l[2] | 0},${((l[3] === undefined ? 255 : l[3]) / 255).toFixed(3)})`;
+};
+// The few p5.Graphics calls the blood code makes, on a real canvas.
+function graphics(w, h) {
+  const cv = createCanvas(Math.max(1, w | 0), Math.max(1, h | 0)), ctx = cv.getContext('2d');
+  let fillOn = true;
+  return {
+    canvas: cv, drawingContext: ctx, get width() { return cv.width; }, get height() { return cv.height; },
+    pixelDensity() {}, noStroke() {}, remove() {}, clear() { ctx.clearRect(0, 0, cv.width, cv.height); },
+    image(src, x, y) { ctx.drawImage(src.canvas || src, x, y); },
+    fill(c) { fillOn = true; ctx.fillStyle = css(c); }, noFill() { fillOn = false; },
+    ellipse(x, y, w2, h2 = w2) { if (!fillOn) return; ctx.beginPath(); ctx.ellipse(x, y, Math.abs(w2) / 2, Math.abs(h2) / 2, 0, 0, Math.PI * 2); ctx.fill(); },
+    push() { ctx.save(); }, pop() { ctx.restore(); }, translate(x, y) { ctx.translate(x, y); }, rotate(a) { ctx.rotate(a); },
+  };
+}
+let fillOn = true;
+const globals = {
+  __bloodGraphics: graphics, drawingContext: vctx, millis: () => 0,
+  image: (src, x, y) => vctx.drawImage(src.canvas || src, x, y),
+  push: () => vctx.save(), pop: () => vctx.restore(), translate: (x, y) => vctx.translate(x, y),
+  rotate: (a) => vctx.rotate(a), scale: (x, y = x) => vctx.scale(x, y),
+  fill: (...a) => { fillOn = true; vctx.fillStyle = css(a.length > 1 ? a : a[0]); }, noFill: () => { fillOn = false; },
+  noStroke: () => {}, stroke: () => {}, strokeWeight: () => {},
+  ellipse: (x, y, w2, h2 = w2) => { if (!fillOn) return; vctx.beginPath(); vctx.ellipse(x, y, Math.abs(w2) / 2, Math.abs(h2) / 2, 0, 0, Math.PI * 2); vctx.fill(); },
+  rect: (x, y, w2, h2) => { if (fillOn) vctx.fillRect(x, y, w2, h2); },
+  radians: (d) => d * Math.PI / 180, degrees: (r) => r * 180 / Math.PI,
+};
+const h = load({ seed: 11, sources, globals });
+const r = (c) => h.run(c);
+// Real canvases for the blood surfaces only; everything else keeps the stubs.
+r(`newBloodSurface = function (w, h) { return __bloodGraphics(w, h); }; 'ok'`);
+r(`player = new Character(0, 0, true, 'PLAYER'); player.isPlayer = true; isStoryMode = true; startAtLevel(1);
+   width = ${W}; height = ${H}; zoom = 1; started = true; doTick = true;
+   // A sidewalk two steps from the west curb of block (1,1) (the 1200 grid: x 1320..2280).
+   player.x = 1600; player.y = 1700; camX = 1300; camY = 1450;
+   viewLeft = camX - 300; viewRight = camX + ${W} + 300; viewTop = camY - 300; viewBottom = camY + ${H} + 300;
+   frameCount = 1; deltaTime = 1000 / 60; lastActiveUpdate = -99; updateActiveWorld(); 'ok'`);
+const ev = (code) => { try { r(code); } catch (e) { errors++; if (!firstErr) firstErr = String(e.stack || e).split('\n').slice(0, 4).join(' | '); } };
+// The events: a few gunshot impacts, a sword hit, a death spray's drop puddle,
+// a triangulated multi-wound puddle, a pistol headshot's single puddle, wall splashes.
+ev(`stampImpactBlood(1390, 1560, 0.4, 18, 1111)`);
+ev(`stampImpactBlood(1430, 1600, -0.6, 20, 2222)`);
+ev(`stampImpactBlood(1700, 1820, 2.6, 18, 3333)`);
+ev(`spawnSplatter(1520, 1640, "BLOOD", color(108,10,16,226), null, null)`);
+ev(`spawnSplatter(1338, 1700, "BLOOD", color(108,10,16,226), null, "SPRAY_DROP")`);
+ev(`spawnSplatter(1880, 1600, "BLOOD", color(108,10,16,226), null, "BLAST")`);
+ev(`if (typeof stampTriangulatedSprayPool === 'function') bloodPools.push({ x: 1620, y: 1760, col: color(108,10,16,226), triPoints: [{x:1600,y:1750,r:10.5},{x:1640,y:1745,r:10.5},{x:1622,y:1782,r:10.5}],
+     seed: 77, hold: 4, poolFrames: 150, age: 0, blastBlood: false, source: 'SPRAY_DROP' })`);
+ev(`stampSwordHitBlood(1780, 1680, 0.9, null, color(108,10,16,226), 0.9)`);
+ev(`if (typeof spawnImpactWallBlood === 'function') for (const b of activeBuildings) { if (corpseBloodWall(b) && Math.abs(b.x - 1800) < 700 && Math.abs(b.y - 1700) < 700) { spawnImpactWallBlood(b.x - b.w / 2 - 10, b.y, 0, 22, 4242); spawnImpactWallBlood(b.x, b.y + b.h / 2 + 10, Math.PI / 2, 22, 5252); break; } }`);
+for (let f = 2; f < 380; f++) ev(`frameCount = ${f}; updateBloodPools();`);
+// The view: the ground colour, the floor blood, the walls with their blood.
+vctx.fillStyle = '#3b414c'; vctx.fillRect(0, 0, W, H);
+vctx.save(); vctx.translate(W / 2, H / 2); vctx.scale(ZOOM, ZOOM); vctx.translate(-CX, -CY);
+ev(`drawBloodLayer(false)`);
+ev(`for (const b of activeBuildings) if (b.x > viewLeft - 400 && b.x < viewRight + 400 && b.y > viewTop - 400 && b.y < viewBottom + 400 && wallBloodMarks.has(wallBloodKey(b))) drawBuildingWallBlood(b)`);
+vctx.restore();
+fs.writeFileSync(OUT, view.toBuffer('image/png'));
+console.log(JSON.stringify({ out: OUT, errors, firstErr,
+  chunks: Object.keys(r('bloodChunks')).length, pools: r('bloodPools.length'),
+  fluid: r(`Object.values(bloodChunks).filter(e => e && e.fluid).length`),
+  wallMarks: r(`wallBloodCount`) }));
