@@ -22162,6 +22162,16 @@ class Corpse {
     
   show(r = window) {
     const depthScale = shovelRenderScale(this);
+    // The corpse atlas pass (player3DPrepareCorpseAtlas) runs only the model
+    // body, in the very frame the real draw uses: no fatal-wound spurt, which
+    // emits particles, and no 2D painter.
+    if (_corpseDryRun) {
+      if (depthScale === 1) { drawPlayer3DCorpse(r, this); return; }
+      r.push();
+      try { r.translate(this.x, this.y); r.scale(depthScale); r.translate(-this.x, -this.y); drawPlayer3DCorpse(r, this); }
+      finally { r.pop(); }
+      return;
+    }
     if (depthScale === 1) { this.paint(r); drawFatalWound(this,r); return; }
     r.push();
     try {
@@ -22737,12 +22747,19 @@ function updateCorpses() {
   // painted last -- the first man down stayed on top and everyone who fell
   // after him was buried underneath. Forwards is the natural order: whoever
   // dropped most recently is the one lying on the heap.
+  // The bodies' model draws go through the frame atlas first (see
+  // player3DPrepareCorpseAtlas): one copy out of WebGL for all of them.
+  const atlasBodies = PLAYER3D_CORPSE_ATLAS_ON ? player3DPrepareCorpseAtlas(corpses) : null;
   for (let i = 0; i < corpses.length; i++) {
       const c = corpses[i];
       if (c._bodyStamped) continue;     // pressed into the ground already
       if (!c.wallSit && inView(c.x, c.y, c.blast?blastCorpseReach(c,true):150)) {
         const t0 = FrameProf.live ? _profNow() : 0;
         if (shovelBelowGroundActor(c)) actorShow(c);
+        else if (atlasBodies && atlasBodies.has(c)) {
+          Player3D.expectAtlas = true;
+          try { canyon3dShowActor(c); } finally { Player3D.expectAtlas = false; }
+        }
         else canyon3dShowActor(c);
         if (t0) profSub(c.isStatic ? 'corpse.showSettled' : 'corpse.showFalling', _profNow() - t0);
       }
@@ -28209,6 +28226,66 @@ function player3DPrepareAtlas(actors) {
   }
   A.atlasEnd(typeof frameCount === 'number' ? frameCount : 0);
   if (t0) profSub('atlas.prepare', _profNow() - t0);
+}
+
+
+// THE CORPSES THROUGH THE ATLAS. A body on the ground is drawn part by part,
+// in several model draws (body, head, hat, pieces), and each one copied out
+// of WebGL made the CPU wait for the GPU: a dozen waits a frame in a fight.
+// Here every body about to be drawn runs its own model draw once, ahead, in
+// the frame the real draw will use, with the main canvas's 2D drawing
+// switched off and every model draw caught into an atlas slot. The real draw
+// then finds each one there. Whatever state a body is in -- falling, cut,
+// headless, blown apart -- it runs its own code, so it keeps its own look. A
+// draw that differs renders as it always did. ?p3dcorpseatlas=0 turns it off.
+const PLAYER3D_CORPSE_ATLAS_ON = PLAYER3D_ATLAS_ON && !(typeof location !== 'undefined' && /[?&]p3dcorpseatlas=0\b/.test(location.search || ''));
+let _corpseDryRun = false;
+function corpseDryRunActive() { return _corpseDryRun; }
+const _CORPSE_DRY_SILENT = ['fill', 'stroke', 'fillRect', 'strokeRect', 'clearRect', 'drawImage', 'fillText', 'strokeText', 'putImageData', 'clip'];
+const _corpseDryNoop = function () {};
+const _corpseAtlasSet = new Set();
+function player3DPrepareCorpseAtlas(list) {
+  _corpseAtlasSet.clear();
+  const A = player3DAtlasRenderer();
+  if (!A || !Player3D.ready || typeof drawPlayer3DCorpse !== 'function') return null;
+  const ctx = typeof drawingContext !== 'undefined' ? drawingContext : null;
+  if (!ctx) return null;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    if (!c || c._bodyStamped || c.wallSit || !inView(c.x, c.y, c.blast ? blastCorpseReach(c, true) : 150)) continue;
+    if (shovelBelowGroundActor(c) || !player3DCorpseReady(window, c)) continue;
+    _corpseAtlasSet.add(c);
+  }
+  if (!_corpseAtlasSet.size) return null;
+  const t0 = FrameProf.live ? _profNow() : 0;
+  if (!A.atlasBegin()) { _corpseAtlasSet.clear(); return null; }
+  // The shadow budget is answered as the draw will answer it, not spent
+  // (player3DCanCastShadow), from where this frame's count stands now.
+  _player3DResetFrameBudget();
+  _player3DPrepCasts = _player3DFrameCasts;
+  const saved = [], liveProf = FrameProf.live;
+  // Canvas state a painter may leave set for the 2D painting that follows it,
+  // which the dry run does not reach: put back as it was.
+  const alpha = ctx.globalAlpha, op = ctx.globalCompositeOperation;
+  for (const k of _CORPSE_DRY_SILENT) {
+    saved.push([k, Object.prototype.hasOwnProperty.call(ctx, k), ctx[k]]);
+    try { ctx[k] = _corpseDryNoop; } catch (_) {}
+  }
+  _corpseDryRun = true; A.preparingNow = true; FrameProf.live = false;
+  push();
+  try {
+    for (const c of _corpseAtlasSet) { try { canyon3dShowActor(c); } catch (_) {} }
+  } finally {
+    pop();
+    if (ctx.globalAlpha !== alpha) ctx.globalAlpha = alpha;
+    if (ctx.globalCompositeOperation !== op) ctx.globalCompositeOperation = op;
+    FrameProf.live = liveProf; A.preparingNow = false; _corpseDryRun = false;
+    for (const [k, own, v] of saved) { try { if (own) ctx[k] = v; else delete ctx[k]; } catch (_) {} }
+  }
+  const ok = A.atlasEnd(typeof frameCount === 'number' ? frameCount : 0);
+  if (t0) profSub('atlas.corpses', _profNow() - t0);
+  if (!ok) { _corpseAtlasSet.clear(); return null; }
+  return _corpseAtlasSet;
 }
 
 function player3DCrowdResolutionScale(actor, options) {
@@ -86544,7 +86621,12 @@ void main() {
   function draw(snapshot,targetContext,options) {
     options=options||emptyOptions;
     // During the atlas pass every figure draw is the atlas renderer's.
-    if(atlasLink&&atlasLink.preparingNow)return atlasLink.prepare(snapshot,targetContext,options);
+    // It renders the draw this renderer would: per part when this one is
+    // held off batching (a corpse), batched otherwise.
+    if(atlasLink&&atlasLink.preparingNow){
+      const held=atlasLink.noBatch;atlasLink.noBatch=api.noBatch;
+      try{return atlasLink.prepare(snapshot,targetContext,options);}finally{atlasLink.noBatch=held;}
+    }
     const context=targetContext&&(targetContext.drawingContext||targetContext);
     if(!api.enabled||!snapshot||!Array.isArray(snapshot.parts)||!context||typeof context.drawImage!=='function'||!ensure()) return false;
     if(gl.isContextLost()){lost=true;return false;}
