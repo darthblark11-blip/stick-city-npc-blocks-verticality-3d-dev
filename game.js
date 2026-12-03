@@ -86331,22 +86331,50 @@ void main() {
   const renderCache=new Map(),renderSeen=new Map();
   const cacheWanted=!(typeof location!=='undefined'&&/[?&]p3dcache=0\b/.test(location.search||''));
   stats.renderCacheHits=0;stats.renderCacheStores=0;
+  // The fingerprint is a few hundred numbers a draw, twice a figure a frame
+  // (the atlas pass and the depth pass), so it is kept cheap: a number that
+  // a float32 holds exactly -- every pose matrix, every shade slot -- goes in
+  // as its one 32-bit word, anything else as both words of its double, under
+  // a different tag. A number hashes the same in whatever array it sits, so
+  // the atlas renderer and the main renderer agree. A string goes in as its
+  // own hash, worked out once per string (playerHashStrWords).
   const hashBuf=new Float64Array(1),hashBits=new Uint32Array(hashBuf.buffer);
+  const hashF32=new Float32Array(1),hashW32=new Uint32Array(hashF32.buffer);
+  // A string's two fingerprint words, worked out once per string. Content
+  // only, so every renderer gets the same words for the same string.
+  const hashStrMemo=new Map();
+  function playerHashStrWords(t){
+    t=String(t);let w=hashStrMemo.get(t);if(w)return w;
+    let a=Math.imul(0x811c9dc5^t.length,16777619),b=Math.imul(0x9e3779b9^t.length,0x5bd1e995);
+    for(let i=0;i<t.length;i++){const c=t.charCodeAt(i);a=Math.imul(a^c,16777619);b=Math.imul(b^c,0x5bd1e995);b^=b>>>15;}
+    w=[a|0,b|0];if(hashStrMemo.size<4096)hashStrMemo.set(t,w);return w;
+  }
   let hA=0,hB=0;
   function hashNum(v){
-    hashBuf[0]=+v;const lo=hashBits[0],hi=hashBits[1];
-    hA=Math.imul(hA^lo,16777619);hA=Math.imul(hA^hi,16777619);
+    v=+v;hashF32[0]=v;
+    if(hashF32[0]===v){const w=hashW32[0];
+      hA=Math.imul(hA^w,16777619);hB=Math.imul(hB^w,0x5bd1e995);hB^=hB>>>15;return;}
+    hashBuf[0]=v;const lo=hashBits[0],hi=hashBits[1];
+    hA=Math.imul(hA^0x7ff4a11d,16777619);hA=Math.imul(hA^lo,16777619);hA=Math.imul(hA^hi,16777619);
     hB=Math.imul(hB^lo,0x5bd1e995);hB^=hB>>>15;hB=Math.imul(hB^hi,0x27d4eb2d);hB^=hB>>>13;
   }
   function hashStr(t){
-    t=String(t);hashNum(t.length);
-    for(let i=0;i<t.length;i++){const c=t.charCodeAt(i);hA=Math.imul(hA^c,16777619);hB=Math.imul(hB^c,0x5bd1e995);hB^=hB>>>15;}
+    const words=playerHashStrWords(t);
+    hA=Math.imul(hA^words[0],16777619);hB=Math.imul(hB^words[1],0x5bd1e995);hB^=hB>>>15;
   }
   function hashList(a){
     if(!a){hashNum(-1e300);return;}
-    const v=a.levels||a;
+    // Arrays and typed arrays first: asking one for .levels (a p5 colour's)
+    // walks its prototype chain on every call.
+    const v=Array.isArray(a)||ArrayBuffer.isView(a)?a:(a.levels||a);
     if(typeof v.length!=='number'){hashStr(v);return;}
-    hashNum(v.length);for(let i=0;i<v.length;i++)hashNum(v[i]);
+    const n=v.length;hashNum(n);
+    for(let i=0;i<n;i++){
+      const x=+v[i];hashF32[0]=x;
+      if(hashF32[0]===x){const w=hashW32[0];
+        hA=Math.imul(hA^w,16777619);hB=Math.imul(hB^w,0x5bd1e995);hB^=hB>>>15;}
+      else hashNum(x);
+    }
   }
   const emptyArray=[];
   function renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batched,withGeneration){
@@ -86482,7 +86510,12 @@ void main() {
       if(!atlas2DCtx){atlasBroken=true;return false;}
       if(atlas2D.width!==ATLAS_SIZE)atlas2D.width=ATLAS_SIZE;if(atlas2D.height!==ATLAS_SIZE)atlas2D.height=ATLAS_SIZE;
       atlas2DCtx.globalCompositeOperation='copy';atlas2DCtx.imageSmoothingEnabled=false;
-      atlas2DCtx.drawImage(canvas,0,0);stats.atlasCopies++;
+      // Only the rows the slots reach (often half the canvas): every slot,
+      // with its transparent margin, lies above atlasY+atlasRowH, and nothing
+      // is ever read from below it.
+      const usedH=Math.min(ATLAS_SIZE,atlasY+atlasRowH);
+      atlas2DCtx.drawImage(canvas,0,0,ATLAS_SIZE,usedH,0,0,ATLAS_SIZE,usedH);stats.atlasCopies++;
+      stats.atlasCopyRows=usedH;
       if(!atlasValidated&&probe){
         const got=atlasCount(atlas2DCtx.getImageData(probe.x,probe.y,probe.w,probe.h).data);
         if(!gpuCount||!got){atlasBroken=true;failure='atlas: GPU '+gpuCount+' / copied '+got+' pixels';return false;}

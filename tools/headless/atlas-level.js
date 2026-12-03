@@ -50,7 +50,8 @@ const P5_DRAWING = ['fill', 'noFill', 'stroke', 'noStroke', 'strokeWeight', 'ell
 const p5stubs = {};
 for (const n of P5_DRAWING) p5stubs[n] = () => stub(n);
 // Diagnose every frame here, not one in fifteen.
-const SRC = fs.readFileSync(path.join(ROOT, 'game.js'), 'utf8').replace('ATLAS_DIAG_EVERY=15', 'ATLAS_DIAG_EVERY=1');
+const SRC0 = fs.readFileSync(path.join(ROOT, 'game.js'), 'utf8');
+const SRC = process.env.REALDIAG ? SRC0 : SRC0.replace('ATLAS_DIAG_EVERY=15', 'ATLAS_DIAG_EVERY=1');
 // LIVE=1 runs the game's update between frames (AI moving, firing, getting
 // hit); NIGHT=1 sets the clock to night (lamp shadows); PLAYER=1 draws the
 // player in the pass too.
@@ -88,7 +89,10 @@ r(`Player3D.measureSnapshot(player3DPose(__actors[0]))`);
 console.log('scene', r(`JSON.stringify({ biome: BIOME_ACTIVE, cel: celScene(), day: +daylight().toFixed(2), actors: __actors.length })`));
 for (let f = 2; f <= FRAMES + 1; f++) {
   r(`frameCount = ${f}; deltaTime = 1000 / 60; __cam(); lastActiveUpdate = -99; updateActiveWorld();
-     if (${LIVE}) { try { player.hp = player.maxHp || 100; player.dead = false; isDead = false; updateEntities(); updateBullets(); }
+     if (${LIVE}) { try { player.hp = player.maxHp || 100; player.dead = false; isDead = false;
+         // As the game does (draw(): _depthOn = depthSortActive()): the update
+         // queues figures for the depth pass instead of drawing them itself.
+         _depthOn = true; _depthActors.length = 0; updateEntities(); updateBullets(); _depthOn = false; }
        catch (e) { __errors++; if (!__firstErr) __firstErr = 'update: ' + String(e.stack || e).split('\\n').slice(0, 4).join(' | '); }
        for (let i = __actors.length - 1; i >= 0; i--) if (__actors[i].dead || !(__actors[i].hp > 0)) __actors.splice(i, 1);
        if (${f} % 20 === 0 && __actors.length) { const v = __actors[${f} % __actors.length]; v.takeDamage(10); v.hitFlash = 6; } }

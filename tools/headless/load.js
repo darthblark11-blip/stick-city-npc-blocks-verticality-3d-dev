@@ -67,8 +67,14 @@ function load(opts = {}) {
       return undefined;
     },
   });
-  base.window = base; base.globalThis = base; base.self = base;
-  const ctx = vm.createContext(base);
+  // opts.native: run in Node's own global scope rather than a vm context. A vm
+  // context reaches every global (Math, every game function) through an
+  // interceptor, which makes global-heavy code look tens of times slower than
+  // it is in a browser; a profile wants native. One game per process.
+  const native = !!(opts.native || process.env.HEADLESS_NATIVE);
+  if (native) { base.window = globalThis; base.self = globalThis; delete base.globalThis; }
+  else { base.window = base; base.globalThis = base; base.self = base; }
+  const ctx = native ? null : vm.createContext(base);
   // p5 drawing functions are no-ops that return stubs.
   for (const n of ['push', 'pop', 'translate', 'rotate', 'scale', 'fill', 'noFill', 'stroke', 'noStroke', 'strokeWeight',
                    'ellipse', 'rect', 'line', 'arc', 'triangle', 'quad', 'point', 'beginShape', 'endShape', 'vertex',
@@ -89,14 +95,21 @@ function load(opts = {}) {
   if (opts.seed !== undefined) {
     let st = opts.seed >>> 0 || 1;
     const rnd = () => { st ^= st << 13; st >>>= 0; st ^= st >>> 17; st ^= st << 5; st >>>= 0; return st / 4294967296; };
-    base.Math = Object.create(Math, { random: { value: rnd } });
+    if (native) Math.random = rnd; else base.Math = Object.create(Math, { random: { value: rnd } });
   }
+  if (native) for (const k of Object.keys(base)) {
+    if (k === 'Math' || k === 'console' || globalThis[k] === base[k]) continue;
+    try { Object.defineProperty(globalThis, k, { value: base[k], writable: true, configurable: true, enumerable: true }); }
+    catch (_) { try { globalThis[k] = base[k]; } catch (__) {} }
+  }
+  const runIn = (code, filename) => native ? vm.runInThisContext(code, filename ? { filename } : undefined)
+                                           : vm.runInContext(code, ctx, filename ? { filename } : undefined);
   for (const f of files) {
     const src = (opts.sources && opts.sources[f]) || fs.readFileSync(path.join(ROOT, f), 'utf8');
-    try { vm.runInContext(src, ctx, { filename: f }); }
+    try { runIn(src, f); }
     catch (e) { throw new Error(f + ': ' + (e && e.stack || e)); }
   }
-  return { ctx, missing, run: (code) => vm.runInContext(code, ctx) };
+  return { ctx, missing, native, run: (code) => runIn(code) };
 }
 module.exports = { load, stub };
 if (require.main === module) {
