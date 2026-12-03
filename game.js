@@ -7673,9 +7673,16 @@ function drawBuildings(list, i0, i1) {
       _wallPaint = null;
     }
   };
+  // Each building's time, by kind and part (bld.walls.city, ...), for the
+  // graphics report. The wall blood closed at the top of the next record is
+  // its own building's.
+  const _bp = FrameProf.live;
+  let _bk = null, _bt = 0;
   for (let _i = _lo; _i < _hi; _i++) { let b = _arr[_i];
     _lgClose();
+    if (_bp && _bk) { const t = _profNow(); profSub(_bk, t - _bt); _bk = null; }
     if (!inView(b.x, b.y, Math.max(b.w || 0, b.h || 0) + 150)) continue;
+    if (_bp) { _bk = 'bld.' + (_massPart === 1 ? 'walls.' : _massPart === 2 ? 'roofs.' : 'whole.') + buildingProfKind(b); _bt = _profNow(); }
     if (b.isFrontierCanyonRail) { drawFrontierCanyonRail(b); continue; }
     if (b.isBiomeProp) continue; // drawn by drawBiomeProps()
     // A trunk is a collision volume so you cannot walk through a tree. The
@@ -9688,6 +9695,21 @@ function drawBuildings(list, i0, i1) {
     pop();   // closes the roof translate — see massLean()
   }
   _lgClose();
+  if (_bp && _bk) profSub(_bk, _profNow() - _bt);
+}
+function buildingProfKind(b) {
+  if (b.isFrontierCanyonRail) return 'rail';
+  if (b.frontierDesign) return 'frontier';
+  if (b.undergroundWall || b.undergroundProp || b.undergroundGate) return 'underground';
+  if (b.hqWall || b.hqProp) return 'hq';
+  if (b.forestHuntingLodge) return 'lodge';
+  if (b.isGovFortress || b.isGiantBarrier) return 'slab';
+  if (b.isSandbagWall) return 'sandbags';
+  if (b.isUBarrier) return 'barrier';
+  if (b.isHouse) return 'house';
+  if (b.isTower) return 'tower';
+  if (b.isBlockBuilding) return typeof CityBuildings3D === 'object' && CityBuildings3D && typeof celCityBlock === 'function' && celCityBlock(b) ? 'cityKit' : 'block';
+  return 'other';
 }
 
 
@@ -10558,10 +10580,20 @@ function profSub(name, ms) {
   FrameProf.sub[name] = (FrameProf.sub[name] || 0) + ms;
   FrameProf.subN[name] = (FrameProf.subN[name] || 0) + 1;
 }
+// The HUD's own pieces (reported as hud.*): time since the last mark. The
+// scene's laps have closed by then, so these go straight into the sums.
+function hudLap(name) {
+  const P = FrameProf;
+  if (!P.sceneEnd) return;
+  const t = _profNow(), k = 'hud.' + name;
+  P.sub[k] = (P.sub[k] || 0) + (t - (P.hudT || P.sceneEnd));
+  P.subN[k] = (P.subN[k] || 0) + 1;
+  P.hudT = t;
+}
 function profEndFrame() {
   if (!FrameProf.live) return;
   FrameProf.live = false;
-  FrameProf.sceneEnd = _profNow();
+  FrameProf.sceneEnd = _profNow(); FrameProf.hudT = 0;
   const P = FrameProf;
   const dt = (typeof deltaTime === 'number' && deltaTime > 0 && deltaTime < 1000) ? deltaTime : 16.7;
   P.frames++; P.dtAcc += dt; if (dt > P.worst) P.worst = dt;
@@ -11727,12 +11759,16 @@ viewBottom = camY + height / zoom + shakePad;
     resetGamepadCombatInput(pad); resetGamepadSquadCommands(pad);
     endStanceHold('PAD', false);
   }
+  hudLap('cutscenes');
   if (!isDead && !isWin && !inCutscene && !isPaused) { handleTouches(); handleGamepad(); handleDesktop(); }
+  hudLap('input');
   if (window.showOnScreenControls && !isWin && !isDead && !inCutscene && !isPaused) drawJoysticks();
+  hudLap('joysticks');
   
   if (!isDead && !isWin && !killcamMode && !inCutscene && prologuePhase !== 7 && upstairsPhase === 0 && !window.inNM0SecretOverlay) {
       if (currentLevel !== 0 || (inUpstairsRoom && dist(player.x, player.y, 150, 0) >= 80 && dist(player.x, player.y, 0, -200) >= 120 && dist(player.x, player.y, 0, 250) >= 80)) drawUI();
       else if (!inUpstairsRoom && dist(player.x, player.y, -400, 0) >= 80) drawUI();
+      hudLap('drawUI');
       if (BIOME_ACTIVE && currentBiome === 2) drawForestHuntingHud();
       if (BIOME_ACTIVE && currentBiome === 1) {
         drawStreetThugHud();
@@ -12426,11 +12462,13 @@ if (swordPickedUp || window.pickaxeOwned || window.shovelOwned) {
       }
   }
 
+  hudLap('levelHuds+menus');
   drawUndergroundRouteHud();
 
   // Chunk streaming telemetry (toggle with window.showChunkDebug = true)
   drawBiomeHud();
   if (typeof drawBuildHud === 'function') drawBuildHud();
+  hudLap('route+biome+build');
 
   // Personalized enemy 3D emoji popups — anchored slightly behind and above
   // each enemy's model, or pinned to the screen's edge, larger, for one off
@@ -12440,9 +12478,11 @@ if (swordPickedUp || window.pickaxeOwned || window.shovelOwned) {
       hudHeadContext() && typeof drawingContext !== 'undefined') {
     drawHudEnemyEdgePopup(drawingContext);
   }
+  hudLap('emojiHeads');
 
   // Travel extraction cinematic — drawn last so it covers all other layers
   updateExtraction();
+  hudLap('extraction');
 }
 
 
