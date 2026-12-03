@@ -28286,6 +28286,7 @@ const _corpseDryNoop = function () {};
 const _corpseAtlasSet = new Set();
 function player3DPrepareCorpseAtlas(list) {
   _corpseAtlasSet.clear();
+  if (typeof _corpsePoseMemo !== 'undefined') _corpsePoseMemo.clear();
   const A = player3DAtlasRenderer();
   if (!A || !Player3D.ready || typeof drawPlayer3DCorpse !== 'function') return null;
   const ctx = typeof drawingContext !== 'undefined' ? drawingContext : null;
@@ -88130,6 +88131,25 @@ function drawPlayer3DFallLimb(r,rig,rg,i,f,shirt,pants,skin,boot,faceDown,id) {
   return player3DCorpseRender(r,player3DCorpseFilter(s,p=>player3DCorpsePartIs(p,region)));
 }
 
+// A body's pose, built once a frame: the corpse atlas pass (_corpseDryRun)
+// builds it and the real draw that follows in the same frame takes it, as
+// a figure's does (drawEnemy3DLiving). Nothing after this changes the pose
+// it is handed -- the hat, head, wounds and weapons all copy it -- so the
+// draw is the same. Kept off the corpse, whose state stays its own.
+const _corpsePoseMemo = new Map();
+function player3DCorpseBaseSnapshot(c, falling) {
+  const f = typeof frameCount === 'number' ? frameCount : 0;
+  if (!_corpseDryRun) {
+    const m = _corpsePoseMemo.get(c);
+    if (m) {
+      _corpsePoseMemo.delete(c);
+      if (m.frame === f && m.falling === falling) return m.snap;
+    }
+  }
+  const snap = falling ? player3DFallSnapshot(c) : player3DCorpseDroppedWeapons(c, player3DCorpsePose(c));
+  if (_corpseDryRun) _corpsePoseMemo.set(c, { frame: f, falling, snap });
+  return snap;
+}
 function drawPlayer3DCorpse(r,c) {
   if(!player3DCorpseReady(r,c))return false;
   const previousOrigin=_player3DCorpseOrigin;
@@ -88185,8 +88205,7 @@ function drawPlayer3DCorpse(r,c) {
   const falling=typeof player3DFallActive==='function'&&player3DFallActive(c);
   // A body cut down the middle: both halves leave the living pose together.
   const halving=c.dT===14&&pieces&&player3DPieceActive(c);
-  let snapshot=halving?player3DPieceSnapshot(c,c.lH,c.splitA||0,'whole'):
-    falling?player3DFallSnapshot(c):player3DCorpseDroppedWeapons(c,player3DCorpsePose(c));
+  let snapshot=halving?player3DPieceSnapshot(c,c.lH,c.splitA||0,'whole'):player3DCorpseBaseSnapshot(c,falling);
   // Its fallen hat lies inside the halves, where the cut divides it too.
   if(c.dT===14&&!halving){const hat=player3DCorpseHatPart(c,snapshot.sockets&&snapshot.sockets.head);
     if(hat)snapshot={...snapshot,parts:snapshot.parts.concat(hat),bounds:player3DCorpseSnapshot(snapshot.parts.concat(hat)).bounds};}
