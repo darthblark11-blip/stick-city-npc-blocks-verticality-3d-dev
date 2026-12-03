@@ -37156,7 +37156,8 @@ function particlePaint(c, opacity) {
 //  impact spray's own law (Player3DRefinement.buildOrganicBloodDroplets:
 //  power-law sizes times the tuned size variance, elongation 1.15-2.6, width
 //  0.28-0.52), in the same palette, as the same pinched shape -- pointed along
-//  its motion in the air, rounder at the top of its arc.
+//  its motion in the air, rounder at the top of its arc, with its shadow on
+//  the ground thrown along the light.
 //
 //  Nothing disappears. Where a drop lands that shape is baked into the floor
 //  blood (the blood chunks, like every other floor decal), stretched by how it
@@ -37546,6 +37547,14 @@ function bloodDropTrace(ctx, p, part) {
         ctx.moveTo(hx + g, hy); ctx.arc(hx, hy, g, 0, Math.PI * 2);
     }
 }
+function bloodDropShadow(ctx, p) {
+    if (p.landed || p.z < 0.3) return;
+    const lx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.6, ly = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.8;
+    const ll = Math.hypot(lx, ly) || 1, k = p.z * 0.45 / ll;
+    const rx = Math.max(0.8, p.t === 'GORE' ? p.sz * 0.26 : p.ms * 0.36), ry = rx * 0.64;
+    const x = p.x + lx * k, y = p.y + ly * k;
+    ctx.moveTo(x + rx, y); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+}
 // A drop drawn on its own: in a canyon's projection, or under the shovel's
 // depth effect.
 function drawBloodDrop(p) {
@@ -37553,14 +37562,14 @@ function drawBloodDrop(p) {
     ctx.save();
     try {
         ctx.globalAlpha *= Math.max(0, Math.min(1, p.a / 255));
+        ctx.beginPath(); bloodDropShadow(ctx, p); ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fill();
         ctx.beginPath(); bloodDropTrace(ctx, p, 1); ctx.fillStyle = pal.body; ctx.fill();
         ctx.beginPath(); bloodDropTrace(ctx, p, 3); ctx.fillStyle = pal.core; ctx.fill();
         ctx.beginPath(); bloodDropTrace(ctx, p, 2); ctx.fillStyle = pal.glint; ctx.fill();
     } finally { ctx.restore(); }
 }
-// Every drop in view this frame: per colour the droplets, their darker hearts
-// and their glints, each in one fill. (No shadows under them: under a kill's
-// spray they read as a grey mist.)
+// Every drop in view this frame: the shadows in one fill, then per colour the
+// droplets, their darker hearts and their glints, each in one fill.
 const _bloodDropOrder = (a, b) => a._pk - b._pk;
 function drawBloodDropBatch() {
     const D = _bloodDropDraw, n = D.length;
@@ -37568,6 +37577,9 @@ function drawBloodDropBatch() {
     const ctx = drawingContext;
     ctx.save();
     try {
+        ctx.beginPath();
+        for (let i = 0; i < n; i++) bloodDropShadow(ctx, D[i]);
+        ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fill();
         for (let i = 0; i < n; i++) { const l = D[i].c.levels; D[i]._pk = (l[0] << 16) | (l[1] << 8) | l[2]; }
         D.sort(_bloodDropOrder);
         for (let i = 0; i < n;) {
