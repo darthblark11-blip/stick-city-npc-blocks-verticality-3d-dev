@@ -16,7 +16,8 @@ test('blood drops all land and bake; explosion deaths throw a bucket; no random(
   assert.equal(r.lost, 0, 'drops gone without landing');
   assert.equal(r.waiting, 0, 'marks never baked');
   assert.ok(r.drops > 300, `drops ${r.drops}`);
-  assert.ok(r.landed + r.goreBaked >= r.drops, `landed ${r.landed} + gore ${r.goreBaked} of ${r.drops}`);
+  assert.ok(r.landed + r.goreBaked + r.wallHits >= r.drops, `landed ${r.landed} + gore ${r.goreBaked} + walls ${r.wallHits} of ${r.drops}`);
+  assert.equal(r.wallPending, 0, 'wall hits never splashed');
   assert.ok(r.marks >= r.landed * 0.8, `marks ${r.marks} for ${r.landed} landings`);
   assert.equal(r.burst, 130, 'an explosion death throws its bucket');
   assert.ok(r.goreBaked >= 40 && r.bodyLayer && r.floorLayer, 'gore baked into the body layer');

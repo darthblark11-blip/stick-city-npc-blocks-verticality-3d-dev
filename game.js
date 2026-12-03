@@ -17827,7 +17827,7 @@ function bloodPoolProgress(age, blastBlood = false) {
 function useBloodBank(id) {
   const key = String(id);
   if (bloodBankId === key) return;
-  if (bloodBankId !== null) bloodBanks[bloodBankId] = { chunks: bloodChunks, use: bloodChunkUse, pools: bloodPools, pitMarks: shovelBloodMarks, wallMarks: wallBloodMarks };
+  if (bloodBankId !== null) bloodBanks[bloodBankId] = { chunks: bloodChunks, use: bloodChunkUse, pools: bloodPools, pitMarks: shovelBloodMarks, wallMarks: wallBloodMarks, wallFaces };
   bloodBankId = key;
   let bank = bloodBanks[key];
   if (!bank) { bank = { chunks: {}, use: {}, pools: [], pitMarks: [] }; bloodBanks[key] = bank; }
@@ -17836,14 +17836,20 @@ function useBloodBank(id) {
   bloodPools = bank.pools;
   shovelBloodMarks = bank.pitMarks || (bank.pitMarks = []);
   wallBloodMarks = bank.wallMarks || (bank.wallMarks = new Map());
+  wallFaces = bank.wallFaces || (bank.wallFaces = new Map());
 }
 
 // Everything, everywhere. Only a genuine restart wants this.
 function wipeAllBloodBanks() {
+  // Each bank's wall strips once (the current bank's faces may also be banked).
+  const faceBanks = new Set([wallFaces]);
   for (const id in bloodBanks) {
     const b = bloodBanks[id];
     for (const k in b.chunks) b.chunks[k].pg.remove();
+    if (b.wallFaces) faceBanks.add(b.wallFaces);
   }
+  for (const faces of faceBanks) for (const f of faces.values()) for (const t of f.tiles.values()) if (t.pg && t.pg.remove) t.pg.remove();
+  wallFaces = new Map(); _wallTileCount = 0;
   bloodBanks = {}; bloodBankId = null;
   bloodChunks = {}; bloodChunkUse = {};
   bloodPools = []; shovelBloodMarks = [];
@@ -18373,23 +18379,8 @@ function spawnCorpseWallImpactBlood(c, contact) {
     const splash = typeof Player3DRefinement === 'object' && Player3DRefinement &&
         typeof Player3DRefinement.buildWallBloodSplash === 'function'
         ? Player3DRefinement.buildWallBloodSplash(seed, rise, col, { intensity: 1.05 }) : null;
-    const tx = faceY ? ca : -sa, ty = faceY ? sa : ca;
-    const key=wallBloodKey(b),marks=wallBloodMarks.get(key)||[];
-    if (!wallBloodMarks.has(key)) wallBloodMarks.set(key,marks);
-    marks.push({x,y,nx,ny,tx,ty,faceX,faceY,along:faceX?localY:localX,col,blobs,splash,serial:_wallBloodSerial});wallBloodCount++;
-    while(marks.length>WALL_BLOOD_FACE_MAX){marks.shift();wallBloodCount--;}
-    pruneWallBlood(wallBloodMarks,WALL_BLOOD_BANK_MAX);
-    // The vector bank has a separate global ceiling; a long campaign cannot
-    // retain one live object per kill forever just because the floor is baked.
-    while(wallBloodCount>WALL_BLOOD_TOTAL_MAX) {
-        let bank=wallBloodMarks,old=Infinity;
-        const consider=m=>{for(const marks of m.values())if(marks.length&&marks[0].serial<old){old=marks[0].serial;bank=m;}};
-        consider(wallBloodMarks);
-        for(const id in bloodBanks)if(bloodBanks[id].wallMarks&&bloodBanks[id].wallMarks!==wallBloodMarks)consider(bloodBanks[id].wallMarks);
-        let count=0;for(const marks of bank.values())count+=marks.length;
-        if(!count)break;
-        pruneWallBlood(bank,count-1);
-    }
+    // Baked into the face (addWallSplash): it stays, however long the fight.
+    addWallSplash(b, faceX, faceY, faceX ? localY : localX, splash, col, blobs);
 }
 function spawnCorpseWallBlood(c) {
     if(!corpseWallBloodColor(c))return;
@@ -18412,39 +18403,208 @@ function spawnCorpseWallBlood(c) {
     if(nearest)spawnCorpseWallImpactBlood(c,nearest);
     if(second&&second.d<48&&Math.abs(nearest.nx*second.nx+nearest.ny*second.ny)<.05)spawnCorpseWallImpactBlood(c,second);
 }
+// ###########################################################################
+//  WALL BLOOD, BAKED. A wall's blood is painted once into strips that run
+//  along the wall face (WALL_TILE units each, the wall's height tall, one
+//  texel a unit -- the floor blood's resolution), in the face's own frame:
+//  u along the face from its centre, v up from its foot. Each strip is drawn
+//  with the face's projection, so a face costs one image per strip in view
+//  however much blood it carries -- and nothing is ever dropped to keep the
+//  count down: splashes used to be live vector marks, redrawn every frame and
+//  pruned past 12 a face and 192 in all, so old wall blood vanished in a long
+//  fight. A splash's blot and spatter bake the moment it lands; its drips run
+//  live (stepWallBloodDrips) and each bakes where it stops, a drip that
+//  reaches the foot still pooling onto the pavement (stampWallBaseSeamBlood).
+//  Strips are banked with the floor blood (useBloodBank) and, like the floor
+//  chunks, the least recently seen are let go only past WALL_TILE_MAX.
+// ###########################################################################
+const WALL_TILE = 256, WALL_TILE_MAX = 160;
+let wallFaces = new Map(), _wallTileCount = 0;
+const _wallRise = new WeakMap();
+function wallBloodRise(b) {
+    let r = _wallRise.get(b);
+    if (r === undefined) { r = corpseWallProjection(b).rise; _wallRise.set(b, r); }
+    return r;
+}
+// A building's four face keys, made once (drawBuildingWallBlood asks every frame).
+const _wallFaceKeys = new WeakMap();
+function wallFaceKeys(b) {
+    let k = _wallFaceKeys.get(b);
+    if (!k) { const base = wallBloodKey(b); k = [base + '|X1', base + '|X-1', base + '|Y1', base + '|Y-1']; _wallFaceKeys.set(b, k); }
+    return k;
+}
+function wallFaceKey(b, faceX, faceY) { const k = wallFaceKeys(b); return faceX ? k[faceX > 0 ? 0 : 1] : k[faceY > 0 ? 2 : 3]; }
+function wallFaceFor(b, faceX, faceY, create) {
+    const key = wallFaceKey(b, faceX, faceY);
+    let f = wallFaces.get(key);
+    if (!f && create) {
+        const frame = wallBloodFrame(b), ca = frame.ca, sa = frame.sa;
+        const lx = faceX ? faceX * b.w / 2 : 0, ly = faceY ? faceY * b.h / 2 : 0;
+        f = { key, b, faceX, faceY, span: faceX ? b.h : b.w, rise: Math.max(4, wallBloodRise(b)),
+              x: b.x + lx * ca - ly * sa, y: b.y + lx * sa + ly * ca,
+              nx: faceX * ca - faceY * sa, ny: faceX * sa + faceY * ca,
+              tx: faceY ? ca : -sa, ty: faceY ? sa : ca, tiles: new Map(), live: [] };
+        wallFaces.set(key, f);
+    }
+    return f;
+}
+function wallFaceTile(f, idx) {
+    let t = f.tiles.get(idx);
+    if (!t) {
+        const u0 = -f.span / 2 + idx * WALL_TILE, w = Math.max(4, Math.ceil(Math.min(WALL_TILE, f.span / 2 - u0)));
+        t = { pg: newBloodSurface(w, Math.ceil(f.rise)), u0, w, used: frameCount };
+        f.tiles.set(idx, t); _wallTileCount++;
+        trimWallTiles(t);
+    }
+    t.used = frameCount;
+    return t;
+}
+// Past the budget, the strip seen longest ago goes -- in any bank.
+function trimWallTiles(keep) {
+    while (_wallTileCount > WALL_TILE_MAX) {
+        let oldest = null, oldFace = null, oldIdx = 0, oldBank = null;
+        const consider = (faces) => {
+            for (const f of faces.values()) for (const [idx, t] of f.tiles)
+                if (t !== keep && (!oldest || t.used < oldest.used)) { oldest = t; oldFace = f; oldIdx = idx; oldBank = faces; }
+        };
+        consider(wallFaces);
+        for (const id in bloodBanks) if (bloodBanks[id].wallFaces && bloodBanks[id].wallFaces !== wallFaces) consider(bloodBanks[id].wallFaces);
+        if (!oldest) break;
+        releaseBloodSurface(oldest.pg); oldFace.tiles.delete(oldIdx); _wallTileCount--;
+        if (!oldFace.tiles.size && !oldFace.live.length) oldBank.delete(oldFace.key);
+    }
+}
+// Paint into every strip the shape can reach, in the face's frame with the
+// shape's own u at uCentre.
+function paintIntoWallFace(f, uCentre, reach, painter) {
+    const n = Math.max(1, Math.ceil(f.span / WALL_TILE));
+    const i0 = Math.max(0, Math.floor((uCentre - reach + f.span / 2) / WALL_TILE));
+    const i1 = Math.min(n - 1, Math.floor((uCentre + reach + f.span / 2) / WALL_TILE));
+    for (let i = i0; i <= i1; i++) {
+        const t = wallFaceTile(f, i), ctx = t.pg.drawingContext || t.pg;
+        ctx.save();
+        try { ctx.translate(uCentre - t.u0, 0); painter(ctx); } finally { ctx.restore(); }
+    }
+}
+function wallBloodCss(col) {
+    const l = Array.isArray(col) ? col : col && col.levels ? col.levels : [108, 10, 16, 224];
+    return 'rgba(' + (l[0] | 0) + ',' + (l[1] | 0) + ',' + (l[2] | 0) + ',' + ((l[3] === undefined ? 224 : l[3]) / 255).toFixed(3) + ')';
+}
+// A splash on a wall face, at `along` (face u of its centre): blot and spatter
+// baked now; the splash stays live while it drips. Without the Pass 03 wall
+// painter, a legacy mark's blobs bake as they always drew.
+function addWallSplash(b, faceX, faceY, along, splash, col, blobs) {
+    const f = wallFaceFor(b, faceX, faceY, true);
+    const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement;
+    const light = typeof bloodLightContext === 'function' ? bloodLightContext() : null;
+    const reach = splash ? (splash.coreR || 10) * 4.4 + 10 : 80;
+    paintIntoWallFace(f, along, reach, (ctx) => {
+        if (splash && P3R && typeof P3R.paintWallBloodSplash === 'function') P3R.paintWallBloodSplash(ctx, splash, col, f.rise, light);
+        else if (blobs && blobs.length) {
+            ctx.fillStyle = wallBloodCss(col);
+            for (const bl of blobs) { ctx.beginPath(); ctx.ellipse(bl.u, bl.v, Math.max(0.3, bl.w / 2), Math.max(0.3, bl.h / 2), 0, 0, Math.PI * 2); ctx.fill(); }
+        }
+    });
+    if (splash && splash.hasActiveDrips) f.live.push({ splash, along, col });
+    return f;
+}
+// One drip as Player3DRefinement.paintWallBloodSplash draws it: the run, its
+// dark heart, the bulbous head, a glint, and the crease where it pooled.
+function paintWallDrip(ctx, d, pal) {
+    const runLen = d.vStart - d.v;
+    if (runLen <= 0.15) return;
+    const segs = Math.max(3, Math.min(10, Math.ceil(runLen / 2.6)));
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    let prevU = d.u;
+    ctx.moveTo(d.u, d.vStart);
+    for (let s = 1; s <= segs; s++) {
+        const frac = s / segs, curV = d.vStart - runLen * frac;
+        const curU = d.u + Math.sin(curV * d.wobbleFreq + d.wobblePhase) * d.wobbleAmp * Math.min(1, frac * 2.2);
+        ctx.lineTo(curU, curV); prevU = curU;
+    }
+    ctx.strokeStyle = pal.body; ctx.lineWidth = d.w; ctx.stroke();
+    if (d.w > 1.35) { ctx.strokeStyle = pal.deepCore; ctx.lineWidth = d.w * 0.45; ctx.stroke(); }
+    const hr = d.headR * (0.72 + 0.28 * (d.vol / Math.max(0.1, d.initVol)));
+    ctx.beginPath(); ctx.ellipse(prevU, d.v + hr * 0.25, hr * 0.85, hr * 1.12, 0, 0, Math.PI * 2);
+    ctx.fillStyle = pal.deepCore; ctx.fill();
+    if (pal.wetness > 0.18) {
+        ctx.beginPath(); ctx.arc(prevU - hr * 0.24, d.v + hr * 0.42, Math.max(0.42, hr * 0.26), 0, Math.PI * 2);
+        ctx.fillStyle = pal.glint; ctx.fill();
+    }
+    if (d.pooled) {
+        ctx.beginPath(); ctx.ellipse(prevU, 0.9, hr * 2.6, Math.max(0.9, hr * 0.65), 0, 0, Math.PI * 2);
+        ctx.fillStyle = pal.deepCore; ctx.fill();
+    }
+}
+function wallSplashPalette(m) {
+    const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement;
+    if (!P3R || typeof P3R.deriveBloodPalette !== 'function') return null;
+    const ox = Math.max(0, Math.min(0.45, (m.splash.age || 0) * 0.018));
+    return P3R.deriveBloodPalette(m.col, typeof bloodLightContext === 'function' ? bloodLightContext() : null, ox);
+}
+// Drips advance (updateBloodPools); one that has stopped is baked where it
+// stopped, and a splash with nothing left running is let go.
+function stepWallFaces(dtSec) {
+    const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement;
+    if (!P3R || typeof P3R.stepWallBloodDrips !== 'function') return;
+    for (const f of wallFaces.values()) {
+        if (!f.live.length) continue;
+        for (let j = f.live.length - 1; j >= 0; j--) {
+            const m = f.live[j];
+            const deposits = P3R.stepWallBloodDrips(m.splash, dtSec);
+            if (deposits && deposits.length) for (let k = 0; k < deposits.length; k++) {
+                const dep = deposits[k], u = m.along + dep.u;
+                stampWallBaseSeamBlood(f.x + f.tx * u + f.nx * 1.5, f.y + f.ty * u + f.ny * 1.5, f.tx, f.ty, f.nx, f.ny, dep.vol, m.col);
+            }
+            let pal = null;
+            for (const d of m.splash.drips) if (!d.active && !d._baked) {
+                d._baked = true;
+                pal = pal || wallSplashPalette(m);
+                if (pal) paintIntoWallFace(f, m.along, Math.abs(d.u) + 12, (ctx) => paintWallDrip(ctx, d, pal));
+            }
+            if (!m.splash.hasActiveDrips) f.live.splice(j, 1);
+        }
+    }
+}
+// A building's wall blood: each face that faces the camera, its strips, and
+// the drips still running on it.
 function drawBuildingWallBlood(b) {
-    if(!wallBloodMarks.size)return;
-    const marks=wallBloodMarks.get(wallBloodKey(b));
-    if(!marks||!corpseBloodWall(b))return;
-    const projection=corpseWallProjection(b),rise=projection.rise;
-    for(const m of marks) {
-        if(!inView(m.x,m.y,90))continue;
-        const nx=m.nx,ny=m.ny,frame=wallBloodFrame(b);
-        const tx=m.faceY?frame.ca:-frame.sa,ty=m.faceY?frame.sa:frame.ca;
-        if(b.isGovFortress&&inOpenGateway(b,m.x))continue;
-        // Only the face visible below the roof may receive paint. Hidden
-        // faces stay stored and reappear naturally when the camera crosses it.
-        if(projection.projected && nx*projection.lx+ny*projection.ly>=-.01)continue;
-        const span=m.faceX?b.h:b.w,along=m.along;
-        const ux=projection.projected?projection.lx/rise:-nx;
-        const uy=projection.projected?projection.ly/rise:-ny;
-        let u0=-span/2-along+.5,u1=span/2-along-.5;
-        if(b.isGovFortress && m.faceY && gateIsOpen(b)) {
-            if(m.x<b.x)u1=Math.min(u1,b.x-GATE_DOOR_HALF-m.x);
-            else u0=Math.max(u0,b.x+GATE_DOOR_HALF-m.x);
-        }
-        if(u1<=u0)continue;
-        push();translate(m.x,m.y);applyMatrix(tx,ty,ux,uy,0,0);
-        const ctx=drawingContext;
-        ctx.save();ctx.beginPath();ctx.rect(u0,.5,u1-u0,rise-1);ctx.clip();
-        if (m.splash && typeof Player3DRefinement === 'object' && Player3DRefinement &&
-            typeof Player3DRefinement.paintWallBloodSplash === 'function') {
-            Player3DRefinement.paintWallBloodSplash(ctx, m.splash, m.col, rise, bloodLightContext());
-        } else {
-            noStroke();fill(...m.col);
-            for(const blob of m.blobs)ellipse(blob.u,blob.v,blob.w,blob.h);
-        }
-        ctx.restore();pop();
+    if (!wallFaces.size || !corpseBloodWall(b)) return;
+    let projection = null;
+    const keys = wallFaceKeys(b);
+    for (let q = 0; q < 4; q++) {
+        const f = wallFaces.get(keys[q]);
+        if (!f || (!f.tiles.size && !f.live.length)) continue;
+        if (!inView(f.x, f.y, f.span / 2 + 90)) continue;
+        projection = projection || corpseWallProjection(b);
+        const rise = f.rise;
+        // Only the face visible below the roof shows; a hidden one stays
+        // baked and reappears when the camera crosses it.
+        if (projection.projected && f.nx * projection.lx + f.ny * projection.ly >= -0.01) continue;
+        const ux = projection.projected ? projection.lx / rise : -f.nx, uy = projection.projected ? projection.ly / rise : -f.ny;
+        push(); translate(f.x, f.y); applyMatrix(f.tx, f.ty, ux, uy, 0, 0);
+        const ctx = drawingContext;
+        ctx.save();
+        try {
+            ctx.beginPath();
+            const u0 = -f.span / 2 + 0.5, u1 = f.span / 2 - 0.5;
+            if (b.isGovFortress && f.faceY && gateIsOpen(b)) {
+                // The open doorway takes no paint: the face either side of it.
+                const g0 = Math.max(u0, -GATE_DOOR_HALF), g1 = Math.min(u1, GATE_DOOR_HALF);
+                if (g0 > u0) ctx.rect(u0, 0.5, g0 - u0, rise - 1);
+                if (u1 > g1) ctx.rect(g1, 0.5, u1 - g1, rise - 1);
+            } else ctx.rect(u0, 0.5, u1 - u0, rise - 1);
+            ctx.clip();
+            for (const t of f.tiles.values()) { ctx.drawImage(t.pg.canvas || t.pg.elt || t.pg, t.u0, 0, t.w, Math.ceil(rise)); t.used = frameCount; }
+            for (const m of f.live) {
+                const pal = wallSplashPalette(m);
+                if (!pal) continue;
+                ctx.save(); ctx.translate(m.along, 0);
+                for (const d of m.splash.drips) if (!d._baked) paintWallDrip(ctx, d, pal);
+                ctx.restore();
+            }
+        } finally { ctx.restore(); pop(); }
     }
 }
 
@@ -18611,18 +18771,7 @@ function spawnImpactWallBlood(x, y, angle, radius, seed) {
     const projection = corpseWallProjection(best.b), rise = projection.rise;
     const col = [108, 10, 16, 224];
     const splash = Player3DRefinement.buildWallBloodSplash(seed ^ (++_wallBloodSerial), rise, col, { intensity: 0.72 });
-    const tx = best.faceY ? best.ca : -best.sa, ty = best.faceY ? best.sa : best.ca;
-    const key = wallBloodKey(best.b), marks = wallBloodMarks.get(key) || [];
-    if (!wallBloodMarks.has(key)) wallBloodMarks.set(key, marks);
-    marks.push({
-        x: best.x, y: best.y, nx: best.nx, ny: best.ny, tx, ty,
-        faceX: best.faceX, faceY: best.faceY,
-        along: best.faceX ? best.ly : best.lx,
-        col, blobs: [], splash, serial: _wallBloodSerial,
-    });
-    wallBloodCount++;
-    while (marks.length > WALL_BLOOD_FACE_MAX) { marks.shift(); wallBloodCount--; }
-    pruneWallBlood(wallBloodMarks, WALL_BLOOD_BANK_MAX);
+    addWallSplash(best.b, best.faceX, best.faceY, best.faceX ? best.ly : best.lx, splash, col, null);
 }
 
 function stampVolumetricBloodPool(x, y, poolData, col, progress = 1, prevProgress = 0) {
@@ -18919,29 +19068,11 @@ function updateBloodPools() {
         if(brushes.length)stampGroundBlobs(pool.x,pool.y,brushes,pool.col,70);
         if(pool.age>=bloodPoolFrames(pool.blastBlood))bloodPools.splice(i,1);
     }
-    // Step physics-driven wall gravity drips and deposit base-seam meniscus pools on floor contact
-    if(wallBloodMarks.size&&typeof Player3DRefinement==='object'&&Player3DRefinement&&
-       typeof Player3DRefinement.stepWallBloodDrips==='function'){
+    // Wall drips run down the faces, bake where they stop, and pool at the foot
+    // (stepWallFaces); drops that struck a wall in the last few frames splash.
+    if(wallFaces.size){
         const dtSec=Math.min(0.05,(typeof deltaTime==='number'&&Number.isFinite(deltaTime)?deltaTime:16.67)*0.001);
-        for(const marks of wallBloodMarks.values()){
-            for(let j=0;j<marks.length;j++){
-                const m=marks[j];
-                if(!m.splash||!m.splash.hasActiveDrips)continue;
-                const deposits=Player3DRefinement.stepWallBloodDrips(m.splash,dtSec);
-                if(deposits&&deposits.length){
-                    const tx=Number.isFinite(m.tx)?m.tx:-m.ny;
-                    const ty=Number.isFinite(m.ty)?m.ty:m.nx;
-                    for(let k=0;k<deposits.length;k++){
-                        const dep=deposits[k];
-                        stampWallBaseSeamBlood(
-                            m.x+tx*dep.u+m.nx*1.5,
-                            m.y+ty*dep.u+m.ny*1.5,
-                            tx,ty,m.nx,m.ny,dep.vol,m.col
-                        );
-                    }
-                }
-            }
-        }
+        stepWallFaces(dtSec);
     }
 }
 
@@ -21087,7 +21218,15 @@ function advanceFatalSpray(c) {
     const dropCol=c.eT==='BUG'||c.eT==='SNAIL'||c.eT==='SNAIL_HYBRID'?color(200,230,40,226):color(108,10,16,226);
     spawnFatalSprayDropPuddle(c,dropCol);
   }
-  if(age%2!==0)return;
+  // THE HEARTBEAT. The stream comes in spurts, one a beat, from a racing heart
+  // (~140 a minute) slowing to ~60 as it gives out, each spurt weaker than the
+  // last; between beats it only oozes, close to the wound. On the age alone --
+  // no random() (see below).
+  const life=s.left/FATAL_SPRAY_FRAMES,period=26+(1-life)*34;
+  s.beat=(s.beat||0)+1;if(s.beat>=period)s.beat-=period;
+  const pulse=Math.exp(-(s.beat/period)*7),spurt=pulse>.35;
+  if(!spurt&&age%4!==0)return;
+  const strength=spurt?(.75+.65*pulse)*(.45+.55*life):.38*(.5+.5*life);
   // A local sequence keeps this added effect from rerolling existing gore,
   // limb or overkill randomness. The pooled particle shares the blood painter.
   const col=c.eT==='BUG'||c.eT==='SNAIL'||c.eT==='SNAIL_HYBRID'?color(200,230,40):color(90,0,0);
@@ -21098,7 +21237,7 @@ function advanceFatalSpray(c) {
     const u=s.seed/4294967296,p=s.cuts?swordCutPoint(c,w):fatalWoundPoint(c,w);
     if(!p)continue;
     const a=s.cuts?p.angle+(u-.5)*.55:(s.wounds.length>1?p.frameAngle:p.angle)+s.directions[i]+(u-.5)*(s.wounds.length>1?.4:.65);
-    const speed=(2.8+u*1.8)*(.55+.45*s.left/FATAL_SPRAY_FRAMES);
+    const speed=(2.8+u*1.8)*strength;
     particles.push(newParticle(p.x,p.y,col,'WOUND_BLOOD',Math.cos(a)*speed,Math.sin(a)*speed, c));
   }
 }
@@ -37017,8 +37156,7 @@ function particlePaint(c, opacity) {
 //  impact spray's own law (Player3DRefinement.buildOrganicBloodDroplets:
 //  power-law sizes times the tuned size variance, elongation 1.15-2.6, width
 //  0.28-0.52), in the same palette, as the same pinched shape -- pointed along
-//  its motion in the air, rounder at the top of its arc, with its shadow on
-//  the ground thrown along the light.
+//  its motion in the air, rounder at the top of its arc.
 //
 //  Nothing disappears. Where a drop lands that shape is baked into the floor
 //  blood (the blood chunks, like every other floor decal), stretched by how it
@@ -37146,6 +37284,12 @@ function bloodDropUpdate(p) {
         p.vx *= p.dragH; p.vy *= p.dragH;
         p.vz -= BLOOD_DROP_G; p.z += p.vz;
         if (p.t === 'GORE') p.fxAngle += p.spin;
+        // Into a wall below its top: blood goes onto the wall (bloodWallHit);
+        // gore leaves its smear there, is knocked back off, and falls at its foot.
+        if (p.z > 0.3 && bloodDropHitsWall(p)) {
+            if (p.t !== 'GORE') { p.a = 0; return; }
+            p.x -= p.vx; p.y -= p.vy; p.vx *= -0.25; p.vy *= -0.25;
+        }
         if (p.z <= 0 || ++p.fxAge > 240) { p.z = 0; bloodDropLand(p); }
         return;
     }
@@ -37202,6 +37346,67 @@ function bloodLandingPush(x, y, col, ang, len, wid, neck, goreSeed, sz) {
         colKey: (l[0] << 16) | (l[1] << 8) | l[2], col, goreSeed,
         rx: x - cx * CHUNK_SIZE, ry: y - cy * CHUNK_SIZE, reach: Math.max(len, wid) + 3,
         blob: { ox: 0, oy: 0, sz: sz || wid * 1.6, ang, len, wid, neckRatio: neck } });
+}
+// DROPS THAT REACH A WALL. A drop inside a wall's footprint and below its top
+// struck it, through the face it was outside of a frame ago. A death's hits on
+// one face over WALL_HIT_WINDOW frames make one splash there (addWallSplash,
+// baked, its drips running down to pool at the foot): as big as the blood
+// that struck, at the height it struck, each drop's own streak where it hit,
+// stretched the way it was moving across the wall. An open gateway takes
+// nothing; a drop over a wall's top lands beyond it.
+const WALL_HIT_WINDOW = 5;
+const _wallHitsPending = new Map();
+function bloodDropHitsWall(p) {
+    if (!colGrid) return false;                 // no index: never a scan of every building per drop
+    const list = colNear(p.x, p.y);
+    if (!list || !list.length) return false;
+    for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        if (!b || !(b.w > 0) || !(b.h > 0)) continue;
+        const frame = wallBloodFrame(b), ca = frame.ca, sa = frame.sa;
+        const dx = p.x - b.x, dy = p.y - b.y, px = dx * ca + dy * sa, py = -dx * sa + dy * ca;
+        if (Math.abs(px) > b.w / 2 || Math.abs(py) > b.h / 2) continue;
+        if (!corpseBloodWall(b) || p.z >= wallBloodRise(b)) continue;
+        const lvx = p.vx * ca + p.vy * sa, lvy = -p.vx * sa + p.vy * ca;
+        const qx = px - lvx, qy = py - lvy;
+        let faceX = 0, faceY = 0;
+        if (Math.abs(qx) - b.w / 2 >= Math.abs(qy) - b.h / 2) faceX = Math.sign(qx) || 1; else faceY = Math.sign(qy) || 1;
+        const along = faceX ? Math.max(-b.h / 2, Math.min(b.h / 2, qy)) : Math.max(-b.w / 2, Math.min(b.w / 2, qx));
+        if (b.isGovFortress) {
+            const lx = faceX ? faceX * b.w / 2 : along, ly = faceX ? along : faceY * b.h / 2;
+            if (inOpenGateway(b, b.x + lx * ca - ly * sa)) continue;
+        }
+        const du = faceX ? lvy : lvx, vn = Math.max(0.05, faceX ? -faceX * lvx : -faceY * lvy);
+        const key = wallFaceKey(b, faceX, faceY);
+        let g = _wallHitsPending.get(key);
+        if (!g) { g = { b, faceX, faceY, frame: frameCount, col: p.c, hits: [] }; _wallHitsPending.set(key, g); }
+        g.hits.push({ along, v: p.z, ms: p.t === 'GORE' ? p.sz * 0.5 : (p.ms || 1.5), du, dv: p.vz, vn, gore: p.t === 'GORE', seed: p.fxSeed });
+        return true;
+    }
+    return false;
+}
+function flushWallHits(force) {
+    if (!_wallHitsPending.size) return;
+    const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement;
+    for (const [key, g] of _wallHitsPending) {
+        if (!force && frameCount - g.frame < WALL_HIT_WINDOW && g.hits.length < 40) continue;
+        _wallHitsPending.delete(key);
+        if (!P3R || typeof P3R.buildWallBloodSplash !== 'function' || !bloodDropStains(g.col)) continue;
+        const rise = Math.max(4, wallBloodRise(g.b));
+        let su = 0, sv = 0, vol = 0;
+        for (const h of g.hits) { su += h.along; sv += h.v; vol += h.ms; }
+        const n = g.hits.length, along = su / n, v = Math.max(3, Math.min(rise - 2, sv / n));
+        const l = g.col.levels, col = l ? [l[0], l[1], l[2], 224] : g.col;
+        const splash = P3R.buildWallBloodSplash(Math.imul(g.hits[0].seed | 0, 2654435761) >>> 0 || 1, rise, col,
+            { impactV: v, intensity: Math.max(0.45, Math.min(1.8, 0.4 + vol / 14)) });
+        for (let i = 0; i < n; i++) {
+            const h = g.hits[i], sp = Math.hypot(h.du, h.dv), glance = Math.min(2, sp / Math.max(0.3, h.vn));
+            splash.spatters.push({ u: h.along - along, v: Math.max(1, Math.min(rise - 1, h.v)),
+                ang: sp > 0.02 ? Math.atan2(h.dv, h.du) : 0,
+                len: h.ms * (h.gore ? 0.9 : 1.1 + glance * 0.7), wid: h.ms * (h.gore ? 0.7 : 0.42), neckRatio: h.gore ? 0.6 : 0.38 });
+        }
+        addWallSplash(g.b, g.faceX, g.faceY, along, splash, col, null);
+    }
 }
 // A gore chunk's outline (the shape it tumbled in), into the current path.
 function bloodGoreOutline(ctx, x, y, size, angle, seed, k, dx, dy) {
@@ -37341,14 +37546,6 @@ function bloodDropTrace(ctx, p, part) {
         ctx.moveTo(hx + g, hy); ctx.arc(hx, hy, g, 0, Math.PI * 2);
     }
 }
-function bloodDropShadow(ctx, p) {
-    if (p.landed || p.z < 0.3) return;
-    const lx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.6, ly = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.8;
-    const ll = Math.hypot(lx, ly) || 1, k = p.z * 0.45 / ll;
-    const rx = Math.max(0.8, p.t === 'GORE' ? p.sz * 0.26 : p.ms * 0.36), ry = rx * 0.64;
-    const x = p.x + lx * k, y = p.y + ly * k;
-    ctx.moveTo(x + rx, y); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
-}
 // A drop drawn on its own: in a canyon's projection, or under the shovel's
 // depth effect.
 function drawBloodDrop(p) {
@@ -37356,14 +37553,14 @@ function drawBloodDrop(p) {
     ctx.save();
     try {
         ctx.globalAlpha *= Math.max(0, Math.min(1, p.a / 255));
-        ctx.beginPath(); bloodDropShadow(ctx, p); ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fill();
         ctx.beginPath(); bloodDropTrace(ctx, p, 1); ctx.fillStyle = pal.body; ctx.fill();
         ctx.beginPath(); bloodDropTrace(ctx, p, 3); ctx.fillStyle = pal.core; ctx.fill();
         ctx.beginPath(); bloodDropTrace(ctx, p, 2); ctx.fillStyle = pal.glint; ctx.fill();
     } finally { ctx.restore(); }
 }
-// Every drop in view this frame: the shadows in one fill, then per colour the
-// droplets, their darker hearts and their glints, each in one fill.
+// Every drop in view this frame: per colour the droplets, their darker hearts
+// and their glints, each in one fill. (No shadows under them: under a kill's
+// spray they read as a grey mist.)
 const _bloodDropOrder = (a, b) => a._pk - b._pk;
 function drawBloodDropBatch() {
     const D = _bloodDropDraw, n = D.length;
@@ -37371,9 +37568,6 @@ function drawBloodDropBatch() {
     const ctx = drawingContext;
     ctx.save();
     try {
-        ctx.beginPath();
-        for (let i = 0; i < n; i++) bloodDropShadow(ctx, D[i]);
-        ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fill();
         for (let i = 0; i < n; i++) { const l = D[i].c.levels; D[i]._pk = (l[0] << 16) | (l[1] << 8) | l[2]; }
         D.sort(_bloodDropOrder);
         for (let i = 0; i < n;) {
@@ -37768,7 +37962,7 @@ function updateParticles() {
     if (w > 0) { particles.copyWithin(0, w); particles.length -= w; }
     const t0 = FrameProf.live ? _profNow() : 0;
     drawBloodDropBatch();
-    if (doTick) flushBloodLandings();
+    if (doTick) { flushBloodLandings(); flushWallHits(false); }
     if (t0) profSub('blood.drops', _profNow() - t0);
 }
 

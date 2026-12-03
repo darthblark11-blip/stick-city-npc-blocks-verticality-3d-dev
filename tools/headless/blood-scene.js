@@ -40,6 +40,7 @@ const globals = {
   image: (src, x, y) => vctx.drawImage(src.canvas || src, x, y),
   push: () => vctx.save(), pop: () => vctx.restore(), translate: (x, y) => vctx.translate(x, y),
   rotate: (a) => vctx.rotate(a), scale: (x, y = x) => vctx.scale(x, y),
+  applyMatrix: (a, b, c, d, e, f) => vctx.transform(a, b, c, d, e, f),
   fill: (...a) => { fillOn = true; vctx.fillStyle = css(a.length > 1 ? a : a[0]); }, noFill: () => { fillOn = false; },
   noStroke: () => {}, stroke: () => {}, strokeWeight: () => {},
   ellipse: (x, y, w2, h2 = w2) => { if (!fillOn) return; vctx.beginPath(); vctx.ellipse(x, y, Math.abs(w2) / 2, Math.abs(h2) / 2, 0, 0, Math.PI * 2); vctx.fill(); },
@@ -71,6 +72,64 @@ const ev = (code) => { try { r(code); } catch (e) { errors++; if (!firstErr) fir
 // a body-shot kill (dT 0: 40 gore), a rifle headshot kill (dT 9: bone, gore,
 // blood), and an explosion death (gore thrown before explosionCorpse, as in
 // triggerExplosion) -- frames in the air and after.
+// WALL=1: a headshot kill 25 units in front of a building's wall, the shot
+// flying at it: the blood that reaches the wall splashes there (baked into the
+// face, drips running down and pooling at its foot). Faces drawn grey.
+if (process.env.WALL) {
+  const info = JSON.parse(r(`(() => {
+    let best = null;
+    for (const b of activeBuildings) {
+      if (!corpseBloodWall(b) || b.isGovFortress || !(b.w > 60) || !(b.h > 60) || wallBloodFrame(b).sa !== 0) continue;
+      const d = Math.hypot(b.x - 1700, b.y - 1700);
+      if (!best || d < best.d) best = { b, d };
+    }
+    const b = best.b; window.__wb = b;
+    // In front of its south face (+y), facing it.
+    const vx = b.x - b.w * 0.15, vy = b.y + b.h / 2 + 25;
+    var v = new Character(vx, vy, false, 'NORMAL'); window.__wv = v;
+    registerBloodCone(v, vx, vy - 4, -Math.PI / 2 + 0.12, CEL_FIGURE_H * 0.88, 0.42, 1.25);
+    emit(vx, vy, 25, color(220, 200, 200), "BONE", 0, -18, v);
+    emit(vx, vy, 60, color(90, 0, 0), "GORE", 0, 0, v);
+    emit(vx, vy, 50, color(90, 0, 0), "BLOOD", 0, -18, v);
+    return JSON.stringify({ x: b.x, y: b.y, w: b.w, h: b.h, rise: wallBloodRise(b), vx, vy });
+  })()`));
+  console.log('wall', JSON.stringify(info));
+  const shot = (f, name) => {
+    vctx.setTransform(1, 0, 0, 1, 0, 0); vctx.fillStyle = '#3b414c'; vctx.fillRect(0, 0, W, H);
+    vctx.save(); vctx.translate(W / 2, H / 2); vctx.scale(ZOOM, ZOOM); vctx.translate(-(info.vx + (+process.env.DX || 0)), -(info.vy - info.rise * 0.4));
+    // The building: its footprint, and its faces as the wall blood projects them.
+    ev(`{ const b = __wb, pr = corpseWallProjection(b), ctx = drawingContext; ctx.save();
+          ctx.fillStyle = '#596170'; ctx.fillRect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h);
+          for (const [fx, fy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+            const nx = fx, ny = fy; if (pr.projected && nx * pr.lx + ny * pr.ly >= -0.01) continue;
+            const span = fx ? b.h : b.w, cx = b.x + fx * b.w / 2, cy = b.y + fy * b.h / 2;
+            const tx = fy ? 1 : 0, ty = fy ? 0 : 1, ux = pr.lx / pr.rise, uy = pr.ly / pr.rise;
+            ctx.save(); ctx.translate(cx, cy); ctx.transform(tx, ty, ux, uy, 0, 0);
+            ctx.fillStyle = fy ? '#7d8595' : '#6c7484'; ctx.fillRect(-span / 2, 0, span, pr.rise); ctx.restore();
+          } ctx.restore(); }`);
+    ev(`drawBloodChunks()`); ev(`drawBuildingWallBlood(__wb)`); ev(`frameCount = ${f}; updateParticles()`);
+    vctx.restore();
+    fs.writeFileSync(name, view.toBuffer('image/png'));
+  };
+  for (let f = 3; f < 420; f++) {
+    ev(`frameCount = ${f}; deltaTime = 1000 / 60; updateBloodPools();`);
+    if (f === 24) shot(f, OUT.replace(/\.png$/, '') + '-a.png');
+    else if (f === 70) shot(f, OUT.replace(/\.png$/, '') + '-b.png');
+    else { vctx.save(); vctx.translate(-1e5, -1e5); ev(`frameCount = ${f}; updateParticles()`); vctx.restore(); }
+  }
+  shot(420, OUT);
+  // The face's baked strips themselves, flipped so up is up, 4x.
+  { const faces = r('[...wallFaces.values()]');
+    faces.forEach((f, fi) => { for (const [idx, t] of f.tiles) {
+      const src = t.pg.canvas, out = createCanvas(src.width * 4, src.height * 4), o = out.getContext('2d');
+      o.fillStyle = '#6c7484'; o.fillRect(0, 0, out.width, out.height);
+      o.imageSmoothingEnabled = false; o.translate(0, out.height); o.scale(4, -4); o.drawImage(src, 0, 0);
+      fs.writeFileSync(OUT.replace(/\.png$/, '') + '-face' + fi + '-' + idx + '.png', out.toBuffer('image/png'));
+    } }); }
+  console.log(JSON.stringify({ out: OUT, errors, firstErr, faces: r('wallFaces.size'), live: r('[...wallFaces.values()].reduce((n, f) => n + f.live.length, 0)'),
+    tiles: r('[...wallFaces.values()].reduce((n, f) => n + f.tiles.size, 0)'), left: r('particles.filter(p => p.drop).length') }));
+  process.exit(0);
+}
 if (process.env.CONE) {
   r(`frameCount = 2;
      var __a = new Character(1480, 1700, false, 'NORMAL'), __b = new Character(1560, 1800, false, 'NORMAL'), __e = new Character(1700, 1660, false, 'NORMAL');
