@@ -351,7 +351,14 @@ void main() {
     mist = uMist * clamp((uMistTop - hpx) / uMistDepth, 0.0, 1.0) *
            (0.55 + 0.45 * fxNoise(wp * 0.0032 + uTime * vec2(0.020, 0.008)));
   }
-  c = mix(c, uAirTint * air, clamp(uAir + mist, 0.0, 0.6));
+  // By day the air holds the daylight and the scene is seen through it. After
+  // dark the open ground's light level (flatL) is only the night's ambient:
+  // mixing toward it lifted every shadow into a pale veil, so at night the air
+  // glows with what the lamps add above that level and the dark stays dark.
+  float airK = clamp(uAir + mist, 0.0, 0.6);
+  vec3 dayAir = mix(c, uAirTint * air, airK);
+  vec3 nightAir = c + uAirTint * max(air - vec3(flatL), vec3(0.0)) * (airK * 1.5);
+  c = mix(dayAir, nightAir, clamp(uNight, 0.0, 1.0));
   oCol = vec4(c, 1.0);
 }`;
 
