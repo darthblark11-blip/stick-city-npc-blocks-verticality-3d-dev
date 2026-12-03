@@ -81,7 +81,7 @@ function run(label, gameSrc, atlas) {
     __traceDraw: (s, o) => rec(['Player3D.draw', drawInputs(s, o)]),
   };
   for (const n of P5_DRAWING) globals[n] = (...a) => { rec([n, ...a.map(plain)]); return stub(n); };
-  const h = load({ seed: 7, search: atlas ? '?p3datlas=1' : '', sources: gameSrc ? { 'game.js': gameSrc } : undefined, globals });
+  const h = load({ seed: 7, search: atlas ? '?p3datlas=1' : '?p3datlas=0', sources: gameSrc ? { 'game.js': gameSrc } : undefined, globals });
   h.run(`{ const draw = Player3D.draw; Player3D.draw = (s, t, o) => { __traceDraw(s, o); return draw(s, t, o); }; }
     player = new Character(0, 0, true, 'PLAYER'); player.isPlayer = true; started = true; doTick = true;
     var __actors = [player], __errors = 0;

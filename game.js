@@ -28108,7 +28108,10 @@ function player3DCanCastShadow(actor) {
 //  counter is restored; wall shadows are not queued. A figure the pass draws
 //  any differently just renders as it always did.
 // ###########################################################################
-const PLAYER3D_ATLAS_ON = typeof location !== 'undefined' && /[?&]p3datlas=1\b/.test(location.search || '');
+// On by default: the figures' fingerprints now match between the two passes
+// (see celFigureShadeBoxes), so every predicted figure is copied, not drawn
+// twice. ?p3datlas=0 turns it off.
+const PLAYER3D_ATLAS_ON = typeof location !== 'undefined' && !/[?&]p3datlas=0\b/.test(location.search || '');
 let _player3DAtlas = null, _player3DPrepCasts = 0;
 function player3DAtlasRenderer() {
   if (!PLAYER3D_ATLAS_ON || typeof createPlayer3D !== 'function' || typeof Player3D === 'undefined' || !Player3D) return null;
@@ -28226,6 +28229,8 @@ function player3DDrawActor(actor, g = window, options = {}) {
   if (!target || typeof target.drawImage !== 'function') return false;
   try {
     _player3DResetFrameBudget();
+    // Whose draw this is, for the atlas miss diagnosis.
+    if (typeof window !== 'undefined') window.__p3dKeyActor = actor;
     const _pf = FrameProf.live && !options.includeParts;
     let _t = _pf ? _profNow() : 0;
     const snapshot = options.snapshot || player3DPose(actor, options);
@@ -59707,7 +59712,11 @@ function celFigureShadeBoxes(actor, T, sW, k, day) {
     d.tops[n] = _celShadeHeight(b) / zs;
     n++;
   }
-  for (let i = n; i < 4; i++) d.tops[i] = -1e6;
+  // An unused slot is off (the shader skips a top at or below zero before
+  // reading its box). Its box is cleared too: the descriptor is shared, and
+  // the last figure's boxes left in it changed the draw's fingerprint -- same
+  // pixels, but the frame atlas could not match it and drew it twice.
+  for (let i = n; i < 4; i++) { d.tops[i] = -1e6; d.boxes[i * 4] = d.boxes[i * 4 + 1] = d.boxes[i * 4 + 2] = d.boxes[i * 4 + 3] = 0; }
   // Toward the sun. Neither ground component may be exactly zero: the shader
   // divides by them.
   const ux = -LIGHT_DX, uy = -LIGHT_DY;
@@ -59750,7 +59759,11 @@ function celFigureShadeTrees(actor, d, sL, zs, k) {
       d.spans[j * 2] = t[o + 4] * zk; d.spans[j * 2 + 1] = t[o + 5] * zk;
     }
   }
-  for (let j = m; j < CEL_SHADE_DISCS; j++) { d.spans[j * 2] = 0; d.spans[j * 2 + 1] = -1e6; }
+  // Unused crowns: off (span at or below zero), and cleared, as the boxes are.
+  for (let j = m; j < CEL_SHADE_DISCS; j++) {
+    d.spans[j * 2] = 0; d.spans[j * 2 + 1] = -1e6;
+    d.discs[j * 4] = d.discs[j * 4 + 1] = d.discs[j * 4 + 2] = d.discs[j * 4 + 3] = 0;
+  }
   d.leaf = CEL_TREE_SHADE;
   return m;
 }
@@ -85365,6 +85378,7 @@ void main() {
       batch:{ready:!!batchProgram,failure:batchFailure},bitmap:bitmapMode,
       atlas:atlasLink?{...atlasLink.atlasState(),prepared:atlasLink.stats.atlasPrepared,hits:stats.atlasHits,
         misses:stats.atlasMisses,predictedMisses:stats.atlasExpectedMisses,castMisses:stats.atlasCastMisses,
+        missWhy:stats.atlasMissWhy||{},
         full:atlasLink.stats.atlasFull,copies:atlasLink.stats.atlasCopies,failure:atlasLink.failure}:null,
       width:canvas?canvas.width:0,height:canvas?canvas.height:0,...stats,
       pipeline:{...pipeline},
@@ -86364,6 +86378,28 @@ void main() {
     }
     return (hA>>>0).toString(36)+':'+(hB>>>0).toString(36);
   }
+  // renderKey's ingredients hashed apart, for the atlas miss diagnosis: which
+  // one changed between the atlas pass and the depth pass.
+  function keyGroups(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batched){
+    const g={};
+    const grp=(name,fn)=>{hA=0x811c9dc5|0;hB=0x9e3779b9|0;fn();g[name]=(hA>>>0)+':'+(hB>>>0);};
+    grp('batched',()=>hashNum(batched?1:0));
+    grp('cast',()=>{if(cast){hashNum(7);hashList(cast.matrix);hashList(cast.color);}else hashNum(0);});
+    grp('size',()=>{hashNum(pixelW);hashNum(pixelH);hashNum(w);hashNum(h);hashNum(minZ);hashNum(maxZ);hashNum(outline);});
+    grp('pos',()=>{hashNum(x);hashNum(y);});
+    grp('view',()=>{hashNum(view.enabled?1:0);hashNum(view.offsetX);hashNum(view.offsetY);hashNum(view.invH);hashNum(view.pivotZ);});
+    grp('light',()=>{hashList(light.direction);hashNum(light.contrast);});
+    grp('shade',()=>{if(shade){hashNum(1);hashList(shade.tint);hashList(shade.boxes);hashList(shade.tops);hashList(shade.dir);hashNum(shade.soft);
+      if(shade.spans){hashList(shade.spans);hashList(shade.discs);hashNum(shade.leaf);}else hashNum(0);}else hashNum(0);});
+    grp('pose',()=>{const parts=snapshot.parts;hashNum(parts.length);
+      for(let i=0;i<parts.length;i++){const part=parts[i],sel=selected(part,options)?1:0;hashNum(sel);if(!sel)continue;
+        hashStr(part.mesh);hashStr(part.part||part.name||'');hashList(part.matrix);
+        hashNum(Number.isFinite(part.alpha)?part.alpha:-2);hashNum(part.noInk?1:0);hashNum(part.overrideMaterials?1:0);hashList(part.color);
+        const mats=part.materials;if(mats){const keys=Object.keys(mats);hashNum(keys.length);for(const k of keys){hashStr(k);hashList(mats[k]);}}else hashNum(-3);}
+      const stains=snapshot.stains||emptyArray;hashNum(stains.length);
+      for(const st of stains){hashNum(st.x);hashNum(st.y);hashNum(st.size);hashStr(st.part||'');hashList(st.color);hashNum(st.align?1:0);}});
+    return g;
+  }
   function renderFrame(){return typeof frameCount==='number'?frameCount:0;}
   function storeRender(key,pixelW,pixelH){
     // The rendered region and a transparent margin beyond it, as on the GL
@@ -86403,6 +86439,9 @@ void main() {
   const atlasSlots=new Map();
   let atlasX=0,atlasY=0,atlasRowH=0,atlasReady=false,atlasFrame=-1,atlasValidated=false,atlasBroken=false;
   let atlas2D=null,atlas2DCtx=null,prepareMode=false,atlasLink=null;
+  // Miss diagnosis, one frame in ATLAS_DIAG_EVERY: what each figure's
+  // fingerprint was made of when it was prepared.
+  const ATLAS_DIAG_EVERY=15,atlasDiag=new Map();let atlasDiagOn=false;
   stats.atlasPrepared=0;stats.atlasHits=0;stats.atlasMisses=0;stats.atlasCopies=0;stats.atlasExpectedMisses=0;
   stats.atlasCastMisses=0;stats.atlasFull=0;
   // Set by the game around the draw of a figure the atlas pass predicted. Only
@@ -86418,6 +86457,7 @@ void main() {
   }
   function atlasBegin(){
     atlasReady=false;atlasSlots.clear();atlasX=0;atlasY=0;atlasRowH=0;
+    atlasDiag.clear();atlasDiagOn=(typeof frameCount==='number'?frameCount:0)%ATLAS_DIAG_EVERY===0;
     if(!atlasRole||atlasBroken||!ensure()||gl.isContextLost())return false;
     if(canvas.width!==ATLAS_SIZE||canvas.height!==ATLAS_SIZE){canvas.width=ATLAS_SIZE;canvas.height=ATLAS_SIZE;}
     gl.disable(gl.SCISSOR_TEST);gl.viewport(0,0,ATLAS_SIZE,ATLAS_SIZE);
@@ -86461,6 +86501,7 @@ void main() {
     api.preparingNow=false;
     api.atlasLookup=(key,frame)=>atlasReady&&frame===atlasFrame?atlasSlots.get(key)||null:null;
     api.atlasImage=()=>atlas2D;
+    api.atlasDiagFor=(who)=>atlasDiagOn?(atlasDiag.get(who)||false):null;
     api.atlasState=()=>({ready:atlasReady,broken:atlasBroken,slots:atlasSlots.size,validated:atlasValidated,
       used:Math.round(100*(atlasY+atlasRowH)/ATLAS_SIZE)});
   } else {
@@ -86514,6 +86555,12 @@ void main() {
         // Preparing: render into a fresh slot, remember it by fingerprint.
         if(!prepareMode)return false;
         atlasKey=renderKey(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batchedNow,false);
+        const who=typeof window!=='undefined'?window.__p3dKeyActor:null;
+        if(atlasDiagOn&&who){
+          let rec=atlasDiag.get(who);if(!rec){rec={body:null,casts:[]};atlasDiag.set(who,rec);}
+          const g=keyGroups(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batchedNow);
+          if(cast)rec.casts.push(g);else rec.body=g;
+        }
         if(atlasSlots.has(atlasKey))return true;
         slot=atlasAlloc(pixelW,pixelH);
         // Full: the figure renders in the pass as before. It still counts as
@@ -86552,7 +86599,20 @@ void main() {
           finish('p3d.atlas',stats.lastCopyMs);
           return true;
         }
-        if(atlasLink.atlasState().ready){stats.atlasMisses++;stats.atlasExpectedMisses++;if(cast)stats.atlasCastMisses++;}
+        if(atlasLink.atlasState().ready){stats.atlasMisses++;stats.atlasExpectedMisses++;if(cast)stats.atlasCastMisses++;
+          // Which ingredient changed (sampled frames only; see keyGroups).
+          const who=typeof window!=='undefined'?window.__p3dKeyActor:null;
+          const rec=who&&atlasLink.atlasDiagFor?atlasLink.atlasDiagFor(who):null;
+          if(rec!==null&&rec!==undefined){
+            const why=stats.atlasMissWhy||(stats.atlasMissWhy={});const tag=cast?'cast.':'body.';
+            const mine=keyGroups(snapshot,options,shade,light,view,x,y,w,h,minZ,maxZ,pixelW,pixelH,outline,cast,batchedNow);
+            const was=!rec?null:cast?(rec.casts.find(g=>g.cast===mine.cast)||rec.casts[0]||null):rec.body;
+            if(!was)why[tag+(rec?'notPrepared':'actorNotPrepared')]=(why[tag+(rec?'notPrepared':'actorNotPrepared')]||0)+1;
+            else{let any=false;for(const k in mine)if(mine[k]!==was[k]){any=true;why[tag+k]=(why[tag+k]||0)+1;}
+              if(!any)why[tag+'sameKeyNoSlot']=(why[tag+'sameKeyNoSlot']||0)+1;}
+            why[tag+'sampled']=(why[tag+'sampled']||0)+1;
+          }
+        }
       }
       let cacheKey=null;
       if(!atlasRole&&api.noBatch>0&&api.renderCache&&cacheWanted&&!cast&&pipeline.validation==='verified'){
