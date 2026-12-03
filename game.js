@@ -36992,6 +36992,238 @@ function particlePaint(c, opacity) {
     }
     return paint;
 }
+// ###########################################################################
+//  BALLISTIC BLOOD -- the Blood FX sandbox's droplets (tools/blood-sandbox,
+//  bloodEngine.ts), in the game. BLOOD, WOUND_BLOOD (a death spray's stream),
+//  GORE and robot OIL used to be flat circles that slid, slowed and faded and
+//  left nothing behind. Now each one leaves the wound at the wound's height --
+//  chest height on someone standing, lower as a body falls -- and flies a real
+//  arc under gravity, drawn as the sandbox draws it: a shadow on the ground
+//  thrown along the light, a streak stretched along its motion, a wet head.
+//  Where it lands it leaves a Pass 03 pinched mark shaped by how it hit
+//  (stepBloodSimulation): a grazing drop a long streak with satellites thrown
+//  ahead, a steep one a short burst. A death spray's stream is timed to land
+//  where its puddle forms (spawnFatalSprayDropPuddle), so the stream feeds it.
+//  Gore tumbles, lands, leaves a smear and fades. Water drops leave nothing.
+//
+//  Sizes follow the sandbox's power law -- a fine spray and the odd heavy
+//  drop. Nothing here draws from p5's random(): the wildlife and fatal-spray
+//  emitters rely on their particle init leaving the shared sequence alone.
+//  The drops in view are drawn together, a few canvas calls a frame however
+//  many there are, and the marks a frame makes are pressed into each blood
+//  chunk at once. ?blooddrops=0 brings back the circles.
+// ###########################################################################
+const BLOOD_DROPS_ON = !(typeof location !== 'undefined' && /[?&]blooddrops=0\b/.test(location.search || ''));
+const BLOOD_DROP_G = 0.12;            // world units / frame^2: ~0.4 s from chest height
+const BLOOD_DROP_LANDINGS_MAX = 420;  // marks a frame (a blast's gore lands over many)
+let _bloodDropSerial = 0;
+const _bloodDropDraw = [], _bloodLandings = [], _bloodDropRuns = [];
+const _bloodDropPalettes = new Map();
+function bloodDropKind(t) { return t === 'BLOOD' || t === 'WOUND_BLOOD' || t === 'GORE' || t === 'OIL'; }
+// Water (the wet-skin drips) and anything else not blood, ichor or oil
+// flies the same arc but leaves no mark.
+function bloodDropStains(c) {
+    const l = c && c.levels; if (!l) return false;
+    return !(l[2] > l[0] * 1.2 && l[2] > l[1]);
+}
+function bloodDropInit(p, owner) {
+    if (!BLOOD_DROPS_ON) return;
+    const k = ++_bloodDropSerial;
+    const h1 = comicHitHash(k * 7 + 1), h2 = comicHitHash(k * 7 + 2), h3 = comicHitHash(k * 7 + 3);
+    p.drop = true; p.landed = false; p.fxSeed = k; p.fxAge = 0;
+    if (p.t === 'GORE') { p.r = p.sz * 0.5; p.spin = (h2 - 0.5) * 0.5; p.fxAngle = h1 * Math.PI * 2; }
+    else p.r = Math.max(0.9, Math.min(4.6, (0.9 + Math.pow(h1, 2.35) * 4.8) * 0.75));
+    // The wound's height: chest height on the living, lower as a body falls.
+    const fallen = owner && owner.isCorpse ? Math.max(0, Math.min(1, Number(owner.fP) || 1)) : (owner ? 0 : 0.3);
+    p.z = Math.max(1.5, CEL_FIGURE_H * 0.66 * (1 - fallen * 0.8) + (h2 - 0.5) * 3);
+    if (p.t === 'WOUND_BLOOD') {
+        // Lands ~16 frames out, where its own puddle forms.
+        const T = 14 + h3 * 4;
+        p.vz = (0.5 * BLOOD_DROP_G * T * T - p.z) / T; p.dragH = 0.85;
+    } else if (p.t === 'GORE') { p.vz = 1.0 + h3 * 2.2; p.dragH = 0.9; }
+    else { p.vz = 0.3 + h3 * 1.3; p.dragH = 0.9; }
+}
+function bloodDropUpdate(p) {
+    p.x += p.vx; p.y += p.vy;
+    if (!p.landed) {
+        p.vx *= p.dragH; p.vy *= p.dragH;
+        p.vz -= BLOOD_DROP_G; p.z += p.vz;
+        if (p.t === 'GORE') p.fxAngle += p.spin;
+        if (p.z <= 0) { p.z = 0; bloodDropLand(p); }
+        else if (++p.fxAge > 240) p.a = 0;   // never came down (off a ledge, out of the world)
+        return;
+    }
+    // Landed gore slides to a stop, lies a moment, and fades as it always did.
+    p.vx *= 0.6; p.vy *= 0.6;
+    if (--p.l <= 0) p.a -= 15;
+}
+function bloodDropLand(p) {
+    const gore = p.t === 'GORE';
+    if (gore) { p.landed = true; p.vz = 0; p.spin = 0; } else p.a = 0;
+    if (!doTick || !bloodDropStains(p.c)) return;
+    const h = comicHitHash(p.fxSeed * 7 + 5);
+    // A stream lands on itself: not every drop of it needs its own mark.
+    if (p.t === 'WOUND_BLOOD' && h > 0.62) return;
+    if (gore && h > 0.55) return;
+    const hs = Math.hypot(p.vx, p.vy);
+    const ratio = Math.min(2.6, hs / Math.max(0.42, Math.abs(p.vz)));
+    const w = Math.max(0.6, Math.min(4.6, (gore ? p.r * 0.7 : p.r) * (0.62 + h * 0.42)));
+    const len = Math.max(w * 1.05, Math.min(18, w * (1.05 + ratio * (1.15 + h * 0.75)) * (gore ? 1.6 : 1)));
+    const ang = hs > 0.01 ? Math.atan2(p.vy, p.vx) : h * Math.PI * 2;
+    bloodLandingPush(p.x, p.y, p.c, ang, len, w, Math.max(0.25, Math.min(0.65, 0.28 + ratio * 0.22)));
+    // A fast, heavy drop throws satellites ahead of it.
+    if (!gore && ratio > 0.65 && p.r > 1.3) {
+        const n = 1 + ((comicHitHash(p.fxSeed * 7 + 6) * 3) | 0);
+        for (let i = 0; i < n; i++) {
+            const a = comicHitHash(p.fxSeed * 13 + i * 3), b = comicHitHash(p.fxSeed * 13 + i * 3 + 1), c = comicHitHash(p.fxSeed * 13 + i * 3 + 2);
+            const dist = len * (0.9 + a * 1.1), sa = ang + (b - 0.5) * 0.44;
+            const sr = Math.max(0.45, Math.min(1.8, w * (0.24 + c * 0.24)));
+            bloodLandingPush(p.x + Math.cos(sa) * dist, p.y + Math.sin(sa) * dist * 0.82, p.c, sa, sr * (1.15 + c * 0.9), sr * 0.72, 0.5);
+        }
+    }
+}
+function bloodLandingPush(x, y, col, ang, len, wid, neck) {
+    if (_bloodLandings.length >= BLOOD_DROP_LANDINGS_MAX) return;
+    const cx = Math.floor(x / CHUNK_SIZE), cy = Math.floor(y / CHUNK_SIZE), l = col.levels;
+    _bloodLandings.push({ cx, cy, ck: (cx + 32768) * 65536 + (cy + 32768),
+        colKey: (l[0] << 16) | (l[1] << 8) | l[2], col,
+        rx: x - cx * CHUNK_SIZE, ry: y - cy * CHUNK_SIZE, reach: len + 3,
+        blob: { ox: 0, oy: 0, sz: wid * 1.6, ang, len, wid, neckRatio: neck } });
+}
+// The frame's marks, pressed into the floor blood: each chunk's surface is
+// taken once, each colour painted in one go (Player3DRefinement.paintBloodDroplets).
+const _bloodLandingOrder = (a, b) => a.ck - b.ck || a.colKey - b.colKey;
+function flushBloodLandings() {
+    const L = _bloodLandings, n = L.length;
+    if (!n) return;
+    const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement &&
+        typeof Player3DRefinement.paintBloodDroplets === 'function' ? Player3DRefinement : null;
+    if (P3R) {
+        const ldx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.60, ldy = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.80;
+        L.sort(_bloodLandingOrder);
+        for (let i = 0; i < n;) {
+            let j = i, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+            while (j < n && L[j].ck === L[i].ck) {
+                const m = L[j];
+                if (m.rx - m.reach < x0) x0 = m.rx - m.reach; if (m.rx + m.reach > x1) x1 = m.rx + m.reach;
+                if (m.ry - m.reach < y0) y0 = m.ry - m.reach; if (m.ry + m.reach > y1) y1 = m.ry + m.reach;
+                j++;
+            }
+            const e = acquireBloodChunk(bloodKey(L[i].cx, L[i].cy, false), x0, y0, x1, y1);
+            for (let k = i; k < j;) {
+                let m = k; _bloodDropRuns.length = 0;
+                while (m < j && L[m].colKey === L[k].colKey) { const b = L[m].blob; b.ox = L[m].rx; b.oy = L[m].ry; _bloodDropRuns.push(b); m++; }
+                P3R.paintBloodDroplets(e.pg, -e.bx, -e.by, _bloodDropRuns, L[k].col, ldx, ldy);
+                k = m;
+            }
+            i = j;
+        }
+    }
+    L.length = 0; _bloodDropRuns.length = 0;
+}
+function bloodDropPalette(c) {
+    const l = c.levels, key = (l[0] << 16) | (l[1] << 8) | l[2];
+    let pal = _bloodDropPalettes.get(key);
+    if (!pal) {
+        const P3R = typeof Player3DRefinement === 'object' && Player3DRefinement &&
+            typeof Player3DRefinement.deriveBloodPalette === 'function' ? Player3DRefinement : null;
+        const d = P3R ? P3R.deriveBloodPalette([l[0], l[1], l[2], 235]) : null;
+        const flat = 'rgba(' + l[0] + ',' + l[1] + ',' + l[2] + ',0.94)';
+        pal = { key, edge: d ? d.edge : flat, body: d ? d.body : flat, core: d ? d.deepCore : flat,
+            glint: d && d.glint ? d.glint : 'rgba(255,244,236,0.5)' };
+        if (_bloodDropPalettes.size > 64) _bloodDropPalettes.clear();
+        _bloodDropPalettes.set(key, pal);
+    }
+    return pal;
+}
+// One drop's shapes, into the current paths: the streak (a tapered quad from
+// where it was a frame and a third ago to where it is) and its head; for
+// gore, a tumbling irregular chunk.
+function bloodDropTrace(ctx, p, part) {
+    const sx = p.x, sy = p.y - p.z * 0.85;
+    if (p.t === 'GORE') {
+        // part 1 the chunk, part 3 its darker core, offset away from the light.
+        if (part !== 1 && part !== 3) return;
+        const k = part === 1 ? 1 : 0.52, s = p.sz * 0.5 * k, a0 = p.fxAngle, seed = p.fxSeed * 11;
+        const ox = part === 1 ? 0 : p.sz * 0.08, oy = part === 1 ? 0 : p.sz * 0.1;
+        for (let i = 0; i < 5; i++) {
+            const a = a0 + i * 1.2566 + (comicHitHash(seed + i) - 0.5) * 0.5, r = s * (0.62 + 0.45 * comicHitHash(seed + i + 7));
+            const px = sx + ox + Math.cos(a) * r, py = sy + oy + Math.sin(a) * r * 0.86;
+            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        return;
+    }
+    const vx = p.vx, vy = p.vy - p.vz * 0.85, sp = Math.hypot(vx, vy);
+    const head = Math.max(0.8, p.r * 0.75);
+    if (part === 0) {
+        if (sp < 0.05) return;
+        const ux = vx / sp, uy = vy / sp, tl = Math.min(14, sp * 1.3 + head);
+        const tx = sx - ux * tl, ty = sy - uy * tl, nx = -uy, ny = ux, w0 = head * 0.25, w1 = head * 0.95;
+        ctx.moveTo(tx + nx * w0, ty + ny * w0); ctx.lineTo(sx + nx * w1, sy + ny * w1);
+        ctx.lineTo(sx - nx * w1, sy - ny * w1); ctx.lineTo(tx - nx * w0, ty - ny * w0); ctx.closePath();
+    } else if (part === 1) {
+        ctx.moveTo(sx + head, sy); ctx.arc(sx, sy, head, 0, Math.PI * 2);
+    } else if (part === 2 && p.r > 2.4) {
+        // A pin of light on the heaviest drops' rim, toward the light (a
+        // centred dot reads as a pupil).
+        const lx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.6, ly = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.8;
+        const ll = Math.hypot(lx, ly) || 1, g = head * 0.2, gx = sx - lx / ll * head * 0.55, gy = sy - ly / ll * head * 0.55;
+        ctx.moveTo(gx + g, gy); ctx.arc(gx, gy, g, 0, Math.PI * 2);
+    }
+}
+function bloodDropShadow(ctx, p) {
+    if (p.landed || p.z < 0.3) return;
+    const lx = typeof LIGHT_DX === 'number' ? LIGHT_DX : 0.6, ly = typeof LIGHT_DY === 'number' ? LIGHT_DY : 0.8;
+    const ll = Math.hypot(lx, ly) || 1, k = p.z * 0.45 / ll;
+    const rx = Math.max(0.8, (p.t === 'GORE' ? p.sz * 0.26 : p.r * 0.7)), ry = rx * 0.64;
+    const x = p.x + lx * k, y = p.y + ly * k;
+    ctx.moveTo(x + rx, y); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+}
+// A drop drawn on its own: in a canyon's projection, under the shovel's
+// depth effect, or fading.
+function drawBloodDrop(p) {
+    const ctx = drawingContext, pal = bloodDropPalette(p.c);
+    ctx.save();
+    try {
+        ctx.globalAlpha *= Math.max(0, Math.min(1, p.a / 255));
+        ctx.beginPath(); bloodDropShadow(ctx, p); ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fill();
+        ctx.beginPath(); bloodDropTrace(ctx, p, 0); ctx.fillStyle = pal.edge; ctx.fill();
+        ctx.beginPath(); bloodDropTrace(ctx, p, 1); ctx.fillStyle = pal.body; ctx.fill();
+        ctx.beginPath(); bloodDropTrace(ctx, p, 3); ctx.fillStyle = pal.core; ctx.fill();
+        ctx.beginPath(); bloodDropTrace(ctx, p, 2); ctx.fillStyle = pal.glint; ctx.fill();
+    } finally { ctx.restore(); }
+}
+// Every drop in view this frame: shadows in one fill, then per colour the
+// streaks, the heads and the glints, each in one fill.
+const _bloodDropOrder = (a, b) => a._pk - b._pk;
+function drawBloodDropBatch() {
+    const D = _bloodDropDraw, n = D.length;
+    if (!n) return;
+    const ctx = drawingContext;
+    ctx.save();
+    try {
+        ctx.beginPath();
+        for (let i = 0; i < n; i++) bloodDropShadow(ctx, D[i]);
+        ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fill();
+        for (let i = 0; i < n; i++) { const l = D[i].c.levels; D[i]._pk = (l[0] << 16) | (l[1] << 8) | l[2]; }
+        D.sort(_bloodDropOrder);
+        for (let i = 0; i < n;) {
+            let j = i; while (j < n && D[j]._pk === D[i]._pk) j++;
+            const pal = bloodDropPalette(D[i].c);
+            ctx.beginPath(); for (let k = i; k < j; k++) bloodDropTrace(ctx, D[k], 0);
+            ctx.fillStyle = pal.edge; ctx.fill();
+            ctx.beginPath(); for (let k = i; k < j; k++) bloodDropTrace(ctx, D[k], 1);
+            ctx.fillStyle = pal.body; ctx.fill();
+            ctx.beginPath(); for (let k = i; k < j; k++) if (D[k].t === 'GORE') bloodDropTrace(ctx, D[k], 3);
+            ctx.fillStyle = pal.core; ctx.fill();
+            ctx.beginPath(); for (let k = i; k < j; k++) bloodDropTrace(ctx, D[k], 2);
+            ctx.fillStyle = pal.glint; ctx.fill();
+            i = j;
+        }
+    } finally { ctx.restore(); D.length = 0; }
+}
+
 function newParticle(x, y, c, t, dX, dY, owner = null) {
     if (_particlePool.length) {
         const p = _particlePool.pop();
@@ -37008,6 +37240,7 @@ function Particle(x, y, c, t, dX = 0, dY = 0, owner = null) {
 Particle.prototype.init = function(x, y, c, t, dX = 0, dY = 0, owner = null) {
     this.x = x; this.y = y; this.c = c; this.t = t; this.a = 255;
     this.fxSeed=0;this.fxAge=0;this.fxLife=0;this.fxAngle=0;
+    this.drop=false;this.landed=false;this.z=0;this.vz=0;this.r=0;this.spin=0;this.dragH=0.85;
     this.fxMaterial='';this.fxKind=0;this.fxStretch=1;
     shovelBindEffect(this, owner);
     if(t==='PRONE_DUST') {
@@ -37036,7 +37269,7 @@ Particle.prototype.init = function(x, y, c, t, dX = 0, dY = 0, owner = null) {
     }
     // Fatal-wound droplets receive their cone velocity from their own emitter.
     // Avoid global random draws so existing overkill animation stays identical.
-    if(t === "WOUND_BLOOD") { this.sz=2.8;this.vx=dX;this.vy=dY;this.l=16;return; }
+    if(t === "WOUND_BLOOD") { this.sz=2.8;this.vx=dX;this.vy=dY;this.l=16;bloodDropInit(this, owner);return; }
     // Size is rolled ONCE here. It used to be re-rolled inside show() every
     // frame, so every particle strobed between its extremes at 60Hz — smoke
     // swinging 20px to 40px and back. Dash and melee spawn THRUST, SPARK, GORE
@@ -37071,9 +37304,11 @@ Particle.prototype.init = function(x, y, c, t, dX = 0, dY = 0, owner = null) {
     else if (t === "EXPLOSION") { this.vx = random(-12, 12); this.vy = random(-12, 12); this.l = random(15, 30); } 
     else if (t === "SMOKE") { this.vx = dX + random(-1.5, 1.5); this.vy = dY + random(-1.5, 1.5); this.l = random(30, 60); } 
     else { this.vx = random(-4, 4); this.vy = random(-4, 4); this.l = random(10, 20); }
+    if (t === "BLOOD" || t === "GORE" || t === "OIL") bloodDropInit(this, owner);
 };
 
 Particle.prototype.update = function() {
+    if(this.drop&&bloodDropKind(this.t)){bloodDropUpdate(this);return;}
     if(this.t==='PRONE_DUST') {
         this.fxAge++;this.l--;this.x+=this.vx;this.y+=this.vy;this.vx*=.88;this.vy*=.88;
         this.a=Math.round(175*Math.max(0,1-this.fxAge/this.fxLife));return;
@@ -37093,6 +37328,7 @@ Particle.prototype.show = function() {
     shovelPaintDepthEffect(this, () => this.paint());
 };
 Particle.prototype.paint = function() {
+    if(this.drop&&bloodDropKind(this.t)){drawBloodDrop(this);return;}
     const c = this.c.levels;
     noStroke();
     if(this.t==='PRONE_DUST'){drawProneLandingDust(this);return;}
@@ -37319,6 +37555,7 @@ function drawCelExplosion(p) {
 // leaves them in [w, length) in their original relative order, and one
 // copyWithin then slides that run down to the front.
 function updateParticles() {
+    const batchDrops = BLOOD_DROPS_ON && !canyon3dLive();
     let w = particles.length;
     const left = viewLeft - 50, right = viewRight + 50;
     const top = viewTop - 50, bottom = viewBottom + 50;
@@ -37326,11 +37563,18 @@ function updateParticles() {
         const p = particles[i];
         if (doTick) p.update();
         const extra=p.t==='CEL_EXPLOSION'?p.sz*3:0;
-        if (p.x >= left-extra && p.x <= right+extra && p.y >= top-extra && p.y <= bottom+extra) { const _c3 = canyon3dPush(p.x, p.y); try { p.show(); } finally { if (_c3) pop(); } }
+        if (p.x >= left-extra && p.x <= right+extra && p.y >= top-extra && p.y <= bottom+extra) {
+            if (p.drop && batchDrops && p.a >= 255 && bloodDropKind(p.t) && shovelEffectDepth(p) <= 0) _bloodDropDraw.push(p);
+            else { const _c3 = canyon3dPush(p.x, p.y); try { p.show(); } finally { if (_c3) pop(); } }
+        }
         if (p.a > 0) { if (--w !== i) particles[w] = p; }
         else if (_particlePool.length < PARTICLE_POOL_MAX) { p.shovelOwner = null; _particlePool.push(p); }
     }
     if (w > 0) { particles.copyWithin(0, w); particles.length -= w; }
+    const t0 = FrameProf.live ? _profNow() : 0;
+    drawBloodDropBatch();
+    if (doTick) flushBloodLandings(); else _bloodLandings.length = 0;
+    if (t0) profSub('blood.drops', _profNow() - t0);
 }
 
 // Counter membership, not just hostility: the field can also contain the

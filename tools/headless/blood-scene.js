@@ -46,7 +46,7 @@ const globals = {
   rect: (x, y, w2, h2) => { if (fillOn) vctx.fillRect(x, y, w2, h2); },
   radians: (d) => d * Math.PI / 180, degrees: (r) => r * 180 / Math.PI,
 };
-const h = load({ seed: 11, sources, globals });
+const h = load({ seed: 11, sources, globals, search: process.env.SEARCH || '' });
 const r = (c) => h.run(c);
 // Real canvases for the blood surfaces only; everything else keeps the stubs.
 r(`newBloodSurface = function (w, h) { return __bloodGraphics(w, h); }; 'ok'`);
@@ -59,6 +59,56 @@ r(`player = new Character(0, 0, true, 'PLAYER'); player.isPlayer = true; isStory
 const ev = (code) => { try { r(code); } catch (e) { errors++; if (!firstErr) firstErr = String(e.stack || e).split('\n').slice(0, 4).join(' | '); } };
 // The events: a few gunshot impacts, a sword hit, a death spray's drop puddle,
 // a triangulated multi-wound puddle, a pistol headshot's single puddle, wall splashes.
+// KILL=1: a kill's flying blood instead -- a hit's spray and a bullet's,
+// a falling body's death-spray stream, an explosive kill's gore -- with a
+// frame saved mid-flight (out-air.png) and the marks after (OUT).
+// FATAL=1: a rifle kill through the game's own Corpse: its fatal spray (three
+// wound jets), the stream's drops and the puddle at their drop points.
+if (process.env.FATAL) {
+  r(`frameCount = 2; var __v = new Character(1520, 1700, false, 'NORMAL'); __v.isMilitary = true;
+     __v.decals = [{ x: 2, y: -3, sz: 4, isBulletHole: true, col: [90, 0, 0, 220] }, { x: -3, y: 2, sz: 4, isBulletHole: true, col: [90, 0, 0, 220] },
+                   { x: 4, y: 3, sz: 4, isBulletHole: true, col: [90, 0, 0, 220] }];
+     __v.fallHit = { frame: frameCount, fatal: true, wound: __v.decals[2], weapon: WEAPONS.ASSAULT_RIFLE, angle: 0.5, x: __v.x, y: __v.y };
+     var __c = new Corpse(__v.x, __v.y, 0, 0, __v.shirtCol, __v.pantsCol, 0, 0.5, __v.decals, WEAPONS.ASSAULT_RIFLE, 0.5, 'NORMAL', __v.bodyW, __v.bodyH, __v);
+     JSON.stringify({ spray: !!__c.fatalSpray, wounds: __c.fatalSpray ? __c.fatalSpray.wounds.length : 0 })`);
+  console.log('corpse', r(`JSON.stringify({ spray: !!__c.fatalSpray, wounds: __c.fatalSpray ? __c.fatalSpray.wounds.length : 0 })`));
+  const shot = (f, name) => {
+    vctx.setTransform(1, 0, 0, 1, 0, 0); vctx.fillStyle = '#3b414c'; vctx.fillRect(0, 0, W, H);
+    vctx.save(); vctx.translate(W / 2, H / 2); vctx.scale(ZOOM, ZOOM); vctx.translate(-CX, -CY);
+    ev(`drawBloodLayer(false)`); ev(`frameCount = ${f}; updateParticles()`); vctx.restore();
+    fs.writeFileSync(name, view.toBuffer('image/png'));
+  };
+  for (let f = 3; f < 330; f++) {
+    ev(`frameCount = ${f}; deltaTime = 1000 / 60; __c.update(); updateBloodPools();`);
+    if (f === +(process.env.AIRFRAME || 60)) shot(f, OUT.replace(/\.png$/, '') + '-air.png');
+    else { vctx.save(); vctx.translate(-1e5, -1e5); ev(`frameCount = ${f}; updateParticles()`); vctx.restore(); }
+  }
+  shot(330, OUT);
+  console.log(JSON.stringify({ out: OUT, errors, firstErr, pools: r('bloodPools.length'), drops: r('_bloodDropSerial'), left: r('__c.fatalSpray ? __c.fatalSpray.left : -1') }));
+  process.exit(0);
+}
+if (process.env.KILL) {
+  r(`var __victim = new Character(1520, 1700, false, 'NORMAL'); __victim.isMilitary = true; var __body = { isCorpse: true, fP: 0.45 }; 'ok'`);
+  ev(`emit(1520, 1700, 15, color(90, 0, 0), "BLOOD", 0, 0, __victim)`);
+  ev(`emit(1520, 1700, 8, color(108, 10, 16), "BLOOD", 18, 3, __victim)`);
+  ev(`emit(1640, 1760, 60, color(108, 10, 16), "GORE", 0, 0, __victim)`);
+  const shot = (f) => {
+    vctx.setTransform(1, 0, 0, 1, 0, 0); vctx.fillStyle = '#3b414c'; vctx.fillRect(0, 0, W, H);
+    vctx.save(); vctx.translate(W / 2, H / 2); vctx.scale(ZOOM, ZOOM); vctx.translate(-CX, -CY);
+    ev(`drawBloodLayer(false)`); ev(`frameCount = ${f}; updateParticles()`); vctx.restore();
+  };
+  for (let f = 2; f < 260; f++) {
+    if (f < 64 && f % 2 === 0) ev(`{ const a = -0.5 + Math.sin(${f} * 0.31) * 0.25, sp = 3.6 * (0.55 + 0.45 * (1 - ${f} / 64)); particles.push(newParticle(1500, 1690, color(90, 0, 0), 'WOUND_BLOOD', Math.cos(a) * sp, Math.sin(a) * sp, __body)); }`);
+    ev(`frameCount = ${f}; deltaTime = 1000 / 60; updateBloodPools();`);
+    if (f === +(process.env.AIRFRAME || 14)) { shot(f); fs.writeFileSync(OUT.replace(/\.png$/, '') + '-air.png', view.toBuffer('image/png')); }
+    else { vctx.save(); vctx.translate(-1e5, -1e5); ev(`frameCount = ${f}; updateParticles()`); vctx.restore(); }
+  }
+  vctx.setTransform(1, 0, 0, 1, 0, 0); vctx.fillStyle = '#3b414c'; vctx.fillRect(0, 0, W, H);
+  vctx.save(); vctx.translate(W / 2, H / 2); vctx.scale(ZOOM, ZOOM); vctx.translate(-CX, -CY); ev(`drawBloodLayer(false)`); vctx.restore();
+  fs.writeFileSync(OUT, view.toBuffer('image/png'));
+  console.log(JSON.stringify({ out: OUT, errors, firstErr, particles: r('particles.length'), drops: r('_bloodDropSerial') }));
+  process.exit(0);
+}
 ev(`stampImpactBlood(1390, 1560, 0.4, 18, 1111)`);
 ev(`stampImpactBlood(1430, 1600, -0.6, 20, 2222)`);
 ev(`stampImpactBlood(1700, 1820, 2.6, 18, 3333)`);
