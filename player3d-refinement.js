@@ -891,6 +891,17 @@
   // head mathematically round (~1.02 aspect, never egg-stretched!).
   const OBLIQUE_TILT = 0.20;
 
+  // The live camera's tilt. OBLIQUE_TILT is where it rests; game.js eases it a
+  // few degrees lower while the aim is held straight up or down (CAM_LEAN), and
+  // every figure drawn through the live view takes the same tilt that frame.
+  // Explicit camera descriptors (stamps, cutscenes, tests) never see it.
+  let obliqueTiltNow = OBLIQUE_TILT;
+  function setObliqueTilt(t) {
+    obliqueTiltNow = Number.isFinite(t) ? Math.max(0, Math.min(0.6, t)) : OBLIQUE_TILT;
+    return obliqueTiltNow;
+  }
+  function obliqueTilt() { return obliqueTiltNow; }
+
   function applyViewDepth(view, context, explicit, matrix, determinant, vw, vh, scale, actorScale, maxZ) {
     if (!view || !view.enabled) return view;
     // Respect explicit camera descriptors (cutscenes, stamps, tests) untouched.
@@ -907,7 +918,7 @@
     // remains completely zoom-invariant even at high close-up zoom.
     const syX = (-matrix.c / determinant) * scale;
     const syY = (matrix.a / determinant) * scale;
-    const tiltDist = -OBLIQUE_TILT * height;
+    const tiltDist = -obliqueTiltNow * height;
 
     const offsetX = view.offsetX + syX * tiltDist;
     const offsetY = view.offsetY + syY * tiltDist;
@@ -919,7 +930,7 @@
       offsetY,
       height,
       invH: 1 / height,
-      obliqueTilt: OBLIQUE_TILT,
+      obliqueTilt: obliqueTiltNow,
     };
   }
 
@@ -6079,6 +6090,8 @@ void main() {
 
   return {
     OBLIQUE_TILT,
+    setObliqueTilt,
+    obliqueTilt,
     BLOOD_KIND_CRIMSON,
     BLOOD_KIND_ICHOR,
     BLOOD_KIND_OIL,

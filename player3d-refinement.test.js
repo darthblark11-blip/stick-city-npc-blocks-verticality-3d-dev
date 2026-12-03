@@ -179,6 +179,23 @@ test('applyViewDepth applies zoom-invariant oblique tilt while preserving pivotZ
   assert.strictEqual(explicitOut, baseView);
 });
 
+test('setObliqueTilt moves the live view tilt; explicit views never see it, and it rests at OBLIQUE_TILT', () => {
+  const baseView = { enabled: true, offsetX: 0, offsetY: 0, height: 1000, invH: 0.001, pivotZ: 0, scale: 2, actorScale: 1 };
+  const identityScaled = { a: 2, b: 0, c: 0, d: 2, e: 720, f: 450 };
+  assert.equal(R.obliqueTilt(), R.OBLIQUE_TILT, 'rests at OBLIQUE_TILT');
+  try {
+    assert.equal(R.setObliqueTilt(0.36), 0.36);
+    const tilted = R.applyViewDepth(baseView, null, null, identityScaled, 4, 1440, 900, 2, 1, 36);
+    assert.ok(Math.abs(tilted.offsetY / tilted.height + 0.36) < 1e-9, `tilt ratio ${tilted.offsetY / tilted.height}`);
+    assert.equal(tilted.obliqueTilt, 0.36);
+    assert.strictEqual(R.applyViewDepth(baseView, null, { enabled: true }, identityScaled, 4, 1440, 900, 2, 1, 36), baseView);
+    assert.equal(R.setObliqueTilt(5), 0.6, 'held to 0.6');
+    assert.equal(R.setObliqueTilt(NaN), R.OBLIQUE_TILT, 'garbage puts it back at rest');
+  } finally {
+    R.setObliqueTilt(R.OBLIQUE_TILT);
+  }
+});
+
 test('player restores original proportions with slightly skinnier arms, spherical earless head, HUD emoji faces, and no hair by default', () => {
   const asset = { schemaVersion: 1, meshes: {} };
   R.registerMeshes(asset);

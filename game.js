@@ -10067,7 +10067,7 @@ function resetRunState() {
   squadCommandMode = false; squadCommand = null;
   killcamMode = false; killcamTarget = { x: 0, y: 0 }; killcamTimer = 0;
   doTick = true; winTimer = 0; playerRespawnTimer = 0;
-  screenShake = 0; camX = 0; camY = 0; zoom = 0.66;
+  screenShake = 0; camX = 0; camY = 0; zoom = 0.66; cameraLeanReset();
   hpGhost = 100; hpGhostHold = 0; hpPrev = 100;
   shGhost = 100; shGhostHold = 0; shPrev = 100;
   meleeInputHeld = false; cannonInputHeld = false; grenadeInputHeld = false;
@@ -10660,6 +10660,101 @@ function profEndFrame() {
   P.frames = 0; P.dtAcc = 0; P.worst = 0;
 }
 
+// HOLD THE AIM STRAIGHT UP OR DOWN AND THE CAMERA DROPS A FEW DEGREES.
+//
+// Aim up for a moment and the camera eases lower behind the player: the 3D
+// figures show more of the side that faces the bottom of the screen -- his
+// back -- and the view breathes out a little, so there is more of it ahead.
+// Aim down and it eases lower in front of him: more chest and face, and the
+// view closes in a touch as the camera comes down toward him. Let go, or swing
+// the aim round to the side, and it eases back to level.
+//
+// Only the figures take the extra tilt (Player3DRefinement.setObliqueTilt), and
+// all of them do, because it is one camera. Buildings, props and the terrain
+// keep MASS_TILT: terrain chunks are baked with it and cannot follow a camera
+// that moves every few seconds. Horses are flat 2D art, so while the player
+// rides, the lean stays level rather than slide him off the saddle.
+//
+// ?camlean=0 turns it off and leaves the figures at OBLIQUE_TILT exactly;
+// ?camlean=1.5 makes every part of it half again as strong.
+const CAM_LEAN = {
+  gain: (() => {
+    const m = typeof location !== 'undefined' && /[?&]camlean=([0-9.]+)/.exec(location.search || '');
+    const v = m ? parseFloat(m[1]) : 1;
+    return Number.isFinite(v) ? Math.max(0, Math.min(3, v)) : 1;
+  })(),
+  DWELL: 600,     // ms the aim must stay up (or down) before the camera moves
+  GRACE: 250,     // ms it may stray (a re-grip, a twitch) and still count as held
+  EASE_IN: 1100,  // ms from level to fully lowered
+  EASE_OUT: 800,  // ms back to level
+  TURN: 900,      // ms for the view to swing from aiming-up's to aiming-down's
+  CONE: 0.80,     // |sin(aim)| to start: within ~37 degrees of straight up or down
+  KEEP: 0.62,     // ...and to stay, once lowered: within ~52 degrees
+  TILT: 0.16,     // added to the figures' OBLIQUE_TILT (0.20): ~11 degrees -> ~19
+  WIDEN: 0.035,   // aiming up, the zoom eases out this much: more view ahead
+  CLOSE: 0.025,   // aiming down, it eases in this much: the camera comes down
+  sign: 0, hold: 0, away: 0, held: false, toward: 0, ramp: 0, amt: 0, dir: 0, frame: -1,
+};
+function cameraLeanApply() {
+  const L = CAM_LEAN;
+  if (!(L.gain > 0)) return;
+  const R = typeof Player3DRefinement === 'object' && Player3DRefinement;
+  if (R && typeof R.setObliqueTilt === 'function') R.setObliqueTilt(R.OBLIQUE_TILT + L.TILT * L.gain * L.amt);
+}
+function cameraLeanReset() {
+  const L = CAM_LEAN;
+  L.sign = 0; L.hold = 0; L.away = 0; L.held = false; L.toward = 0; L.ramp = 0; L.amt = 0; L.dir = 0;
+  cameraLeanApply();
+}
+// Which way the player is holding the aim: 1 up, -1 down, 0 neither. Aiming
+// means the stick pushed past the same 15% the touch controls count as aiming
+// (a mouse counts while its button is down), and the direction is the way the
+// figure actually faces, so a bow drawn back still reads the way it points.
+function cameraLeanAim(cone) {
+  if (isDead || !player || player.dead || !(player.hp > 0) || player.mounted ||
+      !rightStick || !rightStick.active) return 0;
+  const travel = Number.isFinite(rightStick.dist) ? rightStick.dist : Math.hypot(rightStick.dx || 0, rightStick.dy || 0);
+  if (!(travel > .15)) return 0;
+  const s = Math.sin(player.aimAngle || 0);
+  return s <= -cone ? 1 : s >= cone ? -1 : 0;
+}
+// Once a frame, from the camera. `live` when the ordinary walking camera is in
+// charge; any other camera (killcam, cutscenes, build placement) eases it out.
+function cameraLeanStep(live) {
+  const L = CAM_LEAN;
+  if (L.frame === frameCount) return;
+  L.frame = frameCount;
+  if (!(L.gain > 0)) return;
+  const dt = Math.min(100, Math.max(0, Number(deltaTime) || 0));
+  const aim = live ? cameraLeanAim(L.held ? L.KEEP : L.CONE) : 0;
+  if (aim) {
+    L.away = 0;
+    if (aim !== L.sign) { L.sign = aim; L.hold = 0; }
+    L.hold += dt;
+    // A flip from up to down keeps the camera lowered; the view only swings
+    // round once the new direction has been held as long as the first.
+    if (L.hold >= L.DWELL) {
+      if (!L.held && L.ramp <= 0) L.dir = aim;
+      L.held = true; L.toward = aim;
+    }
+  } else if (!live || (L.away += dt) > L.GRACE) {
+    L.sign = 0; L.hold = 0; L.held = false;
+  }
+  L.ramp = L.held ? Math.min(1, L.ramp + dt / L.EASE_IN) : Math.max(0, L.ramp - dt / L.EASE_OUT);
+  if (L.held && L.dir !== L.toward) {
+    const step = 2 * dt / L.TURN;
+    L.dir = L.dir < L.toward ? Math.min(L.toward, L.dir + step) : Math.max(L.toward, L.dir - step);
+  }
+  L.amt = L.ramp * L.ramp * (3 - 2 * L.ramp);
+  cameraLeanApply();
+}
+// The walking camera's zoom, as a multiple of its usual target.
+function cameraLeanZoom() {
+  const L = CAM_LEAN, k = L.amt * L.gain;
+  if (!(k > 0)) return 1;
+  return 1 - k * (L.dir >= 0 ? L.WIDEN * L.dir : L.CLOSE * L.dir);
+}
+
 function draw() {
   handleControllerUIInput();
   drawGameFrame();
@@ -11089,7 +11184,8 @@ function drawGameFrame() {
         // enough to show the whole outline, because a ghost whose edges are off
         // screen is one the player cannot line up.
         const _bz = (typeof buildPlacementZoom === 'function') ? buildPlacementZoom() : null;
-        zoom = lerp(zoom, _bz !== null ? _bz : (inOverworldView ? 0.45 : targetZoom), _bz !== null ? 0.14 : 0.1);
+        cameraLeanStep(_bz === null && !inOverworldView);
+        zoom = lerp(zoom, _bz !== null ? _bz : (inOverworldView ? 0.45 : targetZoom * cameraLeanZoom()), _bz !== null ? 0.14 : 0.1);
         if (window.currentPan === undefined) window.currentPan = 0;
 
         let targetPan = rightStick.active ? (150 * rightStick.dist) : 0; 
@@ -11098,11 +11194,12 @@ function drawGameFrame() {
         let targetCamX = player.x + cos(player.aimAngle) * window.currentPan;
         let targetCamY = player.y + sin(player.aimAngle) * window.currentPan;
         
-        camX = lerp(camX, targetCamX - (width / 2) / zoom, 0.08); 
+        camX = lerp(camX, targetCamX - (width / 2) / zoom, 0.08);
         camY = lerp(camY, targetCamY - (height / 2) / zoom, 0.08);
     }
 }
-
+// Killcam and cutscene cameras: the lean eases back to level under them.
+cameraLeanStep(false);
 }
 doTick = (!killcamMode || (frameCount % 4 === 0)) && !isPaused && !inDarchonCall && !inTownCutscene && !inFarmCutscene && !inFarmPostCutscene && !inPostAmbushCutscene && !inFortCutscene && !undergroundRouteBusy();
 updateSwordHitFeedback();
