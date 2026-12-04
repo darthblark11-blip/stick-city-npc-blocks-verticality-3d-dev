@@ -1554,10 +1554,16 @@ function controllerPauseScreen() {
     });
     add('BACK', 'BACK', center - 125, height - 70, 250, 50, screen.back);
   } else if (pauseMenuState === 'TABLET') {
-    const sections = [['AUGMENTS', 'SUIT AUGMENTS'], ['WEAPONS', 'WEAPONS'], ['INVENTORY', 'INVENTORY'], ['JOURNAL', 'JOURNAL']];
-    sections.forEach(([id, label], i) => row(id, label, height / 2 - 100 + i * 50,
-      () => { if (id === 'JOURNAL') journalRead = true; pauseMenuState = id; }));
-    back(height / 2 + 100);
+    const sections = [['AUGMENTS', 'SUIT AUGMENTS'], ['WEAPONS', 'WEAPONS'], ['INVENTORY', 'INVENTORY'], ['GROOMING', 'GROOMING & HAIR'], ['JOURNAL', 'JOURNAL']];
+    sections.forEach(([id, label], i) => row(id, label, height / 2 - 125 + i * 50,
+      () => { if (id === 'JOURNAL') journalRead = true; if (id === 'GROOMING') playerHairGroomingReturnState = 'TABLET'; pauseMenuState = id; }));
+    back(height / 2 + 125);
+  } else if (pauseMenuState === 'GROOMING') {
+    const layout = playerGroomingLayout();
+    layout.actions.forEach(b => add(b.id, b.label, b.x, b.y, b.w, b.h, b.onClick, !!b.disabled));
+    layout.swatches.forEach(sw => add('COLOR:' + sw.id, sw.name, sw.x, sw.y, sw.w, sw.h, sw.onClick, false));
+    screen.back = layout.onBack;
+    add('BACK', layout.backBtn.label, layout.backBtn.x, layout.backBtn.y, layout.backBtn.w, layout.backBtn.h, layout.onBack);
   } else if (pauseMenuState === 'INVENTORY') {
     const perPage = Math.max(1, Math.floor((height - 300) / 53));
     const pages = Math.max(1, Math.ceil(forestHuntInventory.length / perPage));
@@ -3085,6 +3091,7 @@ if (isStoryMode) {
     generateMap(); 
     let pS = getSafeSpawn(false); 
     player = new Character(pS.x, pS.y, true);
+    syncPlayerHairToActor(player);
   
     if (smgUnlocked) { player.mags["MACHINE GUN"] = 3; player.weaponAmmo["MACHINE GUN"] = playerMagazineCapacity(WEAPONS.SMG); }
     if (dualSmgUnlocked) { player.mags["DUAL SMGS"] = 3; player.weaponAmmo["DUAL SMGS"] = playerMagazineCapacity(WEAPONS.DUAL_SMG); }
@@ -3351,6 +3358,8 @@ const FRONTIER_TOWN_LANDMARKS = {
   sheriff: { x: 1602, y: -2000, w: 225, h: 170 },
   board: { x: 1450, y: -2110 },
   duel: { x: 1300, y: -1140 },
+  // The barber's door, on the boardwalk below its south front.
+  barber: { x: 740, y: -1350, w: 185, h: 130, door: { x: 740, y: -1252 } },
   bounds: { x0: -450, y0: -4800, x1: 3600, y1: 300 }
 };
 function frontierTownLandmarks() { return FRONTIER_TOWN_LANDMARKS; }
@@ -10020,6 +10029,7 @@ function resetRunState() {
   weather = null; isRaining = false; lastWeatherRollHour = -1;
   worldTimeMs = DAY_MS * (8 / 24); clockLastMs = null; worldClockDtMs = 0;
   window.worldClockSeeded = false;
+  resetPlayerHairState();
   extraction = null; travelDirection = null;
   window.travelArrival = null; window.__biomeAnchorPending = null;
   militaryToBring = 0; window.escortHome = null; window.escortWasF = 0;
@@ -12571,13 +12581,17 @@ if (swordPickedUp || window.pickaxeOwned || window.shovelOwned) {
           drawUpgradeMenu();
       } 
       else if (pauseMenuState === "TABLET") {
-          fill(0, 150, 255); textSize(40); text("DAD'S TABLET", width/2, height/2 - 150);
-          drawBtn(height/2 - 100, "SUIT AUGMENTS");
-          drawBtn(height/2 - 50, "WEAPONS");
-          drawBtn(height/2, "INVENTORY");
-          drawBtn(height/2 + 50, "JOURNAL");
-          drawBtn(height/2 + 100, "BACK");
+          fill(0, 150, 255); textSize(40); text("DAD'S TABLET", width/2, height/2 - 175);
+          drawBtn(height/2 - 125, "SUIT AUGMENTS");
+          drawBtn(height/2 - 75, "WEAPONS");
+          drawBtn(height/2 - 25, "INVENTORY");
+          drawBtn(height/2 + 25, "GROOMING & HAIR");
+          drawBtn(height/2 + 75, "JOURNAL");
+          drawBtn(height/2 + 125, "BACK");
       } 
+      else if (pauseMenuState === "GROOMING") {
+          drawPlayerGroomingMenu();
+      }
       else if (pauseMenuState === "INVENTORY") {
           drawForestHuntInventory();
       } 
@@ -20750,7 +20764,15 @@ function figureIdentity(c) {
            ninjaSuit:!!(c.isPlayer&&ninjaSuitUnlocked),chemistSuit:!!(c.isPlayer&&chemistSuitUnlocked),
            cowboySuit:!!(c.isPlayer&&cowboySuitEquipped),
            explosiveArmor:!!((c.isPlayer||c.isMilitary)&&explosiveArmorUnlocked),
-           jetpack:!!((c.isPlayer&&jetpackUnlocked)||c.eType==='AERIAL'||c.eType==='AERIAL_BOMBER'||c.eType==='AERIAL_TANK') };
+           jetpack:!!((c.isPlayer&&jetpackUnlocked)||c.eType==='AERIAL'||c.eType==='AERIAL_BOMBER'||c.eType==='AERIAL_TANK'),
+           hairGrowthStage:c.isPlayer?(Number(c.hairGrowthStage)||0):0,
+           beardGrowthStage:c.isPlayer?(Number(c.beardGrowthStage)||0):0,
+           hairStageIndex:c.isPlayer&&Number.isInteger(c.hairStageIndex)?c.hairStageIndex:0,
+           beardStageIndex:c.isPlayer&&Number.isInteger(c.beardStageIndex)?c.beardStageIndex:0,
+           hairStageFrac:c.isPlayer&&Number.isFinite(c.hairStageFrac)?c.hairStageFrac:0,
+           beardStageFrac:c.isPlayer&&Number.isFinite(c.beardStageFrac)?c.beardStageFrac:0,
+           hairBaseCol:c.isPlayer&&Array.isArray(c.hairBaseCol)?c.hairBaseCol.slice():null,
+           hairHiCol:c.isPlayer&&Array.isArray(c.hairHiCol)?c.hairHiCol.slice():null };
 }
 
 // Street residents use the same joints, soft cel surfaces and world light as
@@ -30860,6 +30882,7 @@ this.skeletonTimer = 0;
       updateCrouchFacing(this,typeof deltaTime==='number'?deltaTime:1000/60);
       updateStandingFacing(this,typeof deltaTime==='number'?deltaTime:1000/60);
       rememberFigureMotion(this,this.x-motionX,this.y-motionY);
+      updateCurrentPlayerHairPhysics(this,this.x-motionX,this.y-motionY);
     }
   }
 
@@ -41227,12 +41250,15 @@ else if (mx > width/2 - 120 && mx < width/2 + 120 && my > height/2 - 110 && my <
       else if (pauseMenuState === "TABLET") {
 
           if (mx > btnX && mx < btnX + btnW) {
-              if (my > height/2 - 100 && my < height/2 - 60) { pauseMenuState = "AUGMENTS"; return false; }
-              if (my > height/2 - 50 && my < height/2 - 10) { pauseMenuState = "WEAPONS"; return false; }
-              if (my > height/2 && my < height/2 + 40) { pauseMenuState = "INVENTORY"; return false; }
-              if (my > height/2 + 50 && my < height/2 + 90) { journalRead = true; pauseMenuState = "JOURNAL"; return false; }
-              if (my > height/2 + 100 && my < height/2 + 140) { pauseMenuState = "MAIN"; return false; } 
+              if (my > height/2 - 125 && my < height/2 - 85) { pauseMenuState = "AUGMENTS"; return false; }
+              if (my > height/2 - 75 && my < height/2 - 35) { pauseMenuState = "WEAPONS"; return false; }
+              if (my > height/2 - 25 && my < height/2 + 15) { pauseMenuState = "INVENTORY"; return false; }
+              if (my > height/2 + 25 && my < height/2 + 65) { playerHairGroomingReturnState = "TABLET"; pauseMenuState = "GROOMING"; return false; }
+              if (my > height/2 + 75 && my < height/2 + 115) { journalRead = true; pauseMenuState = "JOURNAL"; return false; }
+              if (my > height/2 + 125 && my < height/2 + 165) { pauseMenuState = "MAIN"; return false; } 
           }
+      } else if (pauseMenuState === "GROOMING") {
+          return handlePlayerGroomingClicks(mx, my);
       } else if (pauseMenuState === "INVENTORY") {
           return handleForestHuntInventoryTap(mx, my);
       } else { 
@@ -42087,6 +42113,8 @@ function saveGame() {
         // The time of year rides with the time of day, lock included.
         seasonProgress: typeof seasonProgress !== 'undefined' ? seasonProgress : 0,
         seasonLocked: typeof seasonLocked !== 'undefined' ? !!seasonLocked : false,
+        // The player's hair: how long, what colour, when last cut.
+        playerHair: serializeCurrentPlayerHair(),
         // The sky, and where it is in its own cycle. isRaining alone is not the
         // weather: lastWeatherRollHour is what says whether this hour's roll has
         // already happened, and without it a reload either re-rolls immediately
@@ -42136,6 +42164,7 @@ function loadGame() {
         if (typeof state.seasonProgress === 'number' && Number.isFinite(state.seasonProgress))
           seasonProgress = _wrapSeason(state.seasonProgress);
         if (typeof state.seasonLocked === 'boolean') seasonLocked = state.seasonLocked;
+        restoreCurrentPlayerHair(state.playerHair);
         window.nm0AmbushClearedStatus = state.nm0AmbushClearedStatus || false;
         window.northGateBreached = state.northGateBreached || false;
         window.northGateBreachedStatus = state.northGateBreachedStatus || false;
@@ -42290,6 +42319,7 @@ function loadGame() {
         if (typeof state.seasonProgress === 'number' && Number.isFinite(state.seasonProgress))
           seasonProgress = _wrapSeason(state.seasonProgress);
         if (typeof state.seasonLocked === 'boolean') seasonLocked = state.seasonLocked;
+        restoreCurrentPlayerHair(state.playerHair);
         // Put the sky back where it was, rather than rolling a new one.
         //
         // Loading used to force isRaining false and set lastWeatherRollHour to
@@ -71025,7 +71055,11 @@ function setSeasonDay(day) {
   return setSeason((day - SEASON_EQUINOX_DAY) / 365);
 }
 function advanceSeason(days) {
-  return setSeason(seasonProgress + (Number(days) || 0) / SEASON_YEAR_DAYS);
+  const d = Number(days) || 0;
+  const res = setSeason(seasonProgress + d / SEASON_YEAR_DAYS);
+  // Days skipped are skipped for the player's hair as well.
+  if (d !== 0 && typeof advancePlayerHairByDays === 'function') advancePlayerHairByDays(d);
+  return res;
 }
 function lockSeason(on) { seasonLocked = on === undefined ? true : !!on; return seasonLocked; }
 const _worldCal = { yearDay: 1, month: 1, monthDay: 1, weekDay: 1, season: 'SPRING', seasonMonth: 1, hour: 8 };
@@ -71051,6 +71085,434 @@ if (typeof window !== 'undefined') {
   window.setSeason = setSeason; window.setSeasonDay = setSeasonDay;
   window.advanceSeason = advanceSeason; window.lockSeason = lockSeason;
   window.seasonName = seasonName; window.worldCalendar = worldCalendar; window.SUN = SUN;
+}
+
+// ############################################################################
+//  HAIR THAT GROWS (the player only)
+//
+//  Ported from the AI Studio hair build. The model lives in
+//  player3d-refinement.js (createPlayerHairState, evaluatePlayerHairGrowth,
+//  trimPlayerHairState, updatePlayerHairPhysics); this is the game's side of
+//  it. One state for the run, grown by the world clock, cut at Dad's tablet or
+//  at the frontier barber, saved with the run, and handed to the player's actor
+//  so the 3D model, the HUD portrait and -- through figureIdentity -- his
+//  corpse all wear the same hair.
+//
+//  Growth is real human growth on the game's calendar (28-day months, twelve
+//  to a year): about 12.7 mm of scalp hair and 12.2 mm of beard a month. On a
+//  48-minute day that is slow on purpose. A fresh run opens on a tactical crop
+//  and a bare chin; stubble shows after about three and a half in-game days.
+//
+//  ?hairrate=N       grows hair N times faster (for trying it out; not saved)
+//  ?hairstage=H,B    puts the hair at head stage H (0-9), beard stage B (0-6)
+// ############################################################################
+const PLAYER_HAIR_DEFAULT_START = Object.freeze({
+  calendarDays: 0,
+  headDays: 76.0,  // ~34.5 mm: a run opens on the tactical crop (stage 4)
+  beardDays: 0,    // clean shaven on day one
+  growthRate: 1.0,
+  autoGrow: true,
+});
+const PLAYER_HAIR_URL = (() => {
+  const out = { rate: 1, head: null, beard: null };
+  try {
+    const q = typeof location !== 'undefined' && location ? String(location.search || '') : '';
+    const r = /[?&]hairrate=([0-9.]+)/.exec(q);
+    if (r && Number.isFinite(+r[1])) out.rate = Math.max(0, Math.min(5000, +r[1]));
+    const s = /[?&]hairstage=(\d+)(?:[,:](\d+))?/.exec(q);
+    if (s) { out.head = Math.min(9, +s[1]); if (s[2] !== undefined) out.beard = Math.min(6, +s[2]); }
+  } catch (_) {}
+  return out;
+})();
+let playerHairState = null;
+let playerHairGroomingReturnState = 'TABLET';
+// How long the hair was when the actor was last given it. The clock re-syncs
+// only once it has grown by a twentieth of a day (a couple of real minutes),
+// so nothing is evaluated or allocated on an ordinary frame.
+const _playerHairSync = { headDays: NaN, beardDays: NaN };
+
+function _playerHairApi() {
+  return (typeof Player3DRefinement === 'object' && Player3DRefinement &&
+    typeof Player3DRefinement.createPlayerHairState === 'function') ? Player3DRefinement : null;
+}
+function _playerHairActor() {
+  return typeof player !== 'undefined' && player && player.isPlayer ? player : null;
+}
+function playerHairApplyUrlStages(s) {
+  const api = _playerHairApi();
+  if (!api || !s || (PLAYER_HAIR_URL.head === null && PLAYER_HAIR_URL.beard === null)) return;
+  api.trimPlayerHairState(s, 'set_stages', {
+    headStage: PLAYER_HAIR_URL.head === null ? undefined : PLAYER_HAIR_URL.head,
+    beardStage: PLAYER_HAIR_URL.beard === null ? undefined : PLAYER_HAIR_URL.beard,
+  });
+}
+function initPlayerHairState() {
+  if (playerHairState) return playerHairState;
+  const api = _playerHairApi();
+  if (!api) return null;
+  playerHairState = api.createPlayerHairState(PLAYER_HAIR_DEFAULT_START);
+  playerHairApplyUrlStages(playerHairState);
+  return playerHairState;
+}
+function getPlayerHairInfo() {
+  const s = initPlayerHairState(), api = _playerHairApi();
+  return s && api ? api.evaluatePlayerHairGrowth(s) : null;
+}
+
+// Hand the hair to the actor: stage, how far into the stage, colour. The 3D
+// model reads these off the actor (appendPlayerDetailParts), figureIdentity
+// freezes them into a corpse, and the HUD portrait repaints on a change.
+function syncPlayerHairToActor(actor = _playerHairActor()) {
+  const s = initPlayerHairState(), api = _playerHairApi();
+  if (!s || !api) return null;
+  const info = actor && actor.isPlayer
+    ? api.applyPlayerHairGrowthToActor(actor, s)
+    : api.evaluatePlayerHairGrowth(s);
+  _playerHairSync.headDays = s.headDays;
+  _playerHairSync.beardDays = s.beardDays;
+  if (typeof hudHeadHairChanged === 'function') hudHeadHairChanged(info);
+  return info;
+}
+function resetPlayerHairState() {
+  playerHairState = null;
+  initPlayerHairState();
+  return syncPlayerHairToActor();
+}
+// The world clock's share, every tick, in in-game days.
+function advancePlayerHairByDays(deltaDays) {
+  const d = Number(deltaDays);
+  if (!Number.isFinite(d) || d === 0) return null;
+  const s = initPlayerHairState(), api = _playerHairApi();
+  if (!s || !api) return null;
+  const cal = Number(s.calendarDays) || 0;
+  api.advancePlayerHairState(s, d * PLAYER_HAIR_URL.rate);
+  s.calendarDays = Math.max(0, cal + d);   // ?hairrate speeds the hair, not the calendar
+  if (Math.abs(s.headDays - _playerHairSync.headDays) < 0.05 &&
+      Math.abs(s.beardDays - _playerHairSync.beardDays) < 0.05) return null;
+  return syncPlayerHairToActor();
+}
+function trimPlayerHair(action, targetStage) {
+  const s = initPlayerHairState(), api = _playerHairApi();
+  if (!s || !api) return null;
+  api.trimPlayerHairState(s, action, targetStage);
+  if (typeof sfx !== 'undefined' && sfx && typeof sfx.charge === 'function') sfx.charge();
+  return syncPlayerHairToActor();
+}
+function setPlayerHairColor(presetOrRgb, hiRgb) {
+  const s = initPlayerHairState(), api = _playerHairApi();
+  if (!s || !api) return null;
+  api.setPlayerHairColorPreset(s, presetOrRgb, hiRgb);
+  if (typeof sfx !== 'undefined' && sfx && typeof sfx.charge === 'function') sfx.charge();
+  return syncPlayerHairToActor();
+}
+function serializeCurrentPlayerHair() {
+  const s = initPlayerHairState(), api = _playerHairApi();
+  return s && api ? api.serializePlayerHairState(s) : null;
+}
+// A save from before hair existed has none: the run gets the opening crop.
+function restoreCurrentPlayerHair(raw) {
+  const api = _playerHairApi();
+  if (!api) return null;
+  if (!raw || typeof raw !== 'object') return resetPlayerHairState();
+  playerHairState = api.deserializePlayerHairState(raw);
+  playerHairApplyUrlStages(playerHairState);
+  return syncPlayerHairToActor();
+}
+
+// --- The barber's chair: Dad's tablet (GROOMING & HAIR) or the frontier barber.
+// Cutting only: nothing here can make hair longer. Back returns to the tablet;
+// from the barber, DONE goes straight back to the street.
+function openPlayerGroomingMenu(returnTo = 'TABLET') {
+  playerHairGroomingReturnState = returnTo;
+  if (!isPaused) {
+    if (typeof consumePauseControlInputs === 'function') consumePauseControlInputs();
+    window.lastPauseTime = typeof millis === 'function' ? millis() : 0;
+  }
+  isPaused = true;
+  pauseMenuState = 'GROOMING';
+  syncPlayerHairToActor();
+  if (typeof sfx !== 'undefined' && sfx && typeof sfx.charge === 'function') sfx.charge();
+  return true;
+}
+function closePlayerGroomingMenu() {
+  if (playerHairGroomingReturnState) pauseMenuState = playerHairGroomingReturnState;
+  else if (typeof resumeFromPause === 'function') resumeFromPause();
+  else { isPaused = false; pauseMenuState = 'MAIN'; }
+}
+
+// Laid out on a fixed 680 x 404 card and scaled to the screen, so a phone held
+// sideways gets all of it. Rectangles come back twice: `design` in card units
+// for drawing, `actions`/`swatches`/`backBtn` in screen pixels for taps.
+const GROOMING_CARD_W = 680, GROOMING_CARD_H = 404;
+function playerGroomingLayout() {
+  const info = getPlayerHairInfo();
+  const s = Math.max(0.3, Math.min(1, (width - 24) / GROOMING_CARD_W, (height - 12) / GROOMING_CARD_H));
+  const ox = (width - GROOMING_CARD_W * s) / 2, oy = (height - GROOMING_CARD_H * s) / 2;
+  const toScreen = (r) => Object.assign({}, r, { x: ox + r.x * s, y: oy + r.y * s, w: r.w * s, h: r.h * s });
+  const pad = 22, gap = 14, innerW = GROOMING_CARD_W - pad * 2, halfW = (innerW - gap) / 2;
+  const leftX = pad, rightX = pad + halfW + gap;
+  const btnH = 34, row1Y = 200, row2Y = 242, subW = (halfW - 8) / 2;
+  const hs = info ? info.headStage : 0, bs = info ? info.beardStage : 0;
+  const design = [
+    { id: 'TRIM_HAIR',   label: 'TRIM HAIR',   x: leftX,             y: row1Y, w: subW, h: btnH, disabled: hs <= 0, onClick: () => trimPlayerHair('trim_hair') },
+    { id: 'SHORT_CROP',  label: 'SHORT CROP',  x: leftX + subW + 8,  y: row1Y, w: subW, h: btnH, disabled: hs <= 3, onClick: () => trimPlayerHair('short_crop') },
+    { id: 'BUZZ_HAIR',   label: 'BUZZ CUT',    x: leftX,             y: row2Y, w: subW, h: btnH, disabled: hs <= 2, onClick: () => trimPlayerHair('buzz_hair') },
+    { id: 'SHAVE_HEAD',  label: 'SHAVE HEAD',  x: leftX + subW + 8,  y: row2Y, w: subW, h: btnH, disabled: hs <= 0, onClick: () => trimPlayerHair('shave_head') },
+    { id: 'TRIM_BEARD',  label: 'TRIM BEARD',  x: rightX,            y: row1Y, w: subW, h: btnH, disabled: bs <= 0, onClick: () => trimPlayerHair('trim_beard') },
+    { id: 'SHAVE_BEARD', label: 'SHAVE BEARD', x: rightX + subW + 8, y: row1Y, w: subW, h: btnH, disabled: bs <= 0, onClick: () => trimPlayerHair('shave_beard') },
+    { id: 'CLEAN_SHAVE', label: 'CLEAN SHAVE ALL', x: rightX,        y: row2Y, w: halfW, h: btnH, disabled: hs <= 0 && bs <= 0, onClick: () => trimPlayerHair('clean_shave') },
+  ];
+  const api = _playerHairApi();
+  const presets = api && api.HAIR_COLOR_PRESETS ? api.HAIR_COLOR_PRESETS : [];
+  const swY = 306, swH = 34, swGap = 8;
+  const swW = presets.length ? (innerW - swGap * (presets.length - 1)) / presets.length : innerW;
+  const swDesign = presets.map((p, i) => ({
+    id: p.id, name: p.name, base: p.base, hi: p.hi, active: !!info && info.colorPresetId === p.id,
+    x: leftX + i * (swW + swGap), y: swY, w: swW, h: swH, onClick: () => setPlayerHairColor(p.id),
+  }));
+  const backDesign = { label: playerHairGroomingReturnState ? 'BACK' : 'DONE',
+    x: (GROOMING_CARD_W - 200) / 2, y: 356, w: 200, h: 36 };
+  return {
+    s, ox, oy, info, pad, leftX, rightX, halfW, innerW, swY,
+    design, swDesign, backDesign,
+    actions: design.map(toScreen), swatches: swDesign.map(toScreen), backBtn: toScreen(backDesign),
+    onBack: closePlayerGroomingMenu,
+  };
+}
+
+function drawPlayerGroomingMenu() {
+  const L = playerGroomingLayout();
+  const info = L.info;
+  const api = _playerHairApi();
+  const cfg = api && api.HAIR_GROWTH_CONFIG ? api.HAIR_GROWTH_CONFIG : null;
+  // The pointer in card units, for the hover outlines.
+  const pmx = (mouseX - L.ox) / L.s, pmy = (mouseY - L.oy) / L.s;
+  const over = (r) => pmx >= r.x && pmx <= r.x + r.w && pmy >= r.y && pmy <= r.y + r.h;
+
+  push();
+  translate(L.ox, L.oy);
+  scale(L.s);
+  fill(14, 22, 30, 242);
+  stroke(74, 152, 198, 220);
+  strokeWeight(2);
+  rect(0, 0, GROOMING_CARD_W, GROOMING_CARD_H, 12);
+
+  // Header: the HUD portrait (wearing the hair), title, date, growth rates.
+  const portSize = 64, portX = L.leftX, portY = 14;
+  if (typeof hudHeadGroomingPortrait === 'function') hudHeadGroomingPortrait(drawingContext, portX, portY, portSize);
+  const tx = portX + portSize + 14;
+  noStroke();
+  textAlign(LEFT, TOP);
+  fill(90, 210, 255);
+  textSize(22);
+  text('BARBER & GROOMING', tx, 16);
+  fill(198, 216, 230);
+  textSize(12);
+  const cal = typeof worldCalendar === 'function' ? worldCalendar() : null;
+  const clockText = typeof worldClockLabel === 'function' ? worldClockLabel() : '';
+  text((cal ? 'MONTH ' + cal.month + '  ·  DAY ' + cal.monthDay + '  ·  ' + cal.season : '') +
+    (clockText ? '  ·  ' + clockText : ''), tx, 44);
+  fill(138, 172, 194);
+  textSize(11);
+  if (info) text('Natural growth: scalp ' + info.headMmPerGameMonth.toFixed(1) + ' mm a month  ·  beard ' +
+    info.beardMmPerGameMonth.toFixed(1) + ' mm a month', tx, 62);
+  stroke(52, 92, 118, 160);
+  strokeWeight(1);
+  line(L.leftX, 88, L.leftX + L.innerW, 88);
+
+  // The two growth cards.
+  const cardY = 98, cardH = 92;
+  const monthDays = cfg ? cfg.gameMonthDays : 28;
+  const nextText = (days) => days >= monthDays
+    ? 'NEXT IN ' + (days / monthDays).toFixed(1) + ' MO' : 'NEXT IN ' + days.toFixed(1) + ' D';
+  const card = (cx, title, stage, maxStage, label, mm, inches, nextDays, pct, accent) => {
+    fill(20, 32, 44, 230);
+    stroke(62, 102, 128, 180);
+    strokeWeight(1.4);
+    rect(cx, cardY, L.halfW, cardH, 8);
+    noStroke();
+    textAlign(LEFT, TOP);
+    fill(144, 182, 206);
+    textSize(11);
+    text(title, cx + 12, cardY + 10);
+    textAlign(RIGHT, TOP);
+    fill(accent[0], accent[1], accent[2]);
+    text('STAGE ' + stage + ' / ' + maxStage, cx + L.halfW - 12, cardY + 10);
+    textAlign(LEFT, TOP);
+    fill(244, 248, 252);
+    textSize(16);
+    text(label, cx + 12, cardY + 26);
+    const barX = cx + 12, barY = cardY + 52, barW = L.halfW - 24, barH = 10;
+    fill(10, 16, 22);
+    stroke(54, 82, 104);
+    strokeWeight(1);
+    rect(barX, barY, barW, barH, 4);
+    noStroke();
+    fill(accent[0], accent[1], accent[2]);
+    if (pct > 0.005) rect(barX + 1, barY + 1, Math.max(4, (barW - 2) * Math.min(1, pct)), barH - 2, 3);
+    fill(168, 192, 208);
+    textSize(11);
+    text(mm < 0.05 ? '0.0 mm' : mm.toFixed(1) + ' mm (' + inches.toFixed(2) + '")', cx + 12, cardY + 70);
+    textAlign(RIGHT, TOP);
+    text(stage >= maxStage ? 'MAX LENGTH' : nextText(nextDays), cx + L.halfW - 12, cardY + 70);
+  };
+  if (info) {
+    const headMax = cfg ? cfg.headMaxDays : 926, beardMax = cfg ? cfg.beardMaxDays : 356.5;
+    card(L.leftX, 'HEAD HAIR', info.headStage, info.headMaxStage, info.headLabel, info.headLengthMm,
+      info.headLengthInches, info.headNextDays, info.headDays / headMax, [82, 212, 255]);
+    card(L.rightX, 'FACIAL HAIR', info.beardStage, info.beardMaxStage, info.beardLabel, info.beardLengthMm,
+      info.beardLengthInches, info.beardNextDays, info.beardDays / beardMax, [242, 190, 96]);
+  }
+
+  // Cuts and shaves.
+  for (const b of L.design) {
+    const hover = !b.disabled && over(b);
+    if (b.disabled) { fill(24, 30, 38, 180); stroke(56, 68, 80, 140); }
+    else { fill(hover ? 42 : 26, hover ? 74 : 46, hover ? 98 : 64); stroke(hover ? 120 : 76, hover ? 220 : 138, hover ? 255 : 178); }
+    strokeWeight(1.5);
+    rect(b.x, b.y, b.w, b.h, 6);
+    noStroke();
+    textAlign(CENTER, CENTER);
+    fill(b.disabled ? 110 : 242);
+    textSize(12);
+    text(b.label, b.x + b.w * 0.5, b.y + b.h * 0.5 + 1);
+  }
+
+  // Tones.
+  noStroke();
+  textAlign(LEFT, TOP);
+  fill(144, 182, 206);
+  textSize(11);
+  text('HAIR & BEARD TONE', L.leftX, L.swY - 16);
+  for (const sw of L.swDesign) {
+    const hover = over(sw);
+    fill(sw.base[0], sw.base[1], sw.base[2]);
+    if (sw.active) stroke(104, 232, 255); else if (hover) stroke(210, 228, 240); else stroke(64, 86, 102);
+    strokeWeight(sw.active ? 2.6 : 1.4);
+    rect(sw.x, sw.y, sw.w, sw.h, 6);
+    noStroke();
+    fill(sw.hi[0], sw.hi[1], sw.hi[2]);
+    rect(sw.x + 3, sw.y + 3, sw.w - 6, 7, 3);
+    textAlign(CENTER, CENTER);
+    const luma = sw.base[0] * 0.299 + sw.base[1] * 0.587 + sw.base[2] * 0.114;
+    fill(luma > 125 ? 18 : 242);
+    textSize(9);
+    text(sw.name, sw.x + sw.w * 0.5, sw.y + sw.h * 0.62);
+  }
+
+  const bk = L.backDesign, bkHover = over(bk);
+  fill(bkHover ? 48 : 30, bkHover ? 86 : 50, bkHover ? 112 : 68);
+  stroke(bkHover ? 132 : 98, bkHover ? 226 : 168, bkHover ? 255 : 208);
+  strokeWeight(1.8);
+  rect(bk.x, bk.y, bk.w, bk.h, 7);
+  noStroke();
+  textAlign(CENTER, CENTER);
+  fill(248);
+  textSize(14);
+  text(bk.label, bk.x + bk.w * 0.5, bk.y + bk.h * 0.5 + 1);
+  pop();
+}
+
+function handlePlayerGroomingClicks(mx, my) {
+  const L = playerGroomingLayout();
+  const hit = (r) => mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
+  for (const b of L.actions) if (!b.disabled && hit(b)) { b.onClick(); return false; }
+  for (const sw of L.swatches) if (hit(sw)) { sw.onClick(); return false; }
+  if (hit(L.backBtn)) { L.onBack(); return false; }
+  return false;
+}
+
+// --- Hair physics, once a frame from the player's update. Wind and weather,
+// running, turning, recoil, the jetpack and rain all move it; on a buzz cut
+// and a bare chin there is nothing that can move, so nothing is run.
+const playerHairPhysicsDebug = { wind: null, wetness: NaN };
+function updateCurrentPlayerHairPhysics(actor, dx = 0, dy = 0) {
+  if (!actor || !actor.isPlayer) return null;
+  const api = _playerHairApi();
+  if (!api || typeof api.updatePlayerHairPhysics !== 'function') return null;
+  // An actor made by any route (a new run, a level, a load) picks the hair up here.
+  if (actor.hairStageIndex === undefined) syncPlayerHairToActor(actor);
+  if (isPaused) return actor._playerHairPhysics || null;
+  if (!(actor.hairStageIndex >= 4) && !(actor.beardStageIndex >= 3)) {
+    actor._playerHairPhysics = null;
+    return null;
+  }
+  const elapsedMs = typeof deltaTime === 'number' && Number.isFinite(deltaTime) ? deltaTime : 1000 / 60;
+  const dt = Math.max(1 / 240, Math.min(0.05, elapsedMs / 1000));
+  const stancePose = typeof actorStancePose === 'function' ? actorStancePose(actor) : null;
+  const hasFrameDelta = Number.isFinite(dx) && Number.isFinite(dy) && Math.hypot(dx, dy) < 120;
+  const wKind = typeof weather === 'object' && weather && weather.kind ? String(weather.kind) : '';
+  const indoors = typeof frontierSaloonIsInside === 'function' && !!frontierSaloonIsInside();
+  const rainingNow = !indoors && (!!(typeof isRaining === 'boolean' && isRaining) || wKind === 'ACID_RAIN');
+  const recoil = Math.max((Number(actor.weaponKick) || 0) * 0.45, (actor.muzzleFlash || 0) > 0 ? 0.85 : 0);
+  actor._playerHairPhysics = api.updatePlayerHairPhysics(actor._playerHairPhysics, {
+    elapsedMs,
+    frame: typeof frameCount === 'number' ? frameCount : -1,
+    x: Number(actor.x) || 0,
+    y: Number(actor.y) || 0,
+    vx: hasFrameDelta ? dx / dt : undefined,
+    vy: hasFrameDelta ? dy / dt : undefined,
+    headYaw: Number.isFinite(actor.aimAngle) ? actor.aimAngle : (Number(actor.angle) || 0),
+    isMoving: !!actor.isMoving,
+    gait: Number(actor.gait) || 0,
+    walkCycle: Number(actor.walkCycle) || 0,
+    dashActive: (actor.dashTimer || 0) > 0,
+    meleeActive: (actor.meleeTimer || 0) > 0,
+    recoil,
+    crouch: stancePose ? (Number(stancePose.crouch) || 0) : 0,
+    prone: stancePose ? (Number(stancePose.prone) || 0) : 0,
+    headStage: actor.hairStageIndex | 0,
+    beardStage: actor.beardStageIndex | 0,
+    hasJetpack: typeof jetpackUnlocked === 'boolean' ? jetpackUnlocked : true,
+    weatherKind: indoors ? '' : wKind,
+    weatherGust: 0,
+    isRaining: rainingNow,
+    windScale: indoors ? 0 : 1,
+    debugWind: playerHairPhysicsDebug.wind,
+    debugWetness: Number.isFinite(playerHairPhysicsDebug.wetness) ? playerHairPhysicsDebug.wetness : undefined,
+  });
+  return actor._playerHairPhysics;
+}
+
+// Console: PLAYER_HAIR.advanceMonths(6), .setStages(8, 5), .setColor('AUBURN'),
+// .setWind(0, 180), .openMenu(). Days skipped here move the season as well.
+if (typeof window !== 'undefined') {
+  window.PLAYER_HAIR = {
+    get config() { const api = _playerHairApi(); return api ? api.HAIR_GROWTH_CONFIG : null; },
+    getState() { return getPlayerHairInfo(); },
+    advanceDays(days) {
+      const d = Number(days) || 0;
+      if (typeof advanceSeason === 'function') advanceSeason(d); else advancePlayerHairByDays(d);
+      return getPlayerHairInfo();
+    },
+    advanceMonths(months) { return this.advanceDays((Number(months) || 0) * SEASON_MONTH_DAYS); },
+    advanceYears(years) { return this.advanceDays((Number(years) || 0) * SEASON_YEAR_DAYS); },
+    setStages(headStage, beardStage) { return trimPlayerHair('set_stages', { headStage, beardStage }); },
+    trim(action, stage) { return trimPlayerHair(action, stage); },
+    setColor(presetOrRgb, hiRgb) { return setPlayerHairColor(presetOrRgb, hiRgb); },
+    setAutoGrow(on) { const s = initPlayerHairState(); if (s) s.autoGrow = !!on; return getPlayerHairInfo(); },
+    setGrowthRate(rate) {
+      const s = initPlayerHairState();
+      if (s && Number.isFinite(rate)) s.growthRate = Math.max(0, Math.min(100, rate));
+      return getPlayerHairInfo();
+    },
+    getPhysics() {
+      const a = _playerHairActor(), p = a && a._playerHairPhysics;
+      return p ? { wind: [p.windWx, p.windWy], wetness: p.wetness, jetpackBillow: p.jetpackBillow,
+        crown: { ...p.crown }, leftCurtain: { ...p.leftCurtain }, rightCurtain: { ...p.rightCurtain },
+        backMid: { ...p.backMid }, backTip: { ...p.backTip }, beardMid: { ...p.beardMid }, beardTip: { ...p.beardTip } } : null;
+    },
+    setWind(vx, vy, gust) {
+      playerHairPhysicsDebug.wind = vx === null || vx === undefined ? null
+        : { vx: Number(vx) || 0, vy: Number(vy) || 0, gust: Number.isFinite(gust) ? gust : 0.75 };
+      return playerHairPhysicsDebug.wind;
+    },
+    setWetness(v) {
+      playerHairPhysicsDebug.wetness = v === null || v === undefined ? NaN : Math.max(0, Math.min(1, Number(v) || 0));
+      return Number.isFinite(playerHairPhysicsDebug.wetness) ? playerHairPhysicsDebug.wetness : null;
+    },
+    openMenu(returnTo) { return openPlayerGroomingMenu(returnTo === undefined ? 'TABLET' : returnTo); },
+  };
 }
 
 let worldTimeMs   = DAY_MS * (8 / 24);   // replaced by seedWorldClock() on run start
@@ -71392,6 +71854,8 @@ function updateWorldClock() {
   worldTimeMs = (worldTimeMs + dt) % DAY_MS;
   // The year turns with the day: SEASON_YEAR_DAYS of them to a full cycle.
   if (!seasonLocked) seasonProgress = _wrapSeason(seasonProgress + dt / (DAY_MS * SEASON_YEAR_DAYS));
+  // The player's hair grows on the same clock, while he is alive to grow it.
+  if (player && player.isPlayer && player.hp > 0 && !isDead) advancePlayerHairByDays(dt / DAY_MS);
   tickForestHuntingSupply(dt);
 
   // One weather roll per in-game hour — 24 chances a day, which is what makes
@@ -73375,9 +73839,33 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   const headRx = headR;
   const headRy = headR;
 
+  // The player's hair as it is now (see HAIR THAT GROWS).
+  const _hair = hudHeadHairPaint();
+  const _hStage = _hair.head, _bStage = _hair.beard, _hRgb = _hair.rgb;
+  const _hBase = _hair.base, _hDark = _hair.dark, _hHi = _hair.hi;
+
   g.save();
   g.translate(headX, headY);
   g.rotate(roll);
+
+  // Back flowing hair silhouette for Shoulder Length (7), Jetpack Drape (8), and Over-Jetpack Mane (9)
+  if (_hStage >= 7) {
+    const bw = _hStage >= 9 ? 46 : _hStage === 8 ? 42 : 37;
+    const bh = _hStage >= 9 ? 54 : _hStage === 8 ? 46 : 38;
+    g.fillStyle = _hDark;
+    g.strokeStyle = '#0d1218';
+    g.lineWidth = 2.6;
+    g.beginPath();
+    g.moveTo(-bw * 0.88, -10);
+    g.quadraticCurveTo(-bw * 1.04, 18, -bw * 0.84, bh);
+    g.quadraticCurveTo(-bw * 0.42, bh - (_hStage >= 8 ? 5 : 2), -14, bh - 4);
+    g.lineTo(14, bh - 4);
+    g.quadraticCurveTo(bw * 0.42, bh - (_hStage >= 8 ? 5 : 2), bw * 0.84, bh);
+    g.quadraticCurveTo(bw * 1.04, 18, bw * 0.88, -10);
+    g.closePath();
+    g.fill();
+    g.stroke();
+  }
 
   // Circular Stick City cranium silhouette path helper
   const traceCranium = () => {
@@ -73675,6 +74163,66 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   // Expressive Mouth
   const mx = fx * 0.96;
   const my = fy + 16.5;
+  // Facial hair inside the cranium clip, under the mouth (stages 1-6).
+  if (_bStage >= 1) {
+    if (_bStage <= 2) {
+      // Stage 1: Shadow Stubble (faint) / Stage 2: Heavy Stubble (denser)
+      const stAlpha = _bStage === 1 ? 0.24 : 0.48;
+      const lipAlpha = _bStage === 1 ? 0.20 : 0.42;
+      g.fillStyle = 'rgba(' + _hRgb[0] + ',' + _hRgb[1] + ',' + _hRgb[2] + ',' + stAlpha + ')';
+      g.beginPath();
+      g.moveTo(-headR + 3, fy + (_bStage === 1 ? 11 : 8));
+      g.quadraticCurveTo(mx, fy + (_bStage === 1 ? 16 : 14), headR - 3, fy + (_bStage === 1 ? 11 : 8));
+      g.lineTo(headR + 2, headR + 4);
+      g.lineTo(-headR - 2, headR + 4);
+      g.closePath();
+      g.fill();
+      g.fillStyle = 'rgba(' + _hRgb[0] + ',' + _hRgb[1] + ',' + _hRgb[2] + ',' + lipAlpha + ')';
+      g.beginPath();
+      g.ellipse(mx, my - 3.6, (_bStage === 1 ? 7.4 : 8.6) * faceScaleX, _bStage === 1 ? 1.9 : 2.5, 0, 0, Math.PI * 2);
+      g.fill();
+    } else {
+      // Stages 3-6: Short / Medium / Full / Long Frontier cheek & jaw coverage
+      const cheekTop = _bStage >= 6 ? (fy + 4.0) : _bStage === 5 ? (fy + 5.8) : _bStage === 4 ? (fy + 7.6) : (fy + 9.6);
+      const lipDip = _bStage >= 5 ? (my - 1.6) : _bStage === 4 ? (my + 0.6) : (my + 2.6);
+      g.fillStyle = _hBase;
+      g.beginPath();
+      g.moveTo(-headR - 2, cheekTop - 4);
+      g.quadraticCurveTo(mx - 15 * faceScaleX, cheekTop + 5, mx - 8 * faceScaleX, lipDip);
+      g.quadraticCurveTo(mx, lipDip + 2.5, mx + 8 * faceScaleX, lipDip);
+      g.quadraticCurveTo(mx + 15 * faceScaleX, cheekTop + 5, headR + 2, cheekTop - 4);
+      g.lineTo(headR + 4, headR + 6);
+      g.lineTo(-headR - 4, headR + 6);
+      g.closePath();
+      g.fill();
+      // Right-side beard cel shadow
+      g.fillStyle = _hDark;
+      g.beginPath();
+      g.ellipse(mx + 13, headR - 4, 18, 16, -0.2, 0, Math.PI * 2);
+      g.fill();
+      // Mustache hugging upper lip
+      const mwSt = (_bStage >= 6 ? 12.6 : _bStage === 5 ? 11.2 : _bStage === 4 ? 9.8 : 8.8) * faceScaleX;
+      const mhSt = _bStage >= 6 ? 4.2 : _bStage === 5 ? 3.4 : _bStage === 4 ? 2.9 : 2.3;
+      g.fillStyle = _hBase;
+      g.strokeStyle = '#0d1218';
+      g.lineWidth = 1.4;
+      g.beginPath();
+      g.moveTo(mx - mwSt, my - 1.8);
+      g.quadraticCurveTo(mx - mwSt * 0.45, my - 2.6 - mhSt, mx, my - 2.2 - mhSt * 0.65);
+      g.quadraticCurveTo(mx + mwSt * 0.45, my - 2.6 - mhSt, mx + mwSt, my - 1.8);
+      g.quadraticCurveTo(mx + mwSt * 0.4, my - 1.5, mx, my - 2.6);
+      g.quadraticCurveTo(mx - mwSt * 0.4, my - 1.5, mx - mwSt, my - 1.8);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      // Subtle lower-lip parting so mouth expressions stay readable through dark beards
+      g.fillStyle = skinMid;
+      g.beginPath();
+      g.ellipse(mx, my + 0.8, 7.2 * faceScaleX, 2.6, 0, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
   g.strokeStyle = '#0d1218';
   g.lineWidth = 2.4;
   g.lineCap = 'round';
@@ -73787,6 +74335,29 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     g.fillRect(mx - mw * 0.65, my + 1.2 - mh + 0.8, mw * 1.3, 2.0);
   }
 
+  // Stage 1 Scalp Stubble & Stage 2 Buzz Cut sit clipped flush to the spherical scalp
+  if (_hStage === 1 || _hStage === 2) {
+    const hlY = (_hStage === 1 ? -19.0 : -17.5) + fy * 0.32;
+    g.fillStyle = _hStage === 1
+      ? ('rgba(' + _hRgb[0] + ',' + _hRgb[1] + ',' + _hRgb[2] + ',0.38)')
+      : _hBase;
+    g.beginPath();
+    g.moveTo(-headR - 2, -5);
+    g.quadraticCurveTo(-24 + yaw * 4, hlY + 4, -14 + yaw * 6, hlY);
+    g.quadraticCurveTo(yaw * 6, hlY - 3, 14 + yaw * 6, hlY);
+    g.quadraticCurveTo(24 + yaw * 4, hlY + 4, headR + 2, -5);
+    g.lineTo(headR + 2, -headR - 4);
+    g.lineTo(-headR - 2, -headR - 4);
+    g.closePath();
+    g.fill();
+    if (_hStage === 2) {
+      g.fillStyle = _hHi;
+      g.beginPath();
+      g.ellipse(-10 - yaw * 4, -25, 13, 5.5, -0.25, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
   g.restore(); // end cranium clip
 
   // Bold Stick City ink outline around cranium
@@ -73794,6 +74365,127 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   g.strokeStyle = '#0d1218';
   g.lineWidth = 3.2;
   g.stroke();
+
+  // Hair and beard over the outline, under every hat, headband and effect below.
+  // Stage 4-6 cascading chin beard extending past lower jaw outline
+  if (_bStage >= 4) {
+    const bDrop = _bStage >= 6 ? 50 : _bStage === 5 ? 42 : 36;
+    const bWide = _bStage >= 6 ? 27 : _bStage === 5 ? 24 : 20;
+    const isLong = _bStage >= 6;
+    const traceBeard = () => {
+      g.beginPath();
+      g.moveTo(-bWide, 19);
+      g.quadraticCurveTo(-bWide * 0.92, bDrop - 7, mx - (isLong ? 8 : 5), bDrop);
+      g.quadraticCurveTo(mx, bDrop + (isLong ? 4 : 2), mx + (isLong ? 8 : 5), bDrop);
+      g.quadraticCurveTo(bWide * 0.92, bDrop - 7, bWide, 19);
+      g.quadraticCurveTo(mx, 28, -bWide, 19);
+      g.closePath();
+    };
+    traceBeard();
+    g.fillStyle = _hBase;
+    g.fill();
+    g.save();
+    traceBeard();
+    g.clip();
+    g.fillStyle = _hHi;
+    g.beginPath();
+    g.ellipse(mx - 7, 30, 6.5, isLong ? 7.5 : 4.5, -0.3, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = _hDark;
+    g.beginPath();
+    g.ellipse(mx + 8, isLong ? 38 : 33, 8.5, isLong ? 9 : 5.5, 0.25, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+    g.strokeStyle = '#0d1218';
+    g.lineWidth = 2.6;
+    g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(-bWide, 19);
+    g.quadraticCurveTo(-bWide * 0.92, bDrop - 7, mx - (isLong ? 8 : 5), bDrop);
+    g.quadraticCurveTo(mx, bDrop + (isLong ? 4 : 2), mx + (isLong ? 8 : 5), bDrop);
+    g.quadraticCurveTo(bWide * 0.92, bDrop - 7, bWide, 19);
+    g.stroke();
+  }
+
+  // Sculpted 3D Head Hair Cap (Stages 3-9) rendered above cranium outline
+  // Stages 3-5: short -> tactical -> shaggy overgrown; Stages 6-9: naturally parted center/brow curtains growing past shoulders!
+  if (_hStage >= 3) {
+    const isParted = _hStage >= 6;
+    const crownLift = _hStage === 3 ? 35.0 : _hStage === 4 ? 36.8 : _hStage === 5 ? 39.2 : _hStage === 6 ? 40.0 : _hStage === 7 ? 41.2 : _hStage === 8 ? 42.4 : 43.8;
+    const sideDrop = _hStage === 3 ? -1 : _hStage === 4 ? 3 : _hStage === 5 ? 11 : _hStage === 6 ? 18 : _hStage === 7 ? 26 : _hStage === 8 ? 34 : 42;
+    const sideOut = _hStage === 3 ? 33.4 : _hStage === 4 ? 34.0 : _hStage === 5 ? 35.6 : _hStage === 6 ? 36.8 : _hStage === 7 ? 38.0 : _hStage === 8 ? 39.4 : 41.0;
+    const fringeY = (_hStage === 3 ? -16.8 : _hStage === 4 ? -15.2 : _hStage === 5 ? -12.6 : _hStage === 6 ? -11.5 : -10.5) + fy * 0.28;
+    const partX = yaw * 6 + (isParted ? 0 : -8);
+    const traceHair = () => {
+      g.beginPath();
+      g.moveTo(-sideOut, sideDrop);
+      g.quadraticCurveTo(-sideOut - (_hStage >= 8 ? 2.5 : 0.8), -16, -24, -crownLift + 6);
+      if (isParted) {
+        // Natural center-parted crown silhouette dipping subtly at the part
+        g.quadraticCurveTo(-11, -crownLift - 1.5, partX, -crownLift + 3.5);
+        g.quadraticCurveTo(11, -crownLift - 1.5, 24, -crownLift + 6);
+      } else {
+        g.quadraticCurveTo(-6, -crownLift - (_hStage >= 5 ? 2 : 0), 8, -crownLift + 1);
+        g.quadraticCurveTo(25, -crownLift + 6, sideOut + 0.8, -15);
+      }
+      if (isParted) {
+        g.quadraticCurveTo(sideOut + (_hStage >= 8 ? 2.5 : 0.8), -15, sideOut, 2);
+      }
+      g.quadraticCurveTo(sideOut, Math.min(10, sideDrop), sideOut - 1, sideDrop);
+      if (isParted) {
+        // Clear center/brow parting V exposing forehead cleanly between left & right curtains
+        g.quadraticCurveTo(29, sideDrop * 0.25, 24 + yaw * 3, fringeY + 6);
+        g.quadraticCurveTo(13 + yaw * 4, fringeY - 1.5, partX + 2.5, fringeY - 9.5);
+        g.quadraticCurveTo(partX, fringeY - 12.0, partX - 2.5, fringeY - 9.5);
+        g.quadraticCurveTo(-13 + yaw * 4, fringeY - 1.5, -24 + yaw * 3, fringeY + 6);
+        g.quadraticCurveTo(-29, sideDrop * 0.25, -sideOut, sideDrop);
+      } else {
+        g.quadraticCurveTo(28, -5, 23 + yaw * 3, fringeY + 2);
+        g.quadraticCurveTo(10 + yaw * 4, fringeY - (_hStage >= 5 ? 3.5 : 1.5), partX + 8, fringeY + (_hStage >= 5 ? 2.5 : 0.8));
+        g.quadraticCurveTo(partX, fringeY - 4.2, partX - 10, fringeY + 1.6);
+        g.quadraticCurveTo(-24 + yaw * 3, fringeY + 3, -28, -4);
+      }
+      g.closePath();
+    };
+    traceHair();
+    g.fillStyle = _hBase;
+    g.fill();
+    g.save();
+    traceHair();
+    g.clip();
+    g.fillStyle = _hHi;
+    if (isParted) {
+      g.beginPath();
+      g.ellipse(-14 - yaw * 2, -crownLift + 12, 10.5, 4.4, -0.35, 0, Math.PI * 2);
+      g.fill();
+      g.beginPath();
+      g.ellipse(14 - yaw * 2, -crownLift + 13, 9.5, 4.0, 0.35, 0, Math.PI * 2);
+      g.fill();
+    } else {
+      g.beginPath();
+      g.ellipse(-10 - yaw * 3, -crownLift + 11, _hStage >= 5 ? 14 : 11, 4.6, -0.26, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.fillStyle = _hDark;
+    g.beginPath();
+    g.ellipse(18 - yaw * 3, -crownLift + 15, 11, 6.2, 0.42, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+    traceHair();
+    g.strokeStyle = '#0d1218';
+    g.lineWidth = 2.6;
+    g.lineJoin = 'round';
+    g.stroke();
+    if (isParted) {
+      // Crisp center parting line crease along upper crown
+      g.strokeStyle = '#0d1218';
+      g.lineWidth = 1.9;
+      g.beginPath();
+      g.moveTo(partX, fringeY - 11.5);
+      g.lineTo(partX * 0.6, -crownLift + 4);
+      g.stroke();
+    }
+  }
 
   // Orbiting golden stun stars above head in STUNNED state
   if (stateIdx === 10) {
@@ -79391,10 +80083,83 @@ function updatePlayerHudHead() {
   updateHudHeadAnimation(ms, headState);
 }
 
+// The HUD portrait wears the player's hair (see HAIR THAT GROWS). Its sheet is
+// 380 frames painted once. When the hair changes -- a stage of growth, a cut,
+// a new tone -- every frame is marked stale and each is painted again just
+// before it is shown, with one more a frame in the background (all of them
+// within about six seconds), so a haircut never stalls a frame repainting the
+// whole sheet.
+const _hudHeadHair = { key: '', paint: null, stale: null, pending: 0, cursor: 0 };
+function hudHeadHairKey(info) {
+  return info ? info.headStage + '|' + info.beardStage + '|' + info.hairColor.join(',') : '';
+}
+// What paintHudHeadFallbackFrame draws with: the stages and three tones.
+function hudHeadHairPaint() {
+  if (_hudHeadHair.paint) return _hudHeadHair.paint;
+  const info = typeof getPlayerHairInfo === 'function' ? getPlayerHairInfo() : null;
+  const rgb = info ? info.hairColor : [34, 28, 26], hi = info ? info.hairHighlight : [58, 48, 44];
+  _hudHeadHair.key = hudHeadHairKey(info);
+  _hudHeadHair.paint = {
+    head: info ? info.headStage : 0,
+    beard: info ? info.beardStage : 0,
+    rgb: rgb.slice(),
+    base: 'rgb(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ')',
+    dark: 'rgb(' + Math.round(rgb[0] * 0.58) + ',' + Math.round(rgb[1] * 0.56) + ',' + Math.round(rgb[2] * 0.58) + ')',
+    hi: 'rgb(' + hi[0] + ',' + hi[1] + ',' + hi[2] + ')',
+  };
+  return _hudHeadHair.paint;
+}
+function hudHeadHairChanged(info) {
+  const key = hudHeadHairKey(info);
+  if (!key || key === _hudHeadHair.key) return;
+  _hudHeadHair.key = key;
+  _hudHeadHair.paint = null;
+  if (!_hudHead.fallbackCanvas) return;   // not built yet: it will be built with this hair
+  const n = HUD_HEAD_STATE_COUNT * HUD_HEAD_DEFAULT_VARIANTS * HUD_HEAD_DEFAULT_FRAMES;
+  if (!_hudHeadHair.stale || _hudHeadHair.stale.length !== n) _hudHeadHair.stale = new Uint8Array(n);
+  _hudHeadHair.stale.fill(1);
+  _hudHeadHair.pending = n;
+}
+function hudHeadRepaintCell(i) {
+  const st = _hudHeadHair.stale;
+  if (!st || !st[i]) return;
+  st[i] = 0;
+  _hudHeadHair.pending--;
+  const sheet = _hudHead.fallbackCanvas, g = sheet && sheet.getContext && sheet.getContext('2d');
+  if (!g) return;
+  const cols = HUD_HEAD_DEFAULT_VARIANTS * HUD_HEAD_DEFAULT_FRAMES, S = HUD_HEAD_FRAME_SIZE;
+  const row = (i / cols) | 0, col = i % cols;
+  const ox = col * S, oy = row * S;
+  g.clearRect(ox, oy, S, S);
+  paintHudHeadFallbackFrame(g, ox, oy, row, (col / HUD_HEAD_DEFAULT_FRAMES) | 0, col % HUD_HEAD_DEFAULT_FRAMES);
+}
+function hudHeadHairCatchUp(srcX, srcY) {
+  const st = _hudHeadHair.stale;
+  if (!st || !(_hudHeadHair.pending > 0)) return;
+  const cols = HUD_HEAD_DEFAULT_VARIANTS * HUD_HEAD_DEFAULT_FRAMES, S = HUD_HEAD_FRAME_SIZE;
+  const shown = ((srcY / S) | 0) * cols + ((srcX / S) | 0);
+  if (shown >= 0 && shown < st.length) hudHeadRepaintCell(shown);
+  for (let k = 0, done = 0; k < st.length && done < 1 && _hudHeadHair.pending > 0; k++) {
+    const i = _hudHeadHair.cursor;
+    _hudHeadHair.cursor = (i + 1) % st.length;
+    if (st[i]) { hudHeadRepaintCell(i); done++; }
+  }
+}
+// The grooming panel's portrait: the resting face, freshly painted.
+function hudHeadGroomingPortrait(ctx, x, y, size) {
+  if (!ctx) return;
+  if (!_hudHead.initialized && typeof initHudHeadWidget === 'function') initHudHeadWidget();
+  const sheet = _hudHead.sheet;
+  if (!sheet) return;
+  if (sheet === _hudHead.fallbackCanvas) hudHeadRepaintCell(0);
+  ctx.drawImage(sheet, 0, 0, HUD_HEAD_FRAME_SIZE, HUD_HEAD_FRAME_SIZE, x, y, size, size);
+}
+
 // Single ctx.drawImage() call, zero per-frame allocations.
 function drawHudHeadWidget(ctx, dx, dy, size) {
   const sheet = _hudHead.sheet;
   if (!sheet || !ctx) return;
+  if (_hudHeadHair.pending > 0 && sheet === _hudHead.fallbackCanvas) hudHeadHairCatchUp(_hudHead.srcX, _hudHead.srcY);
   ctx.drawImage(
     sheet,
     _hudHead.srcX, _hudHead.srcY,
@@ -80508,7 +81273,8 @@ function frontierSaloonContext() {
 function frontierSaloonSites() {
   const t = typeof frontierTownLandmarks === 'function' ? frontierTownLandmarks() : null;
   return { door: t && t.saloon ? { x: t.saloon.doorX, y: t.saloon.doorY } : { x: 1156, y: -1730 },
-    duel: t && t.duel ? t.duel : { x: 1300, y: -1140 } };
+    duel: t && t.duel ? t.duel : { x: 1300, y: -1140 },
+    barber: t && t.barber ? t.barber.door : { x: 740, y: -1252 } };
 }
 function frontierSaloonNotify(message) {
   _frontierSaloonToast = message;
@@ -81173,6 +81939,7 @@ function interactFrontierSaloonActivity() {
     }
     return enterCityBoxingClub(_frontierSaloonPrompt.building);
   }
+  if (_frontierSaloonPrompt.kind === 'BARBER') return openPlayerGroomingMenu(null);
   return enterFrontierSaloon(_frontierSaloonPrompt.kind === 'DUEL' ? 'DUEL' : 'SALOON');
 }
 function frontierSaloonInput(advanceTime) {
@@ -81263,6 +82030,7 @@ function updateFrontierSaloonActivity(advanceTime = true) {
     const sites = frontierSaloonSites();
     if (Math.hypot(player.x - sites.door.x, player.y - sites.door.y) < 90) _frontierSaloonPrompt = { kind: 'SALOON' };
     else if (Math.hypot(player.x - sites.duel.x, player.y - sites.duel.y) < 105) _frontierSaloonPrompt = { kind: 'DUEL' };
+    else if (Math.hypot(player.x - sites.barber.x, player.y - sites.barber.y) < 95) _frontierSaloonPrompt = { kind: 'BARBER' };
     return;
   }
   frontierSaloonInput(advanceTime);
@@ -81320,7 +82088,8 @@ function frontierSaloonButtons() {
       label: _frontierSaloonPrompt.unlocked ? 'ENTER EIGHT COUNT BOXING' : 'BOXING CLUB · LOCKED' }];
   }
   if (!s) return _frontierSaloonPrompt ? [{ action: 'INTERACT', x: width / 2 - 100, y: height - 125, w: 200, h: 50,
-    label: _frontierSaloonPrompt.kind === 'SALOON' ? 'ENTER COPPER SPUR' : 'CHALLENGE QUICKHAND' }] : [];
+    label: _frontierSaloonPrompt.kind === 'SALOON' ? 'ENTER COPPER SPUR' :
+      _frontierSaloonPrompt.kind === 'BARBER' ? 'VISIT THE BARBER' : 'CHALLENGE QUICKHAND' }] : [];
   if (isPaused && pauseSettingsOpen()) return pauseSettingsButtons();
   if (isPaused) return [
     { action: 'RESUME', label: 'RESUME', x: width / 2 - 115, y: height / 2 - 97, w: 230, h: 46 },
@@ -82856,6 +83625,7 @@ function startAtLevel(lvl, isLoading = false) {
   resetFrontierAmbient();
   level2RobotRespawnTimes.length = 0;
   legacyStartAtLevel(lvl, isLoading);
+  if (player) syncPlayerHairToActor(player);
   ensureShovelPickup();
   spawnFrontierTownWorkers();
   applyForestHuntingBow();
@@ -89051,9 +89821,18 @@ function player3DCorpseSnapshot(parts, owner = null) {
 }
 
 function player3DCorpseProxy(c) {
-  return {x:0,y:0,isPlayer:!!(c.id&&c.id.isPlayer),isCorpse:true,eType:c.eT||'NORMAL',
+  const isP=!!(c.id&&c.id.isPlayer);
+  return {x:0,y:0,isPlayer:isP,isCorpse:true,eType:c.eT||'NORMAL',
     bodyW:c.bW||21,bodyH:c.bH||27,shirtCol:c.sC,pantsCol:c.pC,
-    skinCol:c.id&&c.id.skinCol,hairGrowthStage:(c.id&&c.id.hairGrowthStage)||0,
+    skinCol:c.id&&c.id.skinCol,
+    hairGrowthStage:isP?((c.id&&c.id.hairGrowthStage)||0):0,
+    beardGrowthStage:isP?((c.id&&c.id.beardGrowthStage)||0):0,
+    hairStageIndex:isP&&c.id&&Number.isInteger(c.id.hairStageIndex)?c.id.hairStageIndex:0,
+    beardStageIndex:isP&&c.id&&Number.isInteger(c.id.beardStageIndex)?c.id.beardStageIndex:0,
+    hairStageFrac:isP&&c.id&&Number.isFinite(c.id.hairStageFrac)?c.id.hairStageFrac:0,
+    beardStageFrac:isP&&c.id&&Number.isFinite(c.id.beardStageFrac)?c.id.beardStageFrac:0,
+    hairBaseCol:isP&&c.id&&Array.isArray(c.id.hairBaseCol)?c.id.hairBaseCol.slice():null,
+    hairHiCol:isP&&c.id&&Array.isArray(c.id.hairHiCol)?c.id.hairHiCol.slice():null,
     aimAngle:0,moveAngle:0,decals:[],
     currentWeapon:c.cW,isArmed:false,isMoving:false};
 }
