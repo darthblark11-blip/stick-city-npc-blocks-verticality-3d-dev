@@ -6725,6 +6725,7 @@ function drawDepthSorted() {
   }
   actors.sort((p, q) => p._depthKey - q._depthKey);
   if (PLAYER3D_ATLAS_ON) { player3DPrepareAtlas(actors); profLap('dds.atlasPrepare'); }
+  if (BIOME_ACTIVE && currentBiome === 2) { wildlifePrepareAtlas(actors); profLap('dds.wildAtlas'); }
   const previousBoxingPass = boxingBeginFigurePass(actors);
   try {
     profLap('dds.actorDepth');
@@ -84315,9 +84316,39 @@ function drawForestWildlifeAnimals() {
       _wildlifeBirdDrawQueue.push(animal);continue;
     }
     let actor=_wildlifeArtActors.get(animal);
-    if(!actor){actor={x:animal.x,y:animal.y,show(){paintWildlifeAnimal(animal);}};_wildlifeArtActors.set(animal,actor);}
+    if(!actor){actor={x:animal.x,y:animal.y,_wildlifeAnimal:animal,show(){paintWildlifeAnimal(animal);}};_wildlifeArtActors.set(animal,actor);}
     actor.x=animal.x;actor.y=animal.y;actorShow(actor);
   }
+}
+// THE ANIMALS THROUGH AN ATLAS. Each animal's 3D draw used to be copied out of
+// WebGL on its own, and every such copy makes the CPU wait for the GPU: a herd
+// on screen was a wait per deer, every frame. Here, once the depth pass has
+// its actors, every animal about to be drawn (and every bird queued for the
+// airborne pass) renders ahead into one atlas, in the frame its real draw will
+// use, and the atlas is copied out once (ForestWildlife3D.begin/prepare/end).
+// The real draw finds its slot when nothing about it changed, and otherwise
+// renders as it always did. ?wildatlas=0 turns it off.
+function wildlifePrepareOne(R, ctx, animal) {
+  if (!animal || animal.harvested) return;
+  const spec = WILDLIFE_SPECIES[animal.species];
+  if (!spec) return;
+  // paintWildlifeAnimal's own frame: the painter saves and translates.
+  const p = wildlifeArtPainter(ctx, animal, spec);
+  try { R.prepare(ctx, animal, spec, p); } finally { ctx.restore(); }
+}
+function wildlifePrepareAtlas(actors) {
+  const R = typeof ForestWildlife3D !== 'undefined' ? ForestWildlife3D : null;
+  if (!R || typeof R.begin !== 'function' || currentLevel !== 2 || typeof forestWildlife === 'undefined' || !forestWildlife.length) return;
+  const ctx = typeof drawingContext !== 'undefined' ? drawingContext : null;
+  // The canyon pushes its own frame around each actor; there, draw as before.
+  if (!ctx || (typeof canyon3dLive === 'function' && canyon3dLive())) return;
+  const t0 = FrameProf.live ? _profNow() : 0;
+  if (!R.begin()) return;
+  try {
+    for (let i = 0; i < actors.length; i++) if (actors[i]._wildlifeAnimal) wildlifePrepareOne(R, ctx, actors[i]._wildlifeAnimal);
+    for (let i = 0; i < _wildlifeBirdDrawQueue.length; i++) wildlifePrepareOne(R, ctx, _wildlifeBirdDrawQueue[i]);
+  } finally { R.end(); }
+  if (t0) profSub('wild.atlasPrepare', _profNow() - t0);
 }
 function drawForestWildlifeAirborne() {
   _wildlifeBirdDrawQueue.sort((a,b)=>a.y-b.y);
