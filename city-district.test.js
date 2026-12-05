@@ -160,3 +160,30 @@ test('without ?city=joliet, level 1 is Stick City as before', () => {
   assert.ok(r(`buildings.filter(b => b.isBlockBuilding).length`) > 50);
   assert.deepEqual(JSON.parse(r(`JSON.stringify([player.x, player.y])`)), [600, 710]);
 });
+
+test("the main menu's JOLIET (DEBUG) chip lands at the Rialto, and a plain start after it is Stick City", async () => {
+  // No ?city=joliet: the chip fetches the district from the server on demand.
+  let fetched = 0;
+  const h = load({ seed: 5, search: '', files: FILES,
+    // The p5 input state a run start resets, which the headless loader lacks.
+    globals: { keyIsDown: () => false, mouseIsPressed: false, keyIsPressed: false, mouseButton: 'left',
+      fetch: async (url) => { fetched++; assert.equal(url, 'assets/city/joliet-downtown.json'); return { ok: true, json: async () => A }; } } });
+  const r = (c) => h.run(c);
+  r(`player = new Character(0, 0, true, 'PLAYER'); player.isPlayer = true; width = 1280; height = 720; started = false; frameCount = 1;
+     sfx.ctx = sfx.ctx || {}; sfx.charge = () => {}; 'ok'`);
+  assert.equal(r(`typeof CityDistrict !== 'undefined' && CityDistrict.loaded`), false);
+  // Beside the mode chip, above the level row, and on the pad's list too.
+  const m = JSON.parse(r(`JSON.stringify(controllerMainLayout())`));
+  assert.ok(m.chip.x + m.chip.w < m.joliet.x && m.joliet.y + m.joliet.h < m.y, JSON.stringify(m));
+  assert.equal(r(`controllerMainScreen().buttons.some(b => b.id === 'JOLIET')`), true);
+  assert.equal(r(`cityDistrictMenuLabel()`), 'JOLIET (DEBUG)');
+  r(`controllerClick(${m.joliet.x + m.joliet.w / 2}, ${m.joliet.y + m.joliet.h / 2}); 'ok'`);
+  for (let i = 0; i < 100 && r(`!started`); i++) await new Promise((res) => setTimeout(res, 20));
+  assert.equal(fetched, 1);
+  assert.equal(r(`started && cityDistrictOn() && isStoryMode && !inStoryIntro && !isHardMode`), true);
+  assert.deepEqual(JSON.parse(r(`JSON.stringify([Math.round(player.x), Math.round(player.y)])`)), [A.spawn.x, A.spawn.y]);
+  // Back on the menu, STORY MODE builds Stick City again.
+  r(`started = false; pendingLevel = 1; pendingStoryMode = true; pendingDebugStory = true; beginSelectedRun(); 'ok'`);
+  assert.equal(r(`cityDistrictOn()`), false);
+  assert.ok(r(`buildings.filter(b => b.isGovFortress && !b.isOutpost).length`) >= 2);
+});

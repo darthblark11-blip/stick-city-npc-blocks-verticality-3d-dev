@@ -1236,7 +1236,9 @@ function controllerClick(x, y) { return handleTouchStartActions(x, y, 'GAMEPAD')
 function controllerMainLayout() {
   const w = Math.min(410, width - 24), gap = 6, cell = (w - gap * 6) / 7;
   return { x: (width - w) / 2, y: height / 2 - 50, cell, step: cell + gap,
-    chip: { x: width / 2 - 70, y: height / 2 - 88, w: 140, h: 26 } };
+    chip: { x: width / 2 - 146, y: height / 2 - 88, w: 140, h: 26 },
+    // DEBUG: straight into downtown Joliet (startCityDistrictDebug).
+    joliet: { x: width / 2 + 6, y: height / 2 - 88, w: 140, h: 26 } };
 }
 function controllerMainScreen() {
   if (started) return null;
@@ -1250,6 +1252,7 @@ function controllerMainScreen() {
   }
   const m = controllerMainLayout(), c = m.chip;
   add('MODE', levelSelectStory ? 'STORY LEVEL SHORTCUTS' : 'ARCADE LEVEL SHORTCUTS', c.x, c.y, c.w, c.h);
+  add('JOLIET', 'DOWNTOWN JOLIET (DEBUG)', m.joliet.x, m.joliet.y, m.joliet.w, m.joliet.h);
   for (let i = 1; i <= 7; i++) add('LEVEL_' + i, 'LEVEL ' + i, m.x + (i - 1) * m.step, m.y, m.cell, 50);
   add('ARCADE', 'ARCADE MODE', width / 2 - 100, height / 2 + 20, 200, 50);
   add('STORY', 'STORY MODE', width / 2 - 100, height / 2 + 80, 200, 50);
@@ -1605,6 +1608,7 @@ function spawnNm0OpeningFlank(x, y, aerialY, standard, heavy, aerial) {
 let isHardMode = false, selectingDifficulty = false, pendingLevel = 1, pendingStoryMode = false;
 let levelSelectStory = false;   // debug: numbered level shortcuts launch story mode
 let pendingDebugStory = false;  // set when this run came from that shortcut
+let pendingCityDistrict = false; // set when this run is the Joliet debug jump
 
 
 // --- STORY MODE VARIABLES ---
@@ -10910,6 +10914,13 @@ function drawGameFrame() {
         fill(levelSelectStory ? color(255, 200, 0) : color(140)); noStroke(); textSize(12);
         text(levelSelectStory ? "STORY (DEBUG)" : "ARCADE", mChipX + 70, mChipY + menuLayout.chip.h / 2);
 
+        // --- DEBUG: straight into downtown Joliet ---------------------------
+        const jChip = menuLayout.joliet;
+        fill(18, 46, 52); stroke(70, 210, 220); strokeWeight(2);
+        rect(jChip.x, jChip.y, jChip.w, jChip.h, 6);
+        fill(130, 232, 240); noStroke(); textSize(12);
+        text(cityDistrictMenuLabel(), jChip.x + jChip.w / 2, jChip.y + jChip.h / 2);
+
         for (let i = 1; i <= 7; i++) {
             fill(levelSelectStory ? color(48, 40, 20) : color(40));
             stroke(levelSelectStory ? color(255, 200, 0) : color(100)); strokeWeight(2);
@@ -13700,6 +13711,9 @@ function updateHealthPacks() {
 //  RUN START
 // ###########################################################################
 function beginSelectedRun() {
+    // Level 1 is Joliet only for the debug jump, or for a ?city=joliet session.
+    if (typeof CityDistrict !== 'undefined') CityDistrict.setEnabled(pendingCityDistrict || CityDistrict.flag);
+    pendingCityDistrict = false;
     resetRunState();
     started = true;
     isStoryMode = pendingStoryMode;
@@ -13722,6 +13736,28 @@ function beginSelectedRun() {
 
     if (sfx.bgm && sfx.bgm.paused) sfx.bgm.play().catch(e => console.log(e));
     if (sfx.ctx && sfx.ctx.state === 'suspended') sfx.ctx.resume();
+}
+
+// DEBUG: the main menu's straight line into downtown Joliet. The district is
+// fetched from this server the first time it is asked for (no ?city=joliet
+// needed); then the run starts like the STORY (DEBUG) level 1 shortcut, at
+// normal difficulty, on Chicago Street in front of the Rialto.
+let cityDistrictMenuFailedAt = -1;
+function startCityDistrictDebug() {
+  if (typeof CityDistrict === 'undefined' || CityDistrict.loading || started) return;
+  CityDistrict.request((err) => {
+    if (err) { cityDistrictMenuFailedAt = frameCount; return; }
+    if (started) return;
+    pendingLevel = 1; pendingStoryMode = true; pendingDebugStory = true; pendingCityDistrict = true;
+    isHardMode = false; selectingDifficulty = false;
+    beginSelectedRun();
+  });
+}
+function cityDistrictMenuLabel() {
+  if (typeof CityDistrict === 'undefined') return 'JOLIET N/A';
+  if (CityDistrict.loading) return 'LOADING JOLIET...';
+  if (cityDistrictMenuFailedAt >= 0 && frameCount - cityDistrictMenuFailedAt < 240) return 'JOLIET UNAVAILABLE';
+  return 'JOLIET (DEBUG)';
 }
 
 // ---------------------------------------------------------------------------
@@ -41753,6 +41789,10 @@ if (inTravelMenu) {
           if (mx > chip.x && mx < chip.x + chip.w && my > chip.y && my < chip.y + chip.h) {
               levelSelectStory = !levelSelectStory; sfx.charge(); return false;
           }
+          const jChip = menuLayout.joliet;
+          if (mx > jChip.x && mx < jChip.x + jChip.w && my > jChip.y && my < jChip.y + jChip.h) {
+              sfx.charge(); startCityDistrictDebug(); return false;
+          }
 
           for (let i = 1; i <= 7; i++) {
             let bx = menuLayout.x + (i - 1) * menuLayout.step, by = menuLayout.y;
@@ -41765,6 +41805,7 @@ if (inTravelMenu) {
               
               if (localStorage.getItem('urbanTwinStickSave') !== null && my > height / 2 + 140 && my < height / 2 + 190) {
                   started = true;
+                  if (typeof CityDistrict !== 'undefined') CityDistrict.setEnabled(CityDistrict.flag);
                   loadGame();
                   if (sfx.bgm && sfx.bgm.paused) sfx.bgm.play().catch(e => console.log(e));
                   if (sfx.ctx && sfx.ctx.state === 'suspended') sfx.ctx.resume();

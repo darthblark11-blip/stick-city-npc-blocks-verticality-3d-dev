@@ -33,7 +33,7 @@ const CityDistrict = (() => {
   'use strict';
   const FLAG = typeof location !== 'undefined' && /[?&]city=joliet\b/.test(location.search || '');
   const URL = 'assets/city/joliet-downtown.json';
-  let A = null, on = false, failed = null;
+  let A = null, on = false, failed = null, loading = false;
   let shells = [], stamp = null, frameStamp = 0, visList = null, sortKey = null;
   let grid = null, cells = null;
   // Per-frame counts (the last frame drawn) beside running totals.
@@ -80,6 +80,22 @@ const CityDistrict = (() => {
     if (!FLAG || A || typeof loadJSON !== 'function') return;
     loadJSON(URL, (j) => { try { load(j); } catch (e) { fail(e); } }, (e) => fail(e));
   }
+  // The main menu's debug jump: fetch the asset from this server on demand
+  // (no ?city=joliet needed) and call back once it is loaded, or has failed.
+  function request(cb) {
+    if (A) { if (cb) cb(null); return; }
+    if (loading) return;
+    if (typeof fetch !== 'function') { if (cb) cb(new Error('fetch unavailable')); return; }
+    loading = true; failed = null;
+    // Only fetching and decoding can make the district unavailable; an error
+    // in whatever the callback starts is that code's, and surfaces as such.
+    fetch(URL)
+      .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then((j) => { loading = false; load(j, true); })
+      .then(() => { if (cb) cb(null); }, (e) => { loading = false; fail(e); if (cb) cb(e); });
+  }
+  // Whether level 1 is built as the district. Only a loaded asset can be on.
+  function setEnabled(v) { on = !!v && !!A; return on; }
   function fail(e) {
     failed = e; on = false;
     if (typeof console !== 'undefined') console.warn('city district unavailable:', e && e.message || e);
@@ -806,7 +822,8 @@ const CityDistrict = (() => {
   }
   function resetStats() { stats.frame = -1; frameStats(); }
 
-  return { preload, load, ready, ownsChunk, chunkContent, paintGround, collectMasses, draw, castShadows, paintHeight,
-    spawn, bounds, diagnostics, resetStats, get flag() { return FLAG; }, get shells() { return shells; } };
+  return { preload, load, request, setEnabled, ready, ownsChunk, chunkContent, paintGround, collectMasses, draw, castShadows,
+    paintHeight, spawn, bounds, diagnostics, resetStats, get flag() { return FLAG; }, get loaded() { return !!A; },
+    get loading() { return loading; }, get failed() { return failed; }, get shells() { return shells; } };
 })();
 if (typeof window !== 'undefined') window.CityDistrict = CityDistrict;
