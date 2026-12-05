@@ -6037,6 +6037,9 @@ function _elevProtectedFlatFactor(bm, wx, wy) {
   if (factor > 0 && typeof nearAnchor === 'function' && nearAnchor(bm, wx, wy, 260)) {
     return 0;
   }
+  // The forest grades its tracks and rivers (woodlandGradeAt) and keeps only
+  // its sites level. See LEVEL 2 TERRAIN: GRADED ROADS, NOT TRENCHES.
+  if (bm === 2 && LEVEL2_TERRAIN_V2) return factor > 0 ? Math.min(factor, level2SiteFlatFactor(wx, wy)) : factor;
   if (bm === 2 && factor > 0 && typeof woodHasTrunk === 'function') {
     const cx = Math.floor(wx / CHUNK_W), cy = Math.floor(wy / CHUNK_W);
     for (let col = cx - 1; col <= cx + 1; col++) {
@@ -6086,6 +6089,11 @@ function _elevTerrainEnvCtxForBiome(bm) {
       cacheKey: 'live_b' + b,
       useCachedGrid: true,
       isProtectedFlat: _elevProtectedFlatFactor,
+      // The forest grades its roads and keeps its own sites level, so the
+      // Undercity's old flat square goes. See LEVEL 2 TERRAIN.
+      noOriginCore: b === 2 && LEVEL2_TERRAIN_V2,
+      gradeAt: b === 2 && LEVEL2_TERRAIN_V2 ? woodlandGradeAt : undefined,
+      landformScale: b === 2 && LEVEL2_TERRAIN_V2 ? woodlandLandformScale : undefined,
       legacyElevFn: (bId, wx, wy) => {
         if (BIOME_ACTIVE && bId === currentBiome) return _legacyGroundElev(wx, wy);
         if (bId === 3 && typeof frontierCanyonHeight === 'function') return frontierCanyonHeight(wx, wy);
@@ -44088,6 +44096,178 @@ function level2ForestClearings(solids) {
   }
   return out;
 }
+// ###########################################################################
+//  LEVEL 2 TERRAIN: GRADED ROADS, NOT TRENCHES
+//  The woods used to keep every track, link road and river level by flattening
+//  the hills to zero along a band over six hundred wide either side of it.
+//  Tracks run every chunk or two, so the relief came out chopped into boxes:
+//  a granite bluff with a road through it was two blocks with a flat street
+//  between them, and the rolling ground between the roads stood in squares.
+//
+//  A road follows the ground instead. Along each line the level it runs at is
+//  the ground under the line, smoothed over twelve hundred units of its run
+//  (woodGradeFloor), so it climbs a hill on a gentle grade; the road and its
+//  verge take that level, and a long shoulder eases back up to the natural
+//  slope either side (woodlandGradeAt, through the height field's gradeAt).
+//  A river sits a little below its own smoothed bed. The ridges cross the
+//  tracks the same way; only the river still turns them.
+//
+//  The old sector no longer needs its flat square either: the forest keeps
+//  level ground only under the gate and its aprons, the tower sites, the fort,
+//  and the Directive anchors once the sector's story is over.
+//
+//  ?l2terrain=0 keeps the old flattening (as does ?undercity=1).
+// ###########################################################################
+const LEVEL2_TERRAIN_V2 = !LEVEL2_UNDERCITY &&
+  !(typeof location !== 'undefined' && /[?&]l2terrain=0\b/.test(location.search || ''));
+const WOOD_GRADE = { road: 140, roadShoulder: 300, riverPad: 40, riverShoulder: 320, riverSink: 8, step: 100, reach: 6 };
+// Ground under a line at each step, and the smoothed level at each node, both
+// keyed by number: line kind (0 track, 1 link, 2 river), its column or row,
+// and the step index along it.
+const _woodGradeSamples = new Map(), _woodGradeFloors = new Map();
+function woodGradeKey(kind, id, k) { return ((kind * 4096 + (id + 2048)) * 65536) + (k + 32768); }
+// The level a line runs at, at s along it (y for a track, x for a link road or
+// a river): the ungraded ground under the line, a triangular average over
+// +/- reach steps, kept at nodes `step` apart and joined by a Catmull-Rom
+// spline so the grade has no kinks. Nodes are shared by every chunk the line
+// crosses, so the level meets itself across a seam; neighbouring nodes share
+// their ground samples, so a new node costs one probe of the ground, not 13.
+function woodGradeFloor(kind, id, s, centre, probe) {
+  const G = WOOD_GRADE, S = G.step, n = Math.floor(s / S), t = s / S - n;
+  const sample = (m) => {
+    const key = woodGradeKey(kind, id, m);
+    let v = _woodGradeSamples.get(key);
+    if (v === undefined) {
+      const p = centre(m * S);
+      v = probe(p[0], p[1]);
+      if (_woodGradeSamples.size > 60000) _woodGradeSamples.clear();
+      _woodGradeSamples.set(key, v);
+    }
+    return v;
+  };
+  const node = (k) => {
+    const key = woodGradeKey(kind, id, k);
+    let v = _woodGradeFloors.get(key);
+    if (v === undefined) {
+      let sum = 0, wsum = 0;
+      for (let i = -G.reach; i <= G.reach; i++) {
+        const w = G.reach + 1 - Math.abs(i);
+        sum += w * sample(k + i); wsum += w;
+      }
+      v = sum / wsum;
+      if (_woodGradeFloors.size > 60000) _woodGradeFloors.clear();
+      _woodGradeFloors.set(key, v);
+    }
+    return v;
+  };
+  const p0 = node(n - 1), p1 = node(n), p2 = node(n + 1), p3 = node(n + 2);
+  const t2 = t * t, t3 = t2 * t;
+  return 0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (3 * p1 - p0 - 3 * p2 + p3) * t3);
+}
+function woodlandGradeAt(b, x, y, probe) {
+  if (b !== 2) return null;
+  const G = WOOD_GRADE, cx = Math.floor(x / CHUNK_W), cy = Math.floor(y / CHUNK_W);
+  let W = 0, zs = 0, ws = 0;
+  const add = (w, z) => { if (w <= 0) return; if (w > W) W = w; zs += w * z; ws += w; };
+  for (let col = cx - 1; col <= cx + 1; col++) {
+    if (!woodHasTrunk(2, col)) continue;
+    const d = Math.abs(x - woodTrailX(2, col, y));
+    if (d < G.road + G.roadShoulder)
+      add(1 - smooth01((d - G.road) / G.roadShoulder), woodGradeFloor(0, col, y, (s) => [woodTrailX(2, col, s), s], probe));
+  }
+  for (let row = cy - 1; row <= cy + 1; row++) {
+    if (woodHasLink(2, row)) {
+      const d = Math.abs(y - woodLinkY(2, row, x));
+      if (d < G.road + G.roadShoulder)
+        add(1 - smooth01((d - G.road) / G.roadShoulder), woodGradeFloor(1, row, x, (s) => [s, woodLinkY(2, row, s)], probe));
+    }
+    if (woodHasRiver(2, row)) {
+      const half = woodRiverHalf(2, row, x) * 1.35 + G.riverPad, d = Math.abs(y - woodRiverY(2, row, x));
+      if (d < half + G.riverShoulder)
+        add(1 - smooth01((d - half) / G.riverShoulder),
+            woodGradeFloor(2, row, x, (s) => [s, woodRiverY(2, row, s)], probe) - G.riverSink);
+    }
+  }
+  return W > 0 ? { w: W, z: zs / ws } : null;
+}
+// What the forest keeps level in place of the old flat square: boxes
+// [x, y, half-width, half-height, feather], built once per authored core.
+let _l2SiteBoxes = null, _l2SiteCore;
+function level2SiteBoxes() {
+  if (_l2SiteBoxes && _l2SiteCore === authoredCore) return _l2SiteBoxes;
+  const out = [];
+  // Long feathers: the rolling ground eases down to the level over hundreds
+  // of units rather than meeting it along the straight edge of a box.
+  if (authoredCore && level2Forest()) {
+    const g = L2_ARRIVAL_GROUND;
+    out.push([g.x, g.y, g.hw, g.hh, 650]);
+    for (const t of level2TowerSites()) out.push([t.x, t.y, 300, 300, 500]);
+  } else if (!authoredCore) {
+    for (const id of [ANCHOR_HELIPAD, ANCHOR_CHECKPOINT, ANCHOR_OUTPOST]) {
+      const a = getAnchorPos(2, id);
+      out.push([a.x, a.y, 650, 650, 600]);
+    }
+  }
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const b of out) {
+    x0 = Math.min(x0, b[0] - b[2] - b[4]); x1 = Math.max(x1, b[0] + b[2] + b[4]);
+    y0 = Math.min(y0, b[1] - b[3] - b[4]); y1 = Math.max(y1, b[1] + b[3] + b[4]);
+  }
+  out.bounds = [x0, y0, x1, y1];
+  _l2SiteCore = authoredCore;
+  return (_l2SiteBoxes = out);
+}
+// A bluff or a gorge near a site the forest keeps level -- or near the fort --
+// stands lower as a whole, or not at all, instead of being cut off where the
+// level ground begins (the height field's landformScale). Its steep footprint
+// has to clear the box by 450 to stand at full height.
+let _l2KeepOut = null, _l2KeepOutFor = null;
+const _l2LandformK = new WeakMap();
+function woodlandLandformScale(b, f) {
+  if (b !== 2) return 1;
+  const sites = level2SiteBoxes();
+  if (_l2KeepOutFor !== sites) {
+    _l2KeepOut = sites.slice();
+    for (const fd of outpostFortDefs(2, true)) _l2KeepOut.push([fd.x, fd.y, FORT_HALF_W + 240, FORT_HALF_H + 240, 0]);
+    _l2KeepOutFor = sites;
+  }
+  const e = _l2LandformK.get(f);
+  if (e && e.boxes === _l2KeepOut) return e.k;
+  const reach = f.kind === 'gorge_bridge' ? f.outerRadius * 0.75 : Math.min(f.outerRadius, f.plateauRadius + 155);
+  let k = 1;
+  for (const bx of _l2KeepOut) {
+    const dx = Math.max(0, Math.abs(f.cx - bx[0]) - bx[2]), dy = Math.max(0, Math.abs(f.cy - bx[1]) - bx[3]);
+    k = Math.min(k, smooth01((Math.hypot(dx, dy) - reach) / 450));
+  }
+  _l2LandformK.set(f, { boxes: _l2KeepOut, k });
+  return k;
+}
+// The same for a ridge: one standing near the gate or a tower site comes down
+// as a whole, so its edge never runs along the straight side of the level
+// ground. Within 0.45 of its reach of the box it is gone; past 1.2, untouched.
+function level2RidgeKeep(site) {
+  if (!LEVEL2_TERRAIN_V2) return 1;
+  const R = Math.max(site.rx || 0, site.ry || 0);
+  if (!(R > 0)) return 1;
+  let k = 1;
+  for (const b of level2SiteBoxes()) {
+    const d = Math.hypot(Math.max(0, Math.abs(site.x - b[0]) - b[2]), Math.max(0, Math.abs(site.y - b[1]) - b[3]));
+    k = Math.min(k, smooth01((d - 0.45 * R) / (0.75 * R)));
+  }
+  return k;
+}
+function level2SiteFlatFactor(wx, wy) {
+  const boxes = level2SiteBoxes(), bb = boxes.bounds;
+  if (!boxes.length || wx < bb[0] || wx > bb[2] || wy < bb[1] || wy > bb[3]) return 1;
+  let f = 1;
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i], dx = Math.max(0, Math.abs(wx - b[0]) - b[2]), dy = Math.max(0, Math.abs(wy - b[1]) - b[3]);
+    if (dx >= b[4] || dy >= b[4]) continue;
+    f = Math.min(f, smooth01(Math.hypot(dx, dy) / b[4]));
+  }
+  return f;
+}
+
 // City-style pieces the woodland generator scatters: the ruin and hamlet
 // shells (isBlockBuilding, city roofs and walls) and the car wrecks. Removed
 // after the chunk's destruction keys are assigned, so every other piece keeps
@@ -44755,8 +44935,11 @@ function forestLandscapeGroundPlan(biome, cx, cy) {
   forestLandscapeGroundPlans.set(key, plan);
   return plan;
 }
-function forestLandscapeGroundMask(wx, wy, biome = 2) {
+function forestLandscapeGroundMask(wx, wy, biome = 2, heights = false) {
   if (biome !== 2) return 0;
+  // For the ridges' own heights the graded tracks no longer turn them: a
+  // ridge runs across a track and the track climbs it (LEVEL 2 TERRAIN).
+  const tracks = !(heights && LEVEL2_TERRAIN_V2);
   const cx = Math.floor(wx / CHUNK_W), cy = Math.floor(wy / CHUNK_W), plan = forestLandscapeGroundPlan(biome, cx, cy);
   let mask = 1;
   const avoid = (distance, feather) => { mask = Math.min(mask, smooth01(distance / feather)); };
@@ -44766,19 +44949,21 @@ function forestLandscapeGroundMask(wx, wy, biome = 2) {
     // the gate with both its aprons, and every site a tower can go up on.
     // All four sites, not the two towers actually standing, so the hills
     // cannot change between one load and the next.
-    const g = L2_ARRIVAL_GROUND;
-    rect(g.x, g.y, g.hw, g.hh, 300);
-    for (const t of level2TowerSites()) rect(t.x, t.y, 300, 300, 260);
+    // For the ridges' heights the feather is long: a ridge near these comes
+    // down as a whole (level2RidgeKeep), and this only settles what is left.
+    const g = L2_ARRIVAL_GROUND, long = heights && LEVEL2_TERRAIN_V2;
+    rect(g.x, g.y, g.hw, g.hh, long ? 900 : 500);
+    for (const t of level2TowerSites()) rect(t.x, t.y, 300, 300, long ? 640 : 420);
   } else if (authoredCore) rect((authoredCore.x0 + authoredCore.x1) / 2, (authoredCore.y0 + authoredCore.y1) / 2,
     (authoredCore.x1 - authoredCore.x0) / 2 + 50, (authoredCore.y1 - authoredCore.y0) / 2 + 50, 300);
   for (const a of plan.anchors) rect(a.x, a.y, 650, 650, 240);
   for (const f of plan.forts) rect(f.x, f.y, FORT_HALF_W + 460, FORT_HALF_H + 460, 300);
   for (const p of plan.posts) rect(p.x, p.y, 500, 500, 200);
   for (const f of plan.farms) rect(f.x, f.y, CHUNK_W / 2, CHUNK_W / 2, 200);
-  for (let col = cx - 1; col <= cx + 1; col++) if (woodHasTrunk(biome, col))
+  if (tracks) for (let col = cx - 1; col <= cx + 1; col++) if (woodHasTrunk(biome, col))
     avoid(Math.abs(wx - woodTrailX(biome, col, wy)) - ROAD_HALF.WOODLAND - 45, 170);
   for (let row = cy - 1; row <= cy + 1; row++) {
-    if (woodHasLink(biome, row)) avoid(Math.abs(wy - woodLinkY(biome, row, wx)) - ROAD_HALF.WOODLAND - 45, 170);
+    if (tracks && woodHasLink(biome, row)) avoid(Math.abs(wy - woodLinkY(biome, row, wx)) - ROAD_HALF.WOODLAND - 45, 170);
     if (woodHasRiver(biome, row)) avoid(Math.abs(wy - woodRiverY(biome, row, wx)) - woodRiverHalf(biome, row, wx) * 1.35 - 95, 190);
   }
   for (const p of plan.pools) rect(p.x, p.y, p.w / 2 + 60, p.h / 2 + 60, 170);
@@ -53153,9 +53338,12 @@ function forestRidgeProfile(site, x, y) {
 }
 function forestRidgeRawHeight(x, y, sites) {
   let height = 0;
-  for (let i=0;i<sites.length;i++) height=Math.max(height,forestRidgeProfile(sites[i],x,y));
+  for (let i=0;i<sites.length;i++) {
+    const s=sites[i];
+    height=Math.max(height,forestRidgeProfile(s,x,y)*(s.keep===undefined?1:s.keep));
+  }
   if (height <= 0) return 0;
-  return height * (typeof forestLandscapeGroundMask === 'function' ? forestLandscapeGroundMask(x,y,2) : 1);
+  return height * (typeof forestLandscapeGroundMask === 'function' ? forestLandscapeGroundMask(x,y,2,true) : 1);
 }
 function forestRidgeGrid(cx, cy) {
   // Authored ground can be released after the story. Its old, flattened hills
@@ -53169,7 +53357,7 @@ function forestRidgeGrid(cx, cy) {
   const sites=typeof forestLandscapeSites === 'function'
     ?forestLandscapeSites(2,cx,cy,FOREST_RIDGE_STEP).filter(s=>s.kind==='RIDGE')
       .map(s=>Object.assign({},s,{co:Math.cos(s.r||0),si:Math.sin(s.r||0),
-        rockScale:(s.rx+s.ry)*.5,rockShift:((s.seed>>>16)%71)-35})):[];
+        rockScale:(s.rx+s.ry)*.5,rockShift:((s.seed>>>16)%71)-35,keep:level2RidgeKeep(s)})):[];
   const cells=CHUNK_W/FOREST_RIDGE_STEP, stride=cells+1;
   const heights=new Float32Array(stride*stride), ox=cx*CHUNK_W,oy=cy*CHUNK_W;
   let maximum=0;
@@ -83602,6 +83790,7 @@ function generateMap() {
   // previous visit -- the walled Undercity, the story forest, or the sector
   // after its arc -- would put hills where this build has none.
   if (typeof TerrainHeightfield !== 'undefined' && TerrainHeightfield && TerrainHeightfield.clearCache) TerrainHeightfield.clearCache();
+  _woodGradeFloors.clear(); _woodGradeSamples.clear(); _l2SiteBoxes = null; _l2KeepOutFor = null;
   if (chunkMgr) chunkMgr.dispose();
   chunkMgr = new ChunkManager(currentBiome);
   initBiomeWeather();

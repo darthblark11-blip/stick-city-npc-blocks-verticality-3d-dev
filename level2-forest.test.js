@@ -85,8 +85,10 @@ test('the eighty residents keep to the woods on the story ground, clear of the a
 });
 
 test("the woods lose their city-style remnants, keep NM-0's fort, and everything else keeps its key and place", () => {
-  const forest = level2(''), old = level2('?undercity=1');
-  // Well clear of the old city, where its authored chunks shaped nothing.
+  // Both on the old terrain (?undercity=1 implies it), so the strip is the
+  // only difference. Well clear of the old city, where its authored chunks
+  // shaped nothing.
+  const forest = level2('?l2terrain=0'), old = level2('?undercity=1');
   const sample = (r) => J(r, `(() => { const out = {};
     for (let cy = -5; cy <= 7; cy++) for (let cx = -8; cx <= -4; cx++)
       for (const s of generateChunkContent(2, cx, cy).solid) {
@@ -121,4 +123,42 @@ test('?undercity=1 builds the walled city again', () => {
   assert.equal(r(`authoredSolids.filter(b => b.isGiantBarrier).length`), 2);
   assert.ok(r(`sealedSector !== null`));
   assert.equal(r(`layoutFor(2, 0, 0)`), 'CITY_DENSE');
+});
+
+test('the roads follow the ground instead of a trench, and the gate and the tower sites stand level', () => {
+  const sample = (r) => J(r, `(() => {
+    // A track (column 1) north of the old sector, over rolling ground and
+    // past a granite bluff: its centre line, and the ground 600 either side of
+    // it, every 100 along 4000 of its run.
+    const line = [], off = [], shoulder = [];
+    for (let y = -9000; y <= -5000; y += 100) {
+      const x = woodTrailX(2, 1, y);
+      line.push(groundElev(x, y));
+      off.push((groundElev(x - 600, y) + groundElev(x + 600, y)) / 2);
+      // The steepest step across the road and out along one shoulder.
+      let steep = 0, prev = groundElev(x, y);
+      for (let d = 20; d <= 460; d += 20) { const z = groundElev(x + d, y); steep = Math.max(steep, Math.abs(z - prev) / 20); prev = z; }
+      shoulder.push(steep);
+    }
+    const g = L2_ARRIVAL_GROUND;
+    const gate = [-1100, -400, 600, 1600, 2300].map(x => Math.abs(groundElev(x, 2560)));
+    const towers = level2TowerSites().map(t => Math.abs(groundElev(t.x, t.y)));
+    return { line, off, shoulder, gate, towers };
+  })()`);
+  const r = level2(''), o = level2('?l2terrain=0');
+  const a = sample(r), b = sample(o);
+  const mean = (v) => v.reduce((s, x) => s + x, 0) / v.length;
+  // Old: the track is flattened to the floor wherever it goes.
+  assert.ok(Math.max(...b.line.map(Math.abs)) < 2, 'the old track lies in its trench');
+  // New: it rides the ground -- high where the ground is high -- and the
+  // ground beside it is not chopped off at its edge.
+  assert.ok(Math.max(...a.line) > 40, `the track climbs to ${Math.max(...a.line).toFixed(1)}`);
+  assert.ok(mean(a.line.map(Math.abs)) > 15, `track level ${mean(a.line.map(Math.abs)).toFixed(1)}`);
+  let agree = 0;
+  for (let i = 0; i < a.line.length; i++) if (Math.sign(a.line[i]) === Math.sign(a.off[i]) || Math.abs(a.off[i]) < 5) agree++;
+  assert.ok(agree / a.line.length > 0.8, `the track follows the ground (${agree}/${a.line.length})`);
+  assert.ok(Math.max(...a.shoulder) < 0.75, `steepest across a road ${Math.max(...a.shoulder).toFixed(2)}`);
+  // Level where something stands.
+  for (const z of a.gate) assert.ok(z < 1, `gate ground ${z}`);
+  for (const z of a.towers) assert.ok(z < 1, `tower site ground ${z}`);
 });
