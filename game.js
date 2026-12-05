@@ -6819,9 +6819,12 @@ function drawDepthSorted() {
   for (let i = 0; i < _forestCrowns.length; i++) {
     paintForestClutter(window, _forestCrowns[i], frameCount, 'wood');
   }
-  for (let i = 0; i < _forestCrowns.length; i++) {
-    paintForestClutter(window, _forestCrowns[i], frameCount, 'foliage');
-  }
+  forestCrownSpritesBegin();
+  try {
+    for (let i = 0; i < _forestCrowns.length; i++) {
+      paintForestClutter(window, _forestCrowns[i], frameCount, 'foliage');
+    }
+  } finally { forestCrownSpritesEnd(); }
   _forestCrowns.length = 0;
   for(const b of activeBuildings)if(b.isUBarrier&&b.hp>0&&inView(b.x,b.y,Math.max(b.w||0,b.h||0)+150)) {
     drawSandbagBarrierHealth(b);
@@ -62912,6 +62915,15 @@ function forestTreeStaticPolygon(g, painter, points) {
   // A proxy painter records the actual vertices during moving-camera QA.
   // Retain that route, along with all the version/renderer/accessibility guards.
   if (!renderer || painter !== _forestPolygonPainters.get(renderer)) return false;
+  const polygon = forestTreePath2D(points);
+  const context = renderer.drawingContext;
+  if (renderer._doFill) context.fill(polygon);
+  if (renderer._doStroke) context.stroke(polygon);
+  return true;
+}
+// The one Path2D for a static polygon, shared by the live painter and the
+// crown sprites so both rasterize the same edges.
+function forestTreePath2D(points) {
   let polygon = _forestTreePaths.get(points);
   if (!polygon) {
     polygon = new Path2D(); polygon.moveTo(points[0], points[1]);
@@ -62919,10 +62931,7 @@ function forestTreeStaticPolygon(g, painter, points) {
     polygon.lineTo(points[0], points[1]); polygon.lineTo(points[0], points[1]);
     polygon.closePath(); _forestTreePaths.set(points, polygon);
   }
-  const context = renderer.drawingContext;
-  if (renderer._doFill) context.fill(polygon);
-  if (renderer._doStroke) context.stroke(polygon);
-  return true;
+  return polygon;
 }
 
 function forestTreePlan(d, rx, ry, seed, species, rot) {
@@ -63974,7 +63983,378 @@ function paintForestTreeBole(g, d, path, lx, ly, tw, ink, phase) {
   g.pop();
 }
 
+// ###########################################################################
+//  FOREST CROWN SPRITES
+//  Most of a forest frame's painting is tree crowns, and almost none of a
+//  crown changes between frames. Its body is the dark low footprint with its
+//  ink, the 24 or 32 shaded side facets and the lit top face; the camera lean
+//  only stretches the facets between the footprint and the top. Its five
+//  boughs are fixed fans that the lean only carries across the top. So the
+//  foliage pass paints each crown's body and boughs once into two small
+//  canvases of its own and lays them down with drawImage. That is six blits
+//  where the live painter makes some three hundred and seventy canvas calls.
+//
+//  The look is unchanged. The sprites are painted with the live painter's own
+//  calls (the same Path2D polygons, the same quad facets in the same order,
+//  the same colours, strokes and caps) at the screen's own scale, and laid
+//  down 1:1 on whole device pixels, never resampled.
+//   - A body is painted for the lean of the moment. While the camera moves it
+//     is kept until the lean has carried its top face CROWN_BODY_SLACK device
+//     pixels from where it was painted; once the lean is still it is painted
+//     again to within CROWN_BODY_REST, so a standing view is as exact as live.
+//   - The boughs are laid against where the body's top actually landed, so
+//     they sit on it exactly as they do live.
+//   - A sun step (forestSunLighting's key), a bough's lit side flipping or a
+//     new zoom repaints what changed. That is at most CROWN_SPRITE_BUDGET
+//     paints a frame; a crown still waiting is painted live meanwhile.
+//   - While the zoom is moving, every crown is painted live. A crown whose
+//     leaned volume lies wholly off the screen is neither painted nor laid;
+//     live, every pixel of it would be clipped.
+//  Only the depth pass's foliage loop uses the sprites, only on the verified
+//  native p5 route, and only under an unrotated, opaque, unfiltered camera.
+//  ?crowncache=0 paints every crown live, for comparison.
+// ###########################################################################
+const FOREST_CROWN_SPRITES = !(typeof location !== 'undefined' && /[?&]crowncache=0\b/.test(location.search || ''));
+const CROWN_BODY_SLACK = 1.5;         // device px the top may drift from its painted lean, moving
+const CROWN_BODY_REST = 0.35;         // ...and once the lean has come to rest
+const CROWN_BODY_STALE = 3;           // ...and how far a waiting repaint may still be laid
+const CROWN_SPRITE_BUDGET = 32;       // sprite paints a frame (one body, or one set of boughs)
+const CROWN_SPRITE_PX_CAP = 7e6;      // device pixels held across every crown's canvases
+const CROWN_SPRITE_IDLE = 90;         // frames a crown may go unseen before its canvases go back
+const _crownSprites = { on: false, failed: false, device: false, smooth: true, S: 0,
+  Ta: 1, Tb: 0, Tc: 0, Td: 1, Te: 0, Tf: 0, cw: 0, ch: 0, lastS: 0, settled: 0, budget: 0,
+  cap: '', join: '', miter: 10, sweep: 0, px: 0, entries: new Map(), pool: [] };
+
+function crownSpriteRelease(c) {
+  if (!c) return;
+  const K = _crownSprites;
+  K.px -= c.width * c.height;
+  // Pooled canvases keep their element and context, not their pixels.
+  if (K.pool.length < 24) { c.width = 1; c.height = 1; K.pool.push(c); }
+}
+function crownSpriteDrop(d, e) {
+  crownSpriteRelease(e.body); crownSpriteRelease(e.boughs);
+  e.body = e.boughs = null;
+  _crownSprites.entries.delete(d);
+}
+// Room for px more device pixels: release the crowns seen longest ago (never
+// one already laid this frame).
+function crownSpriteRoom(px) {
+  const K = _crownSprites;
+  if (K.px + px <= CROWN_SPRITE_PX_CAP) return true;
+  const old = [];
+  for (const [d, e] of K.entries) if (e.used < frameCount) old.push(e.used, d);
+  const order = [];
+  for (let i = 0; i < old.length; i += 2) order.push(i);
+  order.sort((a, b) => old[a] - old[b]);
+  for (let i = 0; i < order.length && K.px + px > CROWN_SPRITE_PX_CAP; i++) {
+    const d = old[order[i] + 1], e = K.entries.get(d);
+    if (e) crownSpriteDrop(d, e);
+  }
+  return K.px + px <= CROWN_SPRITE_PX_CAP;
+}
+// A w x h canvas in place of old (kept when it is already big enough and not
+// wastefully so), or null when the cap leaves no room.
+function crownSpriteCanvasFor(old, w, h) {
+  const K = _crownSprites;
+  if (old && old.width >= w && old.height >= h && old.width * old.height <= w * h * 2) return old;
+  const add = w * h - (old ? old.width * old.height : 0);
+  if (add > 0 && !crownSpriteRoom(add)) return null;
+  crownSpriteRelease(old);
+  let c = K.pool.pop();
+  if (!c) {
+    if (typeof document === 'undefined' || !document.createElement) return null;
+    c = document.createElement('canvas');
+    if (!c || typeof c.getContext !== 'function') return null;
+  }
+  c.width = w; c.height = h;
+  const q = c.getContext('2d');
+  if (!q || typeof q.fill !== 'function' || typeof q.drawImage !== 'function') return null;
+  K.px += w * h;
+  return c;
+}
+
+// Before the foliage loop: can this frame's crowns be laid as sprites?
+function forestCrownSpritesBegin() {
+  const K = _crownSprites;
+  K.on = false; K.device = false;
+  if (!FOREST_CROWN_SPRITES || typeof drawingContext === 'undefined' || !drawingContext ||
+      typeof drawingContext.getTransform !== 'function' || typeof drawingContext.drawImage !== 'function' ||
+      typeof Path2D !== 'function' || typeof document === 'undefined' || !document.createElement) return false;
+  if (K.failed) return false;
+  const ctx = drawingContext, T = ctx.getTransform();
+  if (!T || typeof T.a !== 'number' || !(T.a > 0) || T.b !== 0 || T.c !== 0 || T.d !== T.a) return false;
+  // Group compositing equals the live strokes only when they land opaque.
+  if (ctx.globalAlpha !== 1 || ctx.globalCompositeOperation !== 'source-over' ||
+      (ctx.filter && ctx.filter !== 'none')) return false;
+  // The zoom eases in by a lerp; sprites repaint only once it has settled.
+  if (Math.abs(T.a / K.lastS - 1) > 1e-4) K.settled = 0; else K.settled++;
+  K.lastS = T.a;
+  K.S = T.a; K.Ta = T.a; K.Tb = T.b; K.Tc = T.c; K.Td = T.d; K.Te = T.e; K.Tf = T.f;
+  K.cw = ctx.canvas ? ctx.canvas.width : Infinity; K.ch = ctx.canvas ? ctx.canvas.height : Infinity;
+  K.budget = CROWN_SPRITE_BUDGET;
+  K.cap = ctx.lineCap; K.join = ctx.lineJoin; K.miter = ctx.miterLimit;
+  K.on = true;
+  return true;
+}
+// Into device pixels for the blits (unfiltered, so a 1:1 blit is a copy) and
+// back to the world transform before anything is painted live.
+function crownSpritesDevice() {
+  const K = _crownSprites;
+  if (K.device) return;
+  const ctx = drawingContext;
+  K.smooth = ctx.imageSmoothingEnabled;
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.imageSmoothingEnabled = false;
+  K.device = true;
+}
+function crownSpritesWorld() {
+  const K = _crownSprites;
+  if (!K.device) return;
+  const ctx = drawingContext;
+  ctx.setTransform(K.Ta, K.Tb, K.Tc, K.Td, K.Te, K.Tf); ctx.imageSmoothingEnabled = K.smooth;
+  K.device = false;
+}
+// A new map: every crown's canvases go back (their trees are gone).
+function forestCrownSpritesReset() {
+  const K = _crownSprites;
+  for (const [d, e] of K.entries) crownSpriteDrop(d, e);
+  K.lastS = 0; K.settled = 0;
+}
+function forestCrownSpritesEnd() {
+  const K = _crownSprites;
+  if (!K.on) return;
+  crownSpritesWorld();
+  K.on = false;
+  if (++K.sweep < 30) return;
+  K.sweep = 0;
+  for (const [d, e] of K.entries) if (frameCount - e.used > CROWN_SPRITE_IDLE) crownSpriteDrop(d, e);
+}
+
+// Paint the body: the footprint with its origin on a whole pixel, the facets
+// out to the top face thrown (tx, ty) device px, and the top. These are the
+// live painter's calls, in its order (see the native branch of
+// paintForestClutter).
+function crownBodyPaint(e, plan, side, ink, n, S, tx, ty) {
+  const K = _crownSprites, crown = plan.crown;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < crown.length; i += 2) {
+    const x = crown[i], y = crown[i + 1];
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  const m = ink * S * .5 + 2;
+  const bx0 = Math.floor(Math.min(x0 * S, x0 * S + tx) - m), bx1 = Math.ceil(Math.max(x1 * S, x1 * S + tx) + m);
+  const by0 = Math.floor(Math.min(y0 * S, y0 * S + ty) - m), by1 = Math.ceil(Math.max(y1 * S, y1 * S + ty) + m);
+  const w = bx1 - bx0, h = by1 - by0;
+  let c = e.body;
+  // Twelve pixels of room each way, so a wandering lean rarely regrows it.
+  if (!c || c.width < w || c.height < h) {
+    c = crownSpriteCanvasFor(c, w + 24, h + 24);
+    if (!c) return false;
+    e.body = c;
+  }
+  const px = (c.width - w) >> 1, py = (c.height - h) >> 1;
+  const ox = px - bx0, oy = py - by0;
+  const q = c.getContext('2d');
+  q.setTransform(1, 0, 0, 1, 0, 0);
+  q.clearRect(0, 0, c.width, c.height);
+  q.lineCap = K.cap; q.lineJoin = K.join; q.miterLimit = K.miter;
+  q.setTransform(S, 0, 0, S, ox, oy);
+  const poly = forestTreePath2D(crown), bx = tx / S, by = ty / S;
+  q.strokeStyle = '#1b3123'; q.lineWidth = ink; q.fillStyle = side.low;
+  q.fill(poly); q.stroke(poly);
+  let ux = 0, uy = 0;
+  for (let i = 0; i <= n; i++) {
+    const j = (i % n) * 2;
+    const x = crown[j], y = crown[j + 1];
+    if (i) {
+      q.fillStyle = side.colours[i - 1];
+      q.beginPath(); q.moveTo(ux, uy); q.lineTo(x, y); q.lineTo(x + bx, y + by); q.lineTo(ux + bx, uy + by);
+      q.closePath(); q.fill();
+    }
+    ux = x; uy = y;
+  }
+  q.translate(bx, by); q.fillStyle = side.top; q.fill(poly);
+  e.ox = ox; e.oy = oy; e.bx = px; e.by = py; e.bw = w; e.bh = h;
+  e.tx = tx; e.ty = ty; e.bodyS = S; e.bodyRamp = side.colours; e.plan = plan; e.ink = ink; e.n = n;
+  e.bodyCap = K.cap; e.bodyJoin = K.join;
+  return true;
+}
+
+// Paint the five boughs side by side, each about its own origin.
+function crownBoughsPaint(e, plan, side, S, sun, sides, alder, veins, s, palette, boughLight) {
+  const K = _crownSprites, br = plan.branches;
+  if (!e.slots || e.boughPlan !== plan || e.boughS !== S || e.veins !== veins) {
+    const m = 2 + (veins ? .3 * s * S : 0), slots = [];
+    let x = 0, H = 0;
+    for (const b of br) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      const add = (a) => {
+        for (let i = 0; i < a.length; i += 2) {
+          const u = a[i], v = a[i + 1];
+          if (u < x0) x0 = u; if (u > x1) x1 = u; if (v < y0) y0 = v; if (v > y1) y1 = v;
+        }
+      };
+      add(b.points); add(b.faces[0]); add(b.faces[1]); if (veins) add(b.lines);
+      const sx0 = Math.floor(x0 * S - m), sx1 = Math.ceil(x1 * S + m);
+      const sy0 = Math.floor(y0 * S - m), sy1 = Math.ceil(y1 * S + m);
+      slots.push({ x, w: sx1 - sx0, h: sy1 - sy0, ox: x - sx0, oy: -sy0 });
+      x += sx1 - sx0 + 1; if (sy1 - sy0 > H) H = sy1 - sy0;
+    }
+    const c = crownSpriteCanvasFor(e.boughs, x, H);
+    if (!c) return false;
+    e.boughs = c; e.slots = slots; e.boughPlan = plan; e.boughS = S; e.veins = veins;
+  }
+  const c = e.boughs, q = c.getContext('2d');
+  q.setTransform(1, 0, 0, 1, 0, 0);
+  q.clearRect(0, 0, c.width, c.height);
+  q.lineCap = K.cap; q.lineJoin = K.join; q.miterLimit = K.miter;
+  const cr = palette[0], cg = palette[1], cb = palette[2], hr = palette[3], hg = palette[4], hb = palette[5];
+  for (let k = 0; k < br.length; k++) {
+    const b = br[k], slot = e.slots[k];
+    const facet = forestTreeFacetShade(b, sun);
+    const fr = cr * boughLight + (hr * .76 * facet - cr * boughLight) * sun.direct;
+    const fg = cg * boughLight + (hg * .86 * facet - cg * boughLight) * sun.direct;
+    const fb = cb * boughLight + (hb * .84 * facet - cb * boughLight) * sun.direct;
+    q.setTransform(S, 0, 0, S, slot.ox, slot.oy);
+    q.fillStyle = side.bough; q.fill(forestTreePath2D(b.points));
+    q.fillStyle = forestFloorOpaqueStyle(fr, fg, fb);
+    q.fill(forestTreePath2D((sides >> k) & 1 ? b.faces[1] : b.faces[0]));
+    if (veins) {
+      q.strokeStyle = side.vein; q.lineWidth = .6 * s;
+      for (let j = 0; j < b.lines.length; j += 4) {
+        q.beginPath(); q.moveTo(b.lines[j], b.lines[j + 1]);
+        q.lineTo(b.lines[j + 2], b.lines[j + 3]); q.stroke();
+      }
+    }
+  }
+  e.boughRamp = side.colours; e.sides = sides; e.boughCap = K.cap; e.boughJoin = K.join;
+  return true;
+}
+
+// Does any of the crown -- footprint, top or a bough, at this lean -- reach
+// the screen? Its world extents are measured once per plan.
+function crownOnScreen(e, d, plan, lx, ly, ink) {
+  const K = _crownSprites;
+  if (e.boxPlan !== plan) {
+    const box = [Infinity, Infinity, -Infinity, -Infinity], fan = [Infinity, Infinity, -Infinity, -Infinity];
+    const add = (b, a, ox, oy) => {
+      for (let i = 0; i < a.length; i += 2) {
+        const x = a[i] + ox, y = a[i + 1] + oy;
+        if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y;
+      }
+    };
+    add(box, plan.crown, 0, 0);
+    let f0 = Infinity, f1 = -Infinity;
+    for (const b of plan.branches) {
+      add(fan, b.points, b.x, b.y); add(fan, b.faces[0], b.x, b.y); add(fan, b.faces[1], b.x, b.y);
+      add(fan, b.lines, b.x, b.y);
+      if (b.height < f0) f0 = b.height; if (b.height > f1) f1 = b.height;
+    }
+    e.box = box; e.fan = fan; e.f0 = f0; e.f1 = f1; e.boxPlan = plan;
+  }
+  const low = FOREST_CROWN_LOW, high = FOREST_CROWN_HIGH, box = e.box, fan = e.fan;
+  const lo = (a, b, c, k) => Math.min(a + k * b, a + k * c);
+  const hi = (a, b, c, k) => Math.max(a + k * b, a + k * c);
+  const wx0 = Math.min(lo(box[0], low, high, lx), lo(fan[0], e.f0, e.f1, lx));
+  const wx1 = Math.max(hi(box[2], low, high, lx), hi(fan[2], e.f0, e.f1, lx));
+  const wy0 = Math.min(lo(box[1], low, high, ly), lo(fan[1], e.f0, e.f1, ly));
+  const wy1 = Math.max(hi(box[3], low, high, ly), hi(fan[3], e.f0, e.f1, ly));
+  const m = ink * K.Ta + 4;
+  const sx0 = K.Ta * (d.x + wx0) + K.Te - m, sx1 = K.Ta * (d.x + wx1) + K.Te + m;
+  const sy0 = K.Td * (d.y + wy0) + K.Tf - m, sy1 = K.Td * (d.y + wy1) + K.Tf + m;
+  return sx1 > 0 && sy1 > 0 && sx0 < K.cw && sy0 < K.ch;
+}
+
+// One crown's foliage from its sprites. False leaves the crown to the live
+// painter, untouched.
+function forestCrownSpriteDraw(g, d) {
+  const K = _crownSprites, species = d.forestSpecies;
+  if (!species || species === "CHARRED_SNAG") return false;
+  const fp = forestPropProfile(d), cm = fp && forestCanopyMass(d);
+  if (!cm) return false;
+  const path = forestPolygonPainter(g);
+  if (path === g) return false;
+  const habitatKey = d.forestHabitat || d.forestRegion;
+  const alder = species === "RED_ALDER" || d.forestCanopyStyle === "COMIC", n = alder ? 24 : 32;
+  const palette = forestTreePalette(species, habitatKey);
+  const side = forestTreeSideStyle(g, path, species, n, palette[0], palette[1], palette[2],
+    palette[3], palette[4], palette[5]);
+  if (!side || path !== _forestPolygonPainters.get(side.renderer) ||
+      side.renderer.drawingContext !== drawingContext) return false;
+  const s = d.s || 1, seed = d.c || 0, rot = d.r || 0;
+  const crownScale = d.forestCrownScale === undefined ? 1 : d.forestCrownScale;
+  const rx = cm[1] * s * crownScale * 0.5, ry = cm[2] * s * crownScale * 0.5;
+  let lx = 0, ly = 0;
+  if (g === window && BIOME_ACTIVE) { massLean(d.x, d.y, cm[0] * s, _leanTmp); lx = _leanTmp[0]; ly = _leanTmp[1]; }
+  const ink = (fp.outline || 1.8) * s, veins = !alder && rx > 12;
+  const plan = forestTreePlan(d, rx, ry, seed, species, rot);
+  const sun = forestSunLighting(), S = K.S, low = FOREST_CROWN_LOW, high = FOREST_CROWN_HIGH;
+  const tx = lx * (high - low) * S, ty = ly * (high - low) * S;
+  let sides = 0;
+  for (let k = 0; k < plan.branches.length; k++) {
+    const a = plan.branches[k].angle;
+    if (LIGHT_DX * Math.sin(a) - LIGHT_DY * Math.cos(a) >= 0) sides |= 1 << k;
+  }
+  let e = K.entries.get(d);
+  if (!e) { e = { body: null, boughs: null, slots: null, used: frameCount }; K.entries.set(d, e); }
+  e.used = frameCount;
+  const near = (q) => q > 0 && Math.abs(q / S - 1) <= 2e-3;
+  const mayPaint = K.settled >= 2;
+  // Has the lean moved since the last frame? A still lean settles exact.
+  const still = Math.abs(tx - e.ltx) + Math.abs(ty - e.lty) < 0.02;
+  e.ltx = tx; e.lty = ty;
+  const bodyKept = e.body && e.plan === plan && near(e.bodyS) && e.ink === ink && e.n === n &&
+    e.bodyCap === K.cap && e.bodyJoin === K.join;
+  const drift = bodyKept ? Math.hypot(tx - e.tx, ty - e.ty) : Infinity;
+  const bodyDue = !bodyKept || drift > (still ? CROWN_BODY_REST : CROWN_BODY_SLACK) ||
+    e.bodyRamp !== side.colours;
+  const boughsKept = e.boughs && e.boughPlan === plan && near(e.boughS) && e.veins === veins &&
+    e.boughCap === K.cap && e.boughJoin === K.join;
+  const boughsDue = !boughsKept || e.boughRamp !== side.colours || e.sides !== sides;
+  // Nothing of it reaches the screen: live, it would all be clipped.
+  if ((bodyDue || boughsDue) && !crownOnScreen(e, d, plan, lx, ly, ink)) return true;
+  if (bodyDue) {
+    if (!(mayPaint || bodyKept) || K.budget <= 0 || !crownBodyPaint(e, plan, side, ink, n, S, tx, ty)) {
+      if (!bodyKept || drift > CROWN_BODY_STALE) return false;
+    } else K.budget--;
+  }
+  if (boughsDue) {
+    const boughLight = forestSunShade(0, 0, 1, .88, 1.02, 1.15, sun);
+    if (!(mayPaint || boughsKept) || K.budget <= 0 ||
+        !crownBoughsPaint(e, plan, side, S, sun, sides, alder, veins, s, palette, boughLight)) {
+      if (!boughsKept) return false;
+    } else K.budget--;
+  }
+  // Lay the footprint's origin on its nearest whole pixel; the top lands where
+  // the body was painted to throw it, and every bough is laid against that.
+  const ctx = drawingContext, Ta = K.Ta, Td = K.Td, Te = K.Te, Tf = K.Tf;
+  const lowX = Ta * (d.x + lx * low) + Te, lowY = Td * (d.y + ly * low) + Tf;
+  const ax = Math.round(lowX), ay = Math.round(lowY);
+  const ex = ax + e.tx - (lowX + tx), ey = ay + e.ty - (lowY + ty);
+  crownSpritesDevice();
+  ctx.drawImage(e.body, e.bx, e.by, e.bw, e.bh, ax - e.ox + e.bx, ay - e.oy + e.by, e.bw, e.bh);
+  const br = plan.branches;
+  for (let k = 0; k < br.length; k++) {
+    const b = br[k], slot = e.slots[k], f = b.height;
+    const bx = Math.round(Ta * (d.x + b.x + lx * f) + Te + ex);
+    const by = Math.round(Td * (d.y + b.y + ly * f) + Tf + ey);
+    ctx.drawImage(e.boughs, slot.x, 0, slot.w, slot.h, bx - slot.ox + slot.x, by - slot.oy, slot.w, slot.h);
+  }
+  return true;
+}
+
 function paintForestClutter(g, d, t, phase) {
+  if (phase === 'foliage' && _crownSprites.on) {
+    let laid = false;
+    try { laid = forestCrownSpriteDraw(g, d); }
+    catch (err) {
+      // Any surprise from a canvas turns the sprites off for good; live painting carries on.
+      _crownSprites.failed = true; _crownSprites.on = false;
+      if (typeof console !== 'undefined' && console.warn) console.warn('crown sprites off:', err);
+    }
+    if (laid) return true;
+    crownSpritesWorld();
+  }
   if (paintForestFlora(g, d, t, phase)) return true;
   const path = forestPolygonPainter(g);
   const fp = forestPropProfile(d);
@@ -83820,6 +84200,7 @@ function generateMap() {
   if (typeof TerrainHeightfield !== 'undefined' && TerrainHeightfield && TerrainHeightfield.clearCache) TerrainHeightfield.clearCache();
   _woodGradeFloors.clear(); _woodGradeSamples.clear(); _l2SiteBoxes = null; _l2KeepOutFor = null;
   _l2WoodsOpen = false;   // each entry asks the towers and the distance again
+  forestCrownSpritesReset();
   if (chunkMgr) chunkMgr.dispose();
   chunkMgr = new ChunkManager(currentBiome);
   initBiomeWeather();
