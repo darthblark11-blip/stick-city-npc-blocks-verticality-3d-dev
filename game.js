@@ -15138,9 +15138,35 @@ function queueLevel2RobotRespawn(e) {
   level2RobotRespawnTimes.push(millis()+LEVEL2_OVERWORLD_ROBOT_RESPAWN_MS);
 }
 
+// THE WOODS STAY QUIET UNTIL THE TOWERS FALL.
+// The forest level's open road takes no wanderers at first: no roaming robot,
+// no rookie top-up and none of the four exterior patrol posts. That holds until
+// the sector's towers are down, or until the player has been 2000 m (the HUD
+// reads ten units to the metre) from the south gate where they arrived. Either
+// event opens the woods for the rest of the visit. A fresh entry asks again; the
+// towers' state is saved and the distance is re-measured.
+// None of the story's own rosters are wanderers. The gate and tower ambushes,
+// NM-0's posts and fort, and the eighty residents are not touched.
+const L2_SPAWN_POINT = { x: 600, y: 2800 };   // legacyStartAtLevel's arrival
+const L2_QUIET_RADIUS = 20000;                 // 2000 m
+let _l2WoodsOpen = false;
+function level2WoodsQuiet() {
+  if (_l2WoodsOpen || currentLevel !== 2 || !level2Forest()) return false;
+  // A sector with no standing tower (dropped, or never built) has no leash left.
+  let open = !!window.towersDefeated || sectorTowersAreDown(2) ||
+    !sectorTowers().some(b => b.hp > 0);
+  if (!open && player) {
+    const dx = player.x - L2_SPAWN_POINT.x, dy = player.y - L2_SPAWN_POINT.y;
+    open = dx * dx + dy * dy >= L2_QUIET_RADIUS * L2_QUIET_RADIUS;
+  }
+  if (open) _l2WoodsOpen = true;
+  return !open;
+}
+
 function ensureCityRookiePatrols() {
   if (gateAmbushIsolated()) return;
   if(!isStoryMode || !player || (currentLevel!==1 && currentLevel!==2))return;
+  if (level2WoodsQuiet()) return;
   const type=currentLevel===1?'NM0_ROOKIE':'NM0_ROOKIE_F';
   let slots=CITY_ROOKIE_PATROL_COUNT;
   if(currentLevel===2) {
@@ -15313,6 +15339,7 @@ function spawnSingleEnemy(seed = false) {
   // conversion. Never fall through to the old NORMAL/FEMALE_PISTOL ladder.
   if(currentLevel===1 || currentLevel===2) {
     if(!player || !inOuterRegion(player.x,player.y))return;
+    if(level2WoodsQuiet())return;
     const roamers=enemiesList.filter(e=>cityOverworldRoamer(e));
     if(roamers.length>=overworldEnemyCap())return;
     let type=null;
@@ -44007,9 +44034,10 @@ function isStreamedLevel(l) { return hasAuthoredCore(l) || isBiomeLevel(l); }
 //  transmission towers the story asks you to drop, which stand in the trees.
 //
 //  The story still runs inside the old footprint (L2_FOREST_SECTOR): the
-//  eighty residents are placed there, and it is the "story ground" that keeps
-//  the open-world roamers out until you leave it, the job the curtain walls
-//  used to do. But no chunk is authored any more, so the streamer builds
+//  eighty residents are placed there, and it is the "story ground" the
+//  curtain walls used to mark. The open-world roamers stay out of the whole
+//  wood, not just that ground, until the towers fall or the player is 2000 m
+//  out (level2WoodsQuiet). But no chunk is authored any more, so the streamer builds
 //  forest everywhere and only the gate and the towers carve their own ground
 //  out of it (level2ForestClearings).
 //
@@ -83791,6 +83819,7 @@ function generateMap() {
   // after its arc -- would put hills where this build has none.
   if (typeof TerrainHeightfield !== 'undefined' && TerrainHeightfield && TerrainHeightfield.clearCache) TerrainHeightfield.clearCache();
   _woodGradeFloors.clear(); _woodGradeSamples.clear(); _l2SiteBoxes = null; _l2KeepOutFor = null;
+  _l2WoodsOpen = false;   // each entry asks the towers and the distance again
   if (chunkMgr) chunkMgr.dispose();
   chunkMgr = new ChunkManager(currentBiome);
   initBiomeWeather();

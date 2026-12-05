@@ -162,3 +162,44 @@ test('the roads follow the ground instead of a trench, and the gate and the towe
   for (const z of a.gate) assert.ok(z < 1, `gate ground ${z}`);
   for (const z of a.towers) assert.ok(z < 1, `tower site ground ${z}`);
 });
+
+test('the woods take no wanderers until the towers fall or the player is 2000 m out', () => {
+  const roamers = `enemiesList.filter(e => cityOverworldRoamer(e)).length`;
+  // Every way a wanderer comes in: the slow top-up, a kill's replacement and
+  // the four exterior patrol posts.
+  // The headless page has no p5 clock; the robot cooldown only needs one.
+  const fill = (r) => r(`(() => { if (typeof millis !== 'function') globalThis.millis = () => 0;
+    for (let i = 0; i < 14; i++) { frameCount++; spawnSingleEnemy(); }
+    ensureCityRookiePatrols(); return ${roamers}; })()`);
+  // Stand the player on open road (the outer region) near a point.
+  const stand = (r, x0, y0) => J(r, `(() => { for (let i = 0; i < 64; i++) {
+    const x = ${x0} + (i % 8 - 4) * 300, y = ${y0} - Math.floor(i / 8) * 300;
+    if (inOuterRegion(x, y)) { player.x = x; player.y = y; frameCount++; return [x, y]; } } return null; })()`);
+  const r = level2('');
+  assert.equal(r(roamers), 0);
+  assert.equal(r(`level2WoodsQuiet()`), true);
+  // Out past the story ground, a few hundred metres north of the gate.
+  const near = stand(r, 600, -3400);
+  assert.ok(near, 'open road near the start');
+  assert.ok(Math.hypot(near[0] - 600, near[1] - 2800) < 20000);
+  assert.equal(fill(r), 0, 'no wanderers while the towers stand');
+  // 2000 m out the road opens, and it stays open on the walk back.
+  const far = stand(r, 600, 2800 - 20300);
+  assert.ok(far, 'open road 2000 m out');
+  const out = fill(r);
+  assert.ok(out > 0, `wanderers 2000 m out: ${out}`);
+  r(`player.x = ${near[0]}; player.y = ${near[1]}; frameCount++; 'ok'`);
+  assert.equal(r(`level2WoodsQuiet()`), false);
+
+  // A fresh entry: dropping the towers opens the road right by the start.
+  const t = level2('');
+  assert.ok(stand(t, 600, -3400));
+  assert.equal(fill(t), 0);
+  assert.equal(t(`sectorTowers().filter(b => b.hp > 0).length`), 2);
+  t(`for (const b of sectorTowers()) b.hp = 0; 'ok'`);
+  const freed = fill(t);
+  assert.ok(freed > 0, `wanderers once the towers are down: ${freed}`);
+
+  // The old walled Undercity keeps its old road.
+  assert.equal(level2('?undercity=1')(`level2WoodsQuiet()`), false);
+});
