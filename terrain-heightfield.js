@@ -1296,6 +1296,15 @@
     return descriptor;
   }
 
+  // A chunk's lattice if it is already cached, without computing it (or
+  // touching its place in the LRU order). For callers that must not pay for a
+  // chunk the streamer has not made yet.
+  function peekChunkLandforms(biome, cx, cy, envCtx) {
+    const tag = envCtx && typeof envCtx.cacheKey === 'string' && envCtx.cacheKey.length > 0 ? envCtx.cacheKey : null;
+    const key = tag ? `${tag}:${biome | 0}:${cx | 0}:${cy | 0}` : `${biome | 0}:${cx | 0}:${cy | 0}`;
+    return chunkCache.get(key) || null;
+  }
+
   function isScarpReserved(biome, x, y, w, h, pad = 16, envCtx) {
     const b = biome | 0;
     if (b < 1 || b > 7 || !Number.isFinite(x) || !Number.isFinite(y)) return false;
@@ -1356,6 +1365,7 @@
     sampleDeck,
     resolveSupportingSurface,
     getChunkLandforms,
+    peekChunkLandforms,
     isScarpReserved,
     getBiomeElevationBounds,
     getMacroCellFeature,

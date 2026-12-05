@@ -6122,7 +6122,12 @@ function _legacyGroundElev(x, y, hint) {
 
 // Render scale for a figure standing at (x, y). Height reads as proximity.
 function elevRenderScale(x, y, hint) {
-  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && currentBiome >= 1 && currentBiome <= 7) return ElevatedTerrain.computeRenderScale(groundElev(x, y, hint));
+  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && currentBiome >= 1 && currentBiome <= 7) {
+    const s = ElevatedTerrain.computeRenderScale(groundElev(x, y, hint));
+    // With the relief light the ground carries the height (TERRAIN RELIEF
+    // LIGHT); the figure keeps a little of the growth as nearness.
+    return reliefActive() ? 1 + (s - 1) * RELIEF_FIGURE_SCALE : s;
+  }
   if (!elevZones() && (!BIOME_ACTIVE || (currentBiome !== 1 && currentBiome !== 2 && currentBiome !== 3))) return 1;
   const s = 1 + groundElev(x, y, hint) * ELEV_SCALE;
   return s < ELEV_SCALE_LO ? ELEV_SCALE_LO : s > ELEV_SCALE_HI ? ELEV_SCALE_HI : s;
@@ -6657,7 +6662,7 @@ function drawDepthSorted() {
         cel: split,
         lightDx: LIGHT_DX,
         lightDy: LIGHT_DY,
-        webgl3dActive: typeof ElevatedTerrain.isTerrain3DActive === 'function' && ElevatedTerrain.isTerrain3DActive(),
+        webgl3dActive: (typeof ElevatedTerrain.isTerrain3DActive === 'function' && ElevatedTerrain.isTerrain3DActive()) || reliefActive(),
       },
       _elevTerrainEnvCtx()
     );
@@ -53616,7 +53621,8 @@ function finishChunkBake(job, staticDecor, surfaceSolids) {
   bakeCivicTerrace(g, biome, cx, cy);
   bakeCityDowntownRelief(g,biome,ox,oy);
   g.pop();
-  if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+  // Not where the relief light draws the relief live (see TERRAIN RELIEF LIGHT).
+  if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && !reliefActiveForBiome(biome)) {
     withBakedSun(() => {
       ElevatedTerrain.bakeChunkRelief(g, biome, cx, cy, ox, oy, p, {
         texSize: CHUNK_TEX,
@@ -68572,6 +68578,11 @@ uniform vec2 uTexel;
 uniform float uRelief;
 uniform float uAtlasMix;
 uniform vec4 uHgtXf;
+// While the relief light draws the ground's relief (TERRAIN RELIEF LIGHT), a
+// height step no bigger than the ground's own slopes make between neighbouring
+// texels is not lit here as well: only a wall, a figure, a trunk -- a step the
+// ground cannot make -- shades in this pass. 0 lights everything, as before.
+uniform float uFlat;
 out vec4 oCol;
 
 void main() {
@@ -68582,8 +68593,11 @@ void main() {
   float hd = texture(uHgt, hp - vec2(0.0, uTexel.y)).r;
   float hu = texture(uHgt, hp + vec2(0.0, uTexel.y)).r;
 
+  vec2 dh = vec2(hr - hl, hu - hd);
+  float stepMax = max(max(abs(hr - c.r), abs(c.r - hl)), max(abs(hu - c.r), abs(c.r - hd)));
+  if (stepMax < uFlat) dh = vec2(0.0);
   // z = h(x, y)  ->  n = normalize(-dh/dx, -dh/dy, 1)
-  vec3 n = normalize(vec3(-(hr - hl) * uRelief, -(hu - hd) * uRelief, 1.0));
+  vec3 n = normalize(vec3(-dh.x * uRelief, -dh.y * uRelief, 1.0));
 
   if (uAtlasMix > 0.0 && c.a > 0.5) {
     vec3 t = texture(uNrmAtlas, vUV).xyz * 2.0 - 1.0;
@@ -70352,6 +70366,17 @@ function glRigFrame() {
     gl.uniform2f(p._u.uTexel, 1 / GLRig.hcw, 1 / GLRig.hch);
     gl.uniform1f(p._u.uRelief, relief);
     gl.uniform1f(p._u.uAtlasMix, GLRig.atlasMix || 0);
+    if (p._u.uFlat) {
+      // The largest step the ground itself makes between neighbouring height
+      // texels: its steepest slope (just over 1) over one texel's width, plus
+      // the height bytes' rounding. ?rigterrain=1 lets the rig shade it again.
+      let flat = 0;
+      if (typeof reliefActive === 'function' && reliefActive() && !/[?&]rigterrain=1\b/.test(location.search || '')) {
+        const texelWorld = GLRig.hw > 0 && zoom > 0 ? width / (GLRig.hw * zoom) : 1;
+        flat = texelWorld * 1.15 / Math.max(1, heightRange) + 1.6 / 255;
+      }
+      gl.uniform1f(p._u.uFlat, flat);
+    }
     glRigDraw(gl, p, GLRIG_FULL);
     rigMark('normal');
 
@@ -83424,6 +83449,74 @@ function generateMap() {
   getBiomeState(currentBiome).visited = true;
 }
 
+// ###########################################################################
+//  TERRAIN RELIEF LIGHT
+//  How a hill reads from overhead: the face turned to the sun brighter than
+//  flat ground, the far face darker, a bluff's shadow lying over the ground
+//  beside it, a little shade in valleys and at the foot of a slope, bare rock
+//  where it is steep. terrain-relief.js draws exactly that, one world-locked
+//  tile per chunk over the baked ground, from the height lattice movement
+//  reads. Nothing is displaced: ground, props and figures stay put and only
+//  the light on the ground changes, so a hill cannot swim with the camera or
+//  show a shifted second copy of the ground.
+//
+//  While it is on it is the one thing lighting the relief: the displaced
+//  Terrain3D overlay, the 2D sun shading, the forest ridge light, the valley
+//  mist, the stacked 2D scarp rings and the baked contour pass all stand down,
+//  and the lighting rig no longer shades terrain-scale slopes a second time
+//  (see uFlat in GLRIG_FS_NORMAL). Figures still grow a little with height,
+//  at RELIEF_FIGURE_SCALE of the old amount, now that the ground shows it.
+//
+//  Level 2's forest by default. ?relief=all lights every streamed biome this
+//  way; ?relief=0 restores the old ground for comparison.
+// ###########################################################################
+const RELIEF_MODE = (() => {
+  const m = typeof location !== 'undefined' && /[?&]relief=(\w+)/.exec(location.search || '');
+  return m ? m[1] : '';
+})();
+const RELIEF_FIGURE_SCALE = (() => {
+  const m = typeof location !== 'undefined' && /[?&]elevscale=([0-9.]+)/.exec(location.search || '');
+  const v = m ? parseFloat(m[1]) : 0.35;
+  return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.35;
+})();
+function reliefActiveForBiome(b) {
+  if (RELIEF_MODE === '0' || typeof TerrainRelief === 'undefined' || !TerrainRelief) return false;
+  if (typeof TerrainHeightfield === 'undefined' || !TerrainHeightfield ||
+      typeof TerrainHeightfield.peekChunkLandforms !== 'function') return false;
+  return RELIEF_MODE === 'all' ? b >= 1 && b <= 7 : b === 2;
+}
+function reliefActive() {
+  if (!BIOME_ACTIVE || currentLevel === 0 || currentLevel === 8 || currentLevel === 9) return false;
+  return reliefActiveForBiome(currentBiome);
+}
+let _reliefLayer = null, _reliefBiome = 0;
+function drawTerrainRelief() {
+  if (!_reliefLayer) {
+    _reliefLayer = TerrainRelief.createLayer({ makeCanvas: (w, h) => {
+      const c = document.createElement('canvas'); c.width = w; c.height = h; return c; } });
+  }
+  const b = currentBiome;
+  if (b !== _reliefBiome) { _reliefLayer.clear(); _reliefBiome = b; }
+  const ec = _elevTerrainEnvCtx();
+  // The sky terms first: they are what bring LIGHT_DX/DY up to the clock.
+  const day = typeof daylight === 'function' ? daylight() : 1;
+  const shLen = typeof shadowLengthScale === 'function' ? shadowLengthScale() : 1;
+  // Toward the sun is against the shadow direction; its slope is the one every
+  // drawn shadow in the game is built on (see the rig's march), so a bluff's
+  // shadow is as long as a building of its height would throw.
+  const dx = -LIGHT_DX, dy = -LIGHT_DY, l = Math.hypot(dx, dy) || 1;
+  const t0 = FrameProf.live ? _profNow() : 0;
+  _reliefLayer.draw(drawingContext, {
+    biome: b, left: viewLeft, top: viewTop, right: viewRight, bottom: viewBottom,
+    sun: { dx: dx / l, dy: dy / l, slope: 1 / Math.max(0.35, shLen * 1.35) },
+    // Hills stay legible after dark, under a fainter light.
+    alpha: 0.4 + 0.6 * Math.max(0, Math.min(1, day)),
+    landforms: (cx, cy) => TerrainHeightfield.peekChunkLandforms(b, cx, cy, ec),
+    now: _profNow, budgetMs: 2,
+  });
+  if (t0) profSub('relief', _profNow() - t0);
+}
+
 // -- Ground rendering -------------------------------------------------------
 function drawGround() {
   if (!BIOME_ACTIVE || !chunkMgr) { legacyDrawGround(); return; }
@@ -83432,7 +83525,11 @@ function drawGround() {
   chunkMgr.drawTerrain();
   if (currentBiome === 3) drawCanyon3D();
   let terrain3dDrawn = false;
-  if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && typeof ElevatedTerrain.drawTerrain3D === 'function') {
+  const relief = reliefActive();
+  // The relief light owns the ground's relief: the 2D sun shading and the
+  // valley mist below stand down as they do for Terrain3D.
+  if (relief) { drawTerrainRelief(); terrain3dDrawn = true; }
+  else if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && typeof ElevatedTerrain.drawTerrain3D === 'function') {
     const vb = { left: viewLeft, right: viewRight, top: viewTop, bottom: viewBottom };
     const cs = { camX, camY, width, height, zoom };
     const ls = {
@@ -83455,7 +83552,7 @@ function drawGround() {
       _elevTerrainEnvCtx()
     );
   }
-  drawForestRidgeSunlight();
+  if (!relief) drawForestRidgeSunlight();
   drawShovelGrassPatches();
   drawAuthoredGroundOverlay();
   chunkMgr.drawDecor();

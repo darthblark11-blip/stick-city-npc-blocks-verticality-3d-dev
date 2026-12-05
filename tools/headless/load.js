@@ -90,7 +90,7 @@ function load(opts = {}) {
   // document.createElement, a real-ish drawingContext, missing p5 helpers).
   if (opts.globals) Object.assign(base, opts.globals);
   const files = opts.files || ['player3d-refinement.js', 'terrain-heightfield.js', 'terrain-physics.js',
-                               'terrain-renderer.js', 'elevated-terrain.js', 'rig-fx.js', 'game.js'];
+                               'terrain-renderer.js', 'elevated-terrain.js', 'terrain-relief.js', 'rig-fx.js', 'game.js'];
   // Deterministic randomness, so two builds can be compared step for step.
   if (opts.seed !== undefined) {
     let st = opts.seed >>> 0 || 1;
