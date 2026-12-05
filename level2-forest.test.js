@@ -1,0 +1,124 @@
+'use strict';
+// Level 2 is the forest (LEVEL 2 IS THE FOREST in game.js): the Undercity's
+// blocks, curtain walls and north gate are gone, the south gate and the
+// transmission towers stand in the woods, the eighty residents keep to cover,
+// the woods lose their city-style remnants and keep NM-0's posts, and
+// ?undercity=1 builds the old walled city again.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { load } = require('./tools/headless/load.js');
+
+function level2(search) {
+  const h = load({ seed: 5, search });
+  const r = (c) => h.run(c);
+  r(`player = new Character(0, 0, true, 'PLAYER'); player.isPlayer = true; isStoryMode = true; startAtLevel(2);
+     width = 1280; height = 720; zoom = 0.66; started = true; doTick = true; frameCount = 1; 'ok'`);
+  return r;
+}
+const J = (r, code) => JSON.parse(r(`JSON.stringify(${code})`));
+
+test('the forest level authors only the south gate, its guard walls and two towers', () => {
+  const r = level2('');
+  const a = J(r, `authoredSolids.map(b => b.isGovFortress ? 'GATE@' + b.x + ',' + b.y : b.isWall ? 'WALL' : b.isTower ? 'TOWER' : 'OTHER')`);
+  assert.deepEqual(a.slice().sort(), ['GATE@600,3000', 'TOWER', 'TOWER', 'WALL', 'WALL']);
+  assert.equal(r(`sealedSector`), null);
+  assert.equal(r(`authoredChunks.size`), 0);
+  assert.equal(r(`buildings.some(b => (b.isBlockBuilding && !b.isLandmark) || b.isDumpster || b.isStreetLight || b.isGiantBarrier)`), false);
+  // The player still arrives at the gate, facing into the sector.
+  assert.deepEqual(J(r, `[player.x, player.y]`), [600, 2800]);
+  // The ground the city stood on is woodland, with trees standing on it.
+  assert.equal(r(`layoutFor(2, 0, 0)`), 'WOODLAND');
+  assert.equal(r(`layoutFor(2, 0, 2)`), 'WOODLAND');
+  const trees = r(`(() => { let n = 0; for (let cy = -1; cy <= 1; cy++) for (let cx = -1; cx <= 1; cx++)
+    n += generateChunkContent(2, cx, cy).solid.filter(b => b.isTreeTrunk).length; return n; })()`);
+  assert.ok(trees > 150, `trees on the old city's nine chunks: ${trees}`);
+  // The arrival is a clearing: no trunk in the apron north of the door.
+  assert.equal(r(`generateChunkContent(2, 0, 1).solid.concat(generateChunkContent(2, 0, 2).solid)
+    .some(b => b.isTreeTrunk && Math.abs(b.x - 600) < 380 && b.y > 2180 && b.y < 2600)`), false);
+  // Footsteps there fall on earth, not paving.
+  assert.equal(r(`stealthSurfaceAt(1500, 900)`), 'EARTH');
+  // No Directive anchors while the story runs: the gate is the landmark.
+  assert.equal(r(`chunkMgr.anchors.some(b => b.propType === 'HELIPAD')`), false);
+});
+
+test('the towers stand in the woods, off every track, each in a glade', () => {
+  const r = level2('');
+  const sites = J(r, `level2TowerSites().map(s => ({ x: s.x, y: s.y, clear: level2TowerSiteClear(s.x, s.y, 230),
+    reserved: groundReserved(2, Math.floor(s.x / CHUNK_W), Math.floor(s.y / CHUNK_W), s.x, s.y, 120, 120, 60) }))`);
+  assert.equal(sites.length, 4);
+  for (const s of sites) {
+    assert.equal(s.clear, true, JSON.stringify(s));
+    assert.equal(s.reserved, false, JSON.stringify(s));
+  }
+  const towers = J(r, `buildings.filter(b => b.isTower && !b.isOutpost).map(b => ({ x: b.x, y: b.y,
+    trunk: (() => { for (let cy = Math.floor(b.y / CHUNK_W) - 1; cy <= Math.floor(b.y / CHUNK_W) + 1; cy++)
+      for (let cx = Math.floor(b.x / CHUNK_W) - 1; cx <= Math.floor(b.x / CHUNK_W) + 1; cx++)
+        if (generateChunkContent(2, cx, cy).solid.some(o => !o.isTreeTrunk ? false : Math.abs(o.x - b.x) < 220 && Math.abs(o.y - b.y) < 220)) return true;
+      return false; })() }))`);
+  assert.equal(towers.length, 2);
+  for (const t of towers) {
+    assert.ok(sites.some((s) => s.x === t.x && s.y === t.y), `tower ${t.x},${t.y} on a site`);
+    assert.equal(t.trunk, false, `a trunk in the glade of ${t.x},${t.y}`);
+  }
+  // Level ground under the gate and every tower site; the old city's ground
+  // itself is free to carry hills.
+  assert.equal(r(`forestLandscapeGroundMask(600, 2900)`), 0);
+  for (const s of sites) assert.equal(r(`forestLandscapeGroundMask(${s.x}, ${s.y})`), 0);
+  const open = r(`(() => { let best = 0; for (let y = -1200; y <= 1600; y += 100) for (let x = -1000; x <= 2200; x += 100)
+    best = Math.max(best, forestLandscapeGroundMask(x, y)); return best; })()`);
+  assert.equal(open, 1);
+});
+
+test('the eighty residents keep to the woods on the story ground, clear of the arrival', () => {
+  const r = level2('');
+  const p = J(r, `(() => { const pop = enemiesList.filter(e => e.isPopulation);
+    return { n: pop.length, near: pop.filter(e => Math.hypot(e.x - player.x, e.y - player.y) < 520).length,
+      off: pop.filter(e => e.x < -1200 || e.x > 2400 || e.y < -1400 || e.y > 2500).length,
+      blocked: pop.filter(e => buildings.some(b => b.w > 0 && b.h > 0 && !b.noClip && !(b.isGrassLot && !b.isPond) &&
+        Math.abs(e.x - b.x) < b.w / 2 + 10 && Math.abs(e.y - b.y) < b.h / 2 + 10)).length,
+      types: [...new Set(pop.map(e => e.eType))] }; })()`);
+  assert.equal(p.n, 80);
+  assert.equal(p.near, 0);
+  assert.equal(p.off, 0);
+  assert.equal(p.blocked, 0);
+  assert.deepEqual(p.types, ['FEMALE_PISTOL']);
+});
+
+test("the woods lose their city-style remnants, keep NM-0's fort, and everything else keeps its key and place", () => {
+  const forest = level2(''), old = level2('?undercity=1');
+  // Well clear of the old city, where its authored chunks shaped nothing.
+  const sample = (r) => J(r, `(() => { const out = {};
+    for (let cy = -5; cy <= 7; cy++) for (let cx = -8; cx <= -4; cx++)
+      for (const s of generateChunkContent(2, cx, cy).solid) {
+        if (!s.chunkKey || s.chunkKey.indexOf('forest:') >= 0) continue;
+        out[s.chunkKey] = (s.isBlockBuilding ? 'RUIN' : s.propType || (s.isTreeTrunk ? 'TREE' : s.isPond ? 'POND' : 'OTHER')) +
+          '@' + Math.round(s.x) + ',' + Math.round(s.y);
+      }
+    return out; })()`);
+  const f = sample(forest), o = sample(old);
+  let stripped = 0, kept = 0;
+  for (const k of Object.keys(o)) {
+    const kind = o[k].split('@')[0];
+    if (kind === 'RUIN' || kind === 'WRECK') { assert.equal(f[k], undefined, `${k} ${o[k]} is stripped`); stripped++; continue; }
+    assert.equal(f[k], o[k], `${k} keeps its key and place`);
+    kept++;
+  }
+  for (const k of Object.keys(f)) assert.ok(o[k] !== undefined, `${k} ${f[k]} stood there before`);
+  assert.ok(stripped > 0, 'the window held remnants to strip');
+  assert.ok(kept > 500);
+  // The Timber Watch fort -- NM-0's post in these woods -- is built the same.
+  const fort = (r) => J(r, `chunkMgr.anchors.map(b => (b.propType || (b.isGovFortress ? 'GATE' : b.isTower ? 'MAST' : 'WALL')) +
+    '@' + Math.round(b.x) + ',' + Math.round(b.y) + ',' + b.w + 'x' + b.h)`);
+  const ff = fort(forest);
+  assert.ok(ff.some((s) => s.startsWith('WATCHTOWER')) && ff.some((s) => s.startsWith('GATE')));
+  assert.deepEqual(ff, fort(old));
+});
+
+test('?undercity=1 builds the walled city again', () => {
+  const r = level2('?undercity=1');
+  assert.ok(r(`authoredSolids.filter(b => b.isBlockBuilding).length`) > 50);
+  assert.equal(r(`authoredSolids.filter(b => b.isGovFortress).length`), 2);
+  assert.equal(r(`authoredSolids.filter(b => b.isGiantBarrier).length`), 2);
+  assert.ok(r(`sealedSector !== null`));
+  assert.equal(r(`layoutFor(2, 0, 0)`), 'CITY_DENSE');
+});

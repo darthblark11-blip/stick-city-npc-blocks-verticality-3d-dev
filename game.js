@@ -4149,7 +4149,16 @@ function legacyGenerateMap() {
         sealedSector = { x0: -4200, x1: 5400, y0: -3800, y1: 5000 };
     }
 
-    if (currentLevel === 2) {
+    if (currentLevel === 2 && level2Forest()) {
+        // THE FOREST LEVEL keeps one piece of the Undercity: the south gate the
+        // player arrives at, with its two guard walls. It is the landmark the
+        // sector opens on and still the wall the gate ambush is fought at.
+        // Everything that stood north of it -- the blocks, the curtain walls,
+        // the north gate -- is woodland now. See LEVEL 2 IS THE FOREST.
+        buildings.push({ x: 600, y: 3000, w: 3600, h: 800, isGovFortress: true, details: [], hp: 3000, maxHp: 3000, hitFlash: 0 });
+        buildings.push({ x: 400, y: 2500, w: 150, h: 40, isWall: true });
+        buildings.push({ x: 800, y: 2500, w: 150, h: 40, isWall: true });
+    } else if (currentLevel === 2) {
         // The Undercity gets the same treatment Stick City has: two breachable
         // gates on the north and south approaches and a curtain wall down each
         // flank joining them, so the blocks are genuinely enclosed and the only
@@ -4182,7 +4191,10 @@ function legacyGenerateMap() {
         sealedSector = { x0: -1200, x1: 2400, y0: -1400, y1: 2600 };
     }
 
-    for (let bX = startBx; bX <= endBx; bX++) {
+    // The forest level lays no blocks: no buildings, alleys, dumpsters or
+    // street lights. The towers below still go up, in the trees.
+    const blockGrid = !(currentLevel === 2 && level2Forest());
+    for (let bX = startBx; blockGrid && bX <= endBx; bX++) {
       for (let bY = startBy; bY <= endBy; bY++) {
         let blockStartX = bX * 1200 + 120, blockStartY = bY * 1200 + 120;
         let bldStartX = blockStartX + sidewalkW, bldStartY = blockStartY + sidewalkW;
@@ -4320,6 +4332,8 @@ function legacyGenerateMap() {
             { x: -cDist * 1200 + 600, y:  cDist * 1200 + 600 }, 
             { x:  cDist * 1200 + 600, y:  cDist * 1200 + 600 } 
         ];
+        // In the forest the same four corners, each stepped off the tracks.
+        if (currentLevel === 2 && level2Forest()) corners = level2TowerSites();
         let chosenCorners = [];
         while (chosenCorners.length < 2) { 
             let randCorner = corners[Math.floor(Math.random() * corners.length)]; 
@@ -11167,7 +11181,8 @@ function drawGameFrame() {
             // a wall breach must not run the Directive early (which is what put
             // the player out in the woodland with the towers still standing) and
             // must not replay the liberation cutscene once the arc is over.
-            streakMsgText = window.undercityNorthBreached && window.undercitySouthBreached
+            streakMsgText = level2Forest() ? "SOUTH GATE BREACHED"
+                : window.undercityNorthBreached && window.undercitySouthBreached
                 ? "WALL BREACHED — THE UNDERCITY IS OPEN"
                 : (window.undercityNorthBreached ? "NORTH WALL BREACHED" : "SOUTH WALL BREACHED");
             streakMsgTimer = 180;
@@ -15562,9 +15577,22 @@ function seedSectorPopulation(level, count) {
   // The blocks they live around. Anything that is a mass with a footprint big
   // enough to stand beside -- not a lot, not a kerbside fitting, and not one of
   // the kilometre-long slabs the Great Gates are made of.
+  //
+  // The forest level has no blocks. Its residents keep to cover instead --
+  // beside a trunk, a boulder, a log pile, a cabin or a tower -- on the story
+  // ground where the Undercity stood, and none of them closer than a short
+  // walk from the gate, so the arrival is quiet.
+  const forest = level2Forest(level);
+  const S = L2_FOREST_SECTOR;
+  const onStoryGround = (x, y) => x > S.x0 + 60 && x < S.x1 - 60 && y > S.y0 + 60 && y < S.y1 - 900;
+  const FOREST_COVER = { BOULDER: 1, LOGPILE: 1, CABIN: 1, MONOLITH: 1 };
   const blocks = [];
   for (const b of buildings) {
     if (!b || !b.w || !b.h) continue;
+    if (forest) {
+      if ((b.isTreeTrunk || b.isTower || FOREST_COVER[b.propType]) && onStoryGround(b.x, b.y)) blocks.push(b);
+      continue;
+    }
     if (b.isGrassLot && !b.isPond) continue;
     if (b.isPond || b.isCropField || b.isParkingLot) continue;
     if (b.isStreetLight || b.isTreeTrunk || b.isDumpster || b.isBiomeProp) continue;
@@ -15583,10 +15611,37 @@ function seedSectorPopulation(level, count) {
     const db = (b.x - player.x) * (b.x - player.x) + (b.y - player.y) * (b.y - player.y);
     return da - db;
   });
-  const pool = blocks.slice(0, Math.min(blocks.length, 150));
+  // A forest has hundreds of trunks where a city had a few dozen blocks, so
+  // the woods draw on far more of them to spread the roster through the trees.
+  const pool = blocks.slice(0, Math.min(blocks.length, forest ? 700 : 150));
+
+  // The woods are streamed, and the story ground is wider than the ring that
+  // is resident when the roster goes down. A resident tested only against
+  // buildings[] can come up inside a trunk of a chunk that loads a moment
+  // later, so the forest asks each chunk's own content, resident or not.
+  const chunkSolids = new Map();
+  const streamedClear = (x, y) => {
+    for (let j = Math.floor((y - 34) / CHUNK_W); j <= Math.floor((y + 34) / CHUNK_W); j++)
+      for (let i = Math.floor((x - 34) / CHUNK_W); i <= Math.floor((x + 34) / CHUNK_W); i++) {
+        const k = i + ',' + j;
+        let list = chunkSolids.get(k);
+        if (!list) {
+          const ch = chunkMgr && chunkMgr.chunks.get(k);
+          list = ch ? ch.solid : generateChunkContent(currentBiome, i, j).solid;
+          chunkSolids.set(k, list);
+        }
+        for (const b of list) {
+          if (b.noClip || (b.isGrassLot && !b.isPond) || !(b.w > 0) || !(b.h > 0)) continue;
+          if (x + 34 > b.x - b.w / 2 && x - 34 < b.x + b.w / 2 &&
+              y + 34 > b.y - b.h / 2 && y - 34 < b.y + b.h / 2) return false;
+        }
+      }
+    return true;
+  };
 
   const clearAt = (x, y) => {
     if (typeof insideSector === 'function' && !insideSector(x, y)) return false;
+    if (forest && (!onStoryGround(x, y) || !streamedClear(x, y))) return false;
     for (const b of buildings) {
       if (b.noClip) continue;
       if (b.isGrassLot && !b.isPond) continue;
@@ -15628,7 +15683,8 @@ function seedSectorPopulation(level, count) {
     else if (side === 2) { x = b.x - b.w / 2 - gap;   y = b.y + t * b.h; }
     else                 { x = b.x + b.w / 2 + gap;   y = b.y + t * b.h; }
     const dx = x - player.x, dy = y - player.y;
-    if (dx * dx + dy * dy < 260 * 260) continue;       // not on the player's head
+    const keep = forest ? 520 : 260;
+    if (dx * dx + dy * dy < keep * keep) continue;     // not on the player's head
     if (!clearAt(x, y)) continue;
     const e = new Character(x, y, false, sectorPopType(level, random()));
     e.isPopulation = true;
@@ -43932,6 +43988,118 @@ function isBiomeLevel(l) {
 // Streams chunks at all, either way.
 function isStreamedLevel(l) { return hasAuthoredCore(l) || isBiomeLevel(l); }
 
+// ###########################################################################
+//  LEVEL 2 IS THE FOREST
+//  The Undercity was a second walled city of 1200-pitch blocks in the same
+//  architecture as Stick City's. It is gone. Sector 02 opens at the south gate
+//  the player arrives at, and from there it is woodland in every direction:
+//  the streamed WOODLAND layout runs straight through the ground the blocks
+//  stood on. What stays authored is the gate itself -- the arrival landmark
+//  and still the wall the gate ambush is fought at -- and the two
+//  transmission towers the story asks you to drop, which stand in the trees.
+//
+//  The story still runs inside the old footprint (L2_FOREST_SECTOR): the
+//  eighty residents are placed there, and it is the "story ground" that keeps
+//  the open-world roamers out until you leave it, the job the curtain walls
+//  used to do. But no chunk is authored any more, so the streamer builds
+//  forest everywhere and only the gate and the towers carve their own ground
+//  out of it (level2ForestClearings).
+//
+//  The woods outside lose their city-style remnants too: the "ruins" and
+//  hamlet shells were the same block buildings the city used, and the car
+//  wrecks were city junk (stripWoodlandCityRemnants). NM-0's posts -- any
+//  checkpoint or watchtower, and the Timber Watch fort -- stay.
+//
+//  ?undercity=1 builds the old walled city and its woodland for comparison.
+// ###########################################################################
+const LEVEL2_UNDERCITY = typeof location !== 'undefined' && /[?&]undercity=1\b/.test(location.search || '');
+function level2Forest(level) { return (level === undefined ? currentLevel : level) === 2 && !LEVEL2_UNDERCITY; }
+// The old sealed sector plus the gate, which is the ground the story is set on.
+const L2_FOREST_SECTOR = { x0: -1200, x1: 2400, y0: -1400, y1: 3400 };
+// The gate slab (x -1200..2400, y 2600..3400) with both its aprons: the ground
+// the hills keep off, so the wall and the arrival stand level.
+const L2_ARRIVAL_GROUND = { x: 600, y: 2890, hw: 1860, hh: 980 };
+// The four corners legacyGenerateMap() picks two transmission towers from --
+// the middles of the Undercity's corner blocks. In the woods two of them fall
+// on a track, so each tower steps off to the nearest ground that is clear of
+// the trails, the river and any spur road (level2TowerSites). The test reads
+// only the network's own geometry, never the heights or the pools, because
+// the heights read these sites back through the ground mask; marsh, where the
+// pools are, is simply avoided.
+const L2_TOWER_CORNERS = [{ x: -600, y: -600 }, { x: 1800, y: -600 }, { x: -600, y: 1800 }, { x: 1800, y: 1800 }];
+let _l2TowerSites = null;
+function level2TowerSiteClear(x, y, r) {
+  const cx = Math.floor(x / CHUNK_W), cy = Math.floor(y / CHUNK_W), RH = ROAD_HALF.WOODLAND;
+  for (let col = cx - 1; col <= cx + 1; col++) {
+    if (woodHasTrunk(2, col) && crossesNS((sy) => woodTrailX(2, col, sy), x, y, r, r, RH)) return false;
+  }
+  for (let row = cy - 1; row <= cy + 1; row++) {
+    if (woodHasLink(2, row) && crossesEW((sx) => woodLinkY(2, row, sx), () => RH, x, y, r, r)) return false;
+    if (woodHasRiver(2, row) &&
+        crossesEW((sx) => woodRiverY(2, row, sx), (sx) => woodRiverHalf(2, row, sx) * 1.35, x, y, r, r)) return false;
+  }
+  for (const [dx, dy] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) {
+    if (woodLegacyRegion(2, x + dx, y + dy) === RG_MARSH) return false;
+  }
+  for (let row = cy - 1; row <= cy + 1; row++) for (let col = cx - 1; col <= cx + 1; col++) {
+    const ox = col * CHUNK_W, oy = row * CHUNK_W;
+    const near = x + r > ox && x - r < ox + CHUNK_W && y + r > oy && y - r < oy + CHUNK_W;
+    if (!near) continue;
+    // A marsh chunk's spur depends on its pools; keep out of such a chunk.
+    if (woodLegacyRegion(2, ox + 600, oy + 600) === RG_MARSH) return false;
+    const sp = woodSpur(2, col, row);
+    if (sp && segHitsRect(sp.x0, sp.y0, sp.x1, sp.y1, x, y, r + SPUR_HALF, r + SPUR_HALF)) return false;
+  }
+  return true;
+}
+function level2TowerSites() {
+  if (_l2TowerSites) return _l2TowerSites;
+  _l2TowerSites = L2_TOWER_CORNERS.map((c) => {
+    for (let d = 0; d <= 720; d += 60) {
+      const n = d === 0 ? 1 : 16;
+      for (let k = 0; k < n; k++) {
+        const a = k * Math.PI * 2 / n, x = Math.round(c.x + Math.cos(a) * d), y = Math.round(c.y + Math.sin(a) * d);
+        if (level2TowerSiteClear(x, y, 230)) return { x, y };
+      }
+    }
+    return { x: c.x, y: c.y };
+  });
+  return _l2TowerSites;
+}
+function level2ForestCore() {
+  const s = L2_FOREST_SECTOR;
+  return { x0: Math.floor(s.x0 / CHUNK_W) * CHUNK_W, y0: Math.floor(s.y0 / CHUNK_W) * CHUNK_W,
+           x1: Math.ceil(s.x1 / CHUNK_W) * CHUNK_W,  y1: Math.ceil(s.y1 / CHUNK_W) * CHUNK_W,
+           rx0: s.x0, ry0: s.y0, rx1: s.x1, ry1: s.y1 };
+}
+// Open ground the authored pieces keep for themselves, as extra boxes in the
+// authored mask: the streamer drops any tree, rock or prop that would land in
+// one. The arrival is a clearing on both faces of the door rather than a wall
+// of trunks a step from the spawn, and each tower stands in its own glade.
+function level2ForestClearings(solids) {
+  const out = [];
+  for (const b of solids) {
+    if (b.isGovFortress && !b.isOutpost) {
+      out.push({ x: b.x, y: b.y - b.h / 2 - 210, w: 760, h: 420 });
+      out.push({ x: b.x, y: b.y + b.h / 2 + 170, w: 600, h: 340 });
+    } else if (b.isTower && !b.isOutpost) {
+      out.push({ x: b.x, y: b.y, w: 440, h: 440 });
+    }
+  }
+  return out;
+}
+// City-style pieces the woodland generator scatters: the ruin and hamlet
+// shells (isBlockBuilding, city roofs and walls) and the car wrecks. Removed
+// after the chunk's destruction keys are assigned, so every other piece keeps
+// the key a save remembers it by, and before the forest pass, so the trees
+// grow back over the ground they took.
+function stripWoodlandCityRemnants(solid) {
+  for (let i = solid.length - 1; i >= 0; i--) {
+    const s = solid[i];
+    if ((s.isBlockBuilding && !s.isLandmark) || s.propType === "WRECK") solid.splice(i, 1);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // AUTHORED CORE BOOKKEEPING
 // The authored map is lifted out of buildings[] once at level start and
@@ -43949,6 +44117,9 @@ let authoredMask   = null;   // per-solid index, for pieces that overhang it
 // a kilometre past the city in both directions and blank out the streamed
 // world there. Their overhang is handled by the per-solid mask instead.
 function computeAuthoredCore(solids) {
+  // The forest level's story ground is the old sector, not the few pieces
+  // still standing on it.
+  if (level2Forest()) return level2ForestCore();
   const SPAN_LIMIT = 3000;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
 
@@ -43977,6 +44148,7 @@ function computeAuthoredCore(solids) {
 // outside the core, so it stays cheap.
 function buildAuthoredMask(solids) {
   const cells = new Map();
+  if (level2Forest()) solids = solids.concat(level2ForestClearings(solids));
   for (const b of solids) {
     const w = b.w || 0, h = b.h || 0;
     const box = { x0: b.x - w / 2, y0: b.y - h / 2, x1: b.x + w / 2, y1: b.y + h / 2 };
@@ -44014,6 +44186,9 @@ function buildAuthoredMask(solids) {
 // inside the extents of the authored map" but "does the authored map put
 // anything here".
 function buildAuthoredChunkSet(solids) {
+  // No chunk of the forest level is authored: the woods run under and around
+  // the gate and the towers, which keep clear of them through the mask.
+  if (level2Forest()) return new Set();
   const SPAN_LIMIT = 3000;
   const occ = new Set();
   let i0 = Infinity, i1 = -Infinity, j0 = Infinity, j1 = -Infinity;
@@ -44586,7 +44761,15 @@ function forestLandscapeGroundMask(wx, wy, biome = 2) {
   let mask = 1;
   const avoid = (distance, feather) => { mask = Math.min(mask, smooth01(distance / feather)); };
   const rect = (x, y, hw, hh, feather) => avoid(Math.hypot(Math.max(0, Math.abs(wx-x)-hw), Math.max(0, Math.abs(wy-y)-hh)), feather);
-  if (authoredCore) rect((authoredCore.x0 + authoredCore.x1) / 2, (authoredCore.y0 + authoredCore.y1) / 2,
+  if (authoredCore && level2Forest()) {
+    // The forest level keeps level ground only where something stands on it:
+    // the gate with both its aprons, and every site a tower can go up on.
+    // All four sites, not the two towers actually standing, so the hills
+    // cannot change between one load and the next.
+    const g = L2_ARRIVAL_GROUND;
+    rect(g.x, g.y, g.hw, g.hh, 300);
+    for (const t of level2TowerSites()) rect(t.x, t.y, 300, 300, 260);
+  } else if (authoredCore) rect((authoredCore.x0 + authoredCore.x1) / 2, (authoredCore.y0 + authoredCore.y1) / 2,
     (authoredCore.x1 - authoredCore.x0) / 2 + 50, (authoredCore.y1 - authoredCore.y0) / 2 + 50, 300);
   for (const a of plan.anchors) rect(a.x, a.y, 650, 650, 240);
   for (const f of plan.forts) rect(f.x, f.y, FORT_HALF_W + 460, FORT_HALF_H + 460, 300);
@@ -52758,6 +52941,9 @@ function generateChunkContent(biome, cx, cy, forestBaseOnly = false, forestStand
   const leisureEdge=biome===1&&!downtownBlock&&!leisureBlock&&!cityDowntownJunction(cx,cy)&&
     cityLeisureJunction(cx,cy)&&bnoise(1,cx*4096+7717,cy*4096+3131,.31)>.62;
   for (let i = 0; i < solid.length; i++) solid[i].chunkKey = cx + "," + cy + "," + (biome===3&&frontierArchitectureEligible(solid[i]) ? "frontier:v1:" : downtownBlock ? "downtown:v1:" : leisureBlock ? "leisure:v1:" : downtownEdge ? "downtown-edge:v1:" : leisureEdge ? "leisure-edge:v1:" : districtBlock ? "district:v3:" : solid[i].isCivic ? "civic:" : "") + i;
+
+  // The forest level's woods keep no city-style remnants. See LEVEL 2 IS THE FOREST.
+  if (biome === 2 && clutLay === "WOODLAND" && !LEVEL2_UNDERCITY) stripWoodlandCityRemnants(solid);
 
   appendWoodlandForest(biome, cx, cy, solid, decor, decorBake, nearAnchor, forestBaseOnly, forestStandBaseOnly);
   if (!forestBaseOnly && !forestStandBaseOnly) {
@@ -72557,7 +72743,8 @@ function stealthSurfaceAt(x,y){
     if(solid.propType==='BOARDWALK'||solid.propType==='BRIDGE')return 'TIMBER';
     if(solid.isGrassLot||solid.isCropField)return 'EARTH';
   }
-  return currentLevel===1||currentLevel===8||currentLevel===2&&inAuthoredSector(x,y,0)?'STONE':'EARTH';
+  // The forest level's story ground is woodland floor, not paving.
+  return currentLevel===1||currentLevel===8||currentLevel===2&&!level2Forest()&&inAuthoredSector(x,y,0)?'STONE':'EARTH';
 }
 function stealthRunningRadius(a=player){
   if(!stealthPerceptionContext()||!a||!a.isMoving||actorStance(a)!=='STAND'||
@@ -83410,6 +83597,11 @@ function generateMap() {
     authoredMask   = buildAuthoredMask(authoredSolids);
   }
 
+  // The height lattice reads the authored footprint (through the forest's
+  // ground mask), and the footprint is rebuilt above. A lattice cached from a
+  // previous visit -- the walled Undercity, the story forest, or the sector
+  // after its arc -- would put hills where this build has none.
+  if (typeof TerrainHeightfield !== 'undefined' && TerrainHeightfield && TerrainHeightfield.clearCache) TerrainHeightfield.clearCache();
   if (chunkMgr) chunkMgr.dispose();
   chunkMgr = new ChunkManager(currentBiome);
   initBiomeWeather();
