@@ -1,0 +1,807 @@
+#!/usr/bin/env node
+'use strict';
+// =============================================================================
+//  OSM -> STICK CITY DISTRICT BAKER: DOWNTOWN JOLIET, IL
+//
+//  One Overpass query (cached in tools/city/joliet-osm-raw.json), then a fully
+//  offline, deterministic bake into assets/city/joliet-downtown.json, which the
+//  game's city-district.js loads from its own server. Nothing at runtime ever
+//  touches the network.
+//
+//    node tools/city/bake-joliet.js              bake (fetches once if no cache)
+//    node tools/city/bake-joliet.js --offline    never fetch; fail without a cache
+//    node tools/city/bake-joliet.js --refresh    fetch again, replacing the cache
+//    node tools/city/bake-joliet.js --out <file> write somewhere else
+//
+//  Built-ins only (fetch, fs, path). Map data (c) OpenStreetMap contributors,
+//  available under the Open Database License; the asset carries the notice.
+// =============================================================================
+const fs = require('fs');
+const path = require('path');
+const G = require('./geometry.js');
+const { loadOsm } = require('./osm-fetch.js');
+
+// ---- Configuration -----------------------------------------------------------
+const BBOX = { minLat: 41.5195, maxLat: 41.5315, minLon: -88.0935, maxLon: -88.0680 };
+const CENTER = { lat: 41.5255, lon: -88.08075 };
+// Real metres to game metres. 1.0 is 1:1; 0.75 tightens the blocks so the
+// district reads as a dense downtown at this camera.
+const WORLD_SCALE = 0.75;
+// game.js units per game metre. The HUD's own distance readouts are
+// floor(d / 10) + "m" (waypoint markers, the forest quest card), and a
+// 1200-unit CHUNK_W is "one city block plus streets" -- a 120 m block.
+const PIXELS_PER_METER = 10;
+// Rigid 90 degree counter-clockwise turn, no mirroring: north = -X, south = +X,
+// east = -Y, west = +Y. The Des Plaines then runs across the bottom of the map
+// with downtown built up above it.
+const ROTATE_90_CCW = true;
+const CHUNK = 1200;                 // game.js CHUNK_W
+const SPAWN = { lat: 41.5262, lon: -88.0815, name: 'Rialto Square Theatre' };
+const K = WORLD_SCALE * PIXELS_PER_METER;   // world units per real metre
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const CACHE = path.join(__dirname, 'joliet-osm-raw.json');
+const args = process.argv.slice(2);
+const OUT = args.includes('--out') ? path.resolve(args[args.indexOf('--out') + 1]) :
+  path.join(ROOT, 'assets', 'city', 'joliet-downtown.json');
+const log = (...m) => console.log('[bake]', ...m);
+
+// ---- Projection ----------------------------------------------------------------
+const PHI = CENTER.lat * Math.PI / 180;
+const M_LAT = 111132.92 - 559.82 * Math.cos(2 * PHI) + 1.175 * Math.cos(4 * PHI) - 0.0023 * Math.cos(6 * PHI);
+const M_LON = 111412.84 * Math.cos(PHI) - 93.5 * Math.cos(3 * PHI) + 0.118 * Math.cos(5 * PHI);
+function project(lat, lon) {
+  const e = (lon - CENTER.lon) * M_LON, n = (lat - CENTER.lat) * M_LAT;
+  return ROTATE_90_CCW ? [-n * K, -e * K] : [e * K, -n * K];
+}
+function projectGeom(geom) {
+  const out = [];
+  for (const g of geom) { if (!g) continue; const p = project(g.lat, g.lon); out.push(p[0], p[1]); }
+  return out;
+}
+
+// ---- Deterministic noise ------------------------------------------------------
+function hash01(...parts) {
+  let h = 2166136261 >>> 0;
+  const s = parts.join('|');
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  h ^= h >>> 13; h = Math.imul(h, 0x5bd1e995) >>> 0; h ^= h >>> 15;
+  return (h >>> 0) / 4294967296;
+}
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const r1 = (v) => Math.round(v * 10) / 10;
+const ri = (v) => Math.round(v);
+const intArr = (a) => a.map(ri);
+
+// ---- District bounds ---------------------------------------------------------
+const corners = [project(BBOX.minLat, BBOX.minLon), project(BBOX.minLat, BBOX.maxLon),
+  project(BBOX.maxLat, BBOX.minLon), project(BBOX.maxLat, BBOX.maxLon)];
+const DX0 = Math.min(...corners.map((c) => c[0])), DX1 = Math.max(...corners.map((c) => c[0]));
+const DY0 = Math.min(...corners.map((c) => c[1])), DY1 = Math.max(...corners.map((c) => c[1]));
+const CX0 = Math.floor(DX0 / CHUNK), CX1 = Math.floor((DX1 - 1e-6) / CHUNK);
+const CY0 = Math.floor(DY0 / CHUNK), CY1 = Math.floor((DY1 - 1e-6) / CHUNK);
+const inDistrict = (x, y, pad = 0) => x >= DX0 - pad && x <= DX1 + pad && y >= DY0 - pad && y <= DY1 + pad;
+
+// ---- OSM helpers -------------------------------------------------------------
+// A relation's rings from its member ways, stitched end to end.
+function assembleRings(ways) {
+  const open = ways.map((w) => w.slice()).filter((w) => w.length >= 4);
+  const rings = [];
+  const same = (ax, ay, bx, by) => Math.abs(ax - bx) < 1e-3 && Math.abs(ay - by) < 1e-3;
+  while (open.length) {
+    let cur = open.shift();
+    let grown = true;
+    while (grown && !same(cur[0], cur[1], cur[cur.length - 2], cur[cur.length - 1])) {
+      grown = false;
+      for (let i = 0; i < open.length; i++) {
+        const w = open[i], ex = cur[cur.length - 2], ey = cur[cur.length - 1];
+        if (same(ex, ey, w[0], w[1])) { cur = cur.concat(w.slice(2)); }
+        else if (same(ex, ey, w[w.length - 2], w[w.length - 1])) {
+          const rev = []; for (let j = w.length - 2; j >= 0; j -= 2) rev.push(w[j], w[j + 1]);
+          cur = cur.concat(rev.slice(2));
+        } else continue;
+        open.splice(i, 1); grown = true; break;
+      }
+    }
+    if (cur.length >= 8) rings.push(G.dedupe(cur));
+  }
+  return rings;
+}
+function polygonsOf(el) {
+  // -> [{ outer: ring, inner: [ring...] }]
+  if (el.type === 'way') {
+    if (!el.geometry || el.geometry.length < 4) return [];
+    const p = projectGeom(el.geometry);
+    const closed = Math.abs(p[0] - p[p.length - 2]) < 1e-3 && Math.abs(p[1] - p[p.length - 1]) < 1e-3;
+    if (!closed) return [];
+    const r = G.dedupe(p);
+    return r.length >= 6 ? [{ outer: r, inner: [] }] : [];
+  }
+  if (el.type === 'relation' && el.members) {
+    const outer = [], inner = [];
+    for (const m of el.members) {
+      if (m.type !== 'way' || !m.geometry) continue;
+      (m.role === 'inner' ? inner : outer).push(projectGeom(m.geometry));
+    }
+    const outs = assembleRings(outer), ins = assembleRings(inner);
+    return outs.map((o) => ({ outer: o, inner: ins.filter((r) => G.pointInRing(r[0], r[1], o)) }));
+  }
+  return [];
+}
+function lineOf(el) {
+  if (el.type !== 'way' || !el.geometry || el.geometry.length < 2) return null;
+  return projectGeom(el.geometry);
+}
+const num = (v) => { const f = parseFloat(String(v || '').replace(',', '.')); return Number.isFinite(f) ? f : NaN; };
+
+// ---- Style buckets -----------------------------------------------------------
+const STYLES = ['historic_brick', 'downtown_midrise', 'casino_hotel', 'civic_campus', 'stadium', 'residential', 'industrial'];
+const S = Object.fromEntries(STYLES.map((s, i) => [s, i]));
+const HOUSE = new Set(['house', 'detached', 'semidetached_house', 'terrace', 'bungalow', 'cabin', 'farm', 'residential', 'dormitory']);
+const SMALL = new Set(['garage', 'garages', 'shed', 'carport', 'hut', 'kiosk', 'roof', 'service']);
+const CIVIC_B = new Set(['school', 'college', 'university', 'civic', 'public', 'government', 'train_station', 'fire_station',
+  'hospital', 'transportation', 'courthouse', 'library', 'prison', 'post_office', 'townhall']);
+const CIVIC_A = new Set(['school', 'college', 'university', 'library', 'townhall', 'courthouse', 'police', 'fire_station',
+  'post_office', 'community_centre', 'hospital', 'prison', 'bus_station']);
+const INDUSTRIAL_B = new Set(['industrial', 'warehouse', 'manufacture', 'storage_tank', 'hangar', 'power_substation', 'parking', 'construction']);
+const HISTORIC_B = new Set(['church', 'chapel', 'cathedral', 'temple', 'synagogue', 'mosque']);
+
+// The five hero landmarks (the fifth is the Henry Mansion with Union Station).
+const HEROES = [
+  { id: 'rialto', re: /rialto square/i, style: 'historic_brick', feature: 'marquee', sign: 'RIALTO', minStoreys: 5, accent: [196, 52, 44] },
+  { id: 'harrahs', re: /^harrah/i, style: 'casino_hotel', feature: 'crown', sign: "HARRAH'S", minStoreys: 3, accent: [212, 170, 72] },
+  { id: 'duly_field', re: /duly health|slammers|dupage medical group field/i, style: 'stadium', feature: 'grandstand', accent: [38, 86, 150] },
+  { id: 'joliet_central', re: /joliet central high/i, style: 'civic_campus', feature: 'clocktower', minStoreys: 3, accent: [150, 62, 48] },
+  { id: 'henry_mansion', re: /^jacob henry mansion$/i, style: 'historic_brick', feature: 'chimneys', roof: 'gable', minStoreys: 3, accent: [132, 58, 44] },
+  { id: 'henry_mansion', re: /jacob henry mansion ballroom/i, style: 'historic_brick', minStoreys: 2, accent: [132, 58, 44] },
+  { id: 'union_station', re: /joliet union station/i, style: 'historic_brick', feature: 'clocktower', minStoreys: 3, accent: [170, 128, 84] },
+];
+const HERO_IDS = ['rialto', 'harrahs', 'duly_field', 'joliet_central', 'henry_mansion', 'union_station'];
+
+function heroFor(name) {
+  if (!name) return null;
+  for (const h of HEROES) if (h.re.test(name)) return h;
+  return null;
+}
+
+// ---- Road classes ---------------------------------------------------------------
+const ROAD_CLASSES = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential',
+  'living_street', 'service', 'busway', 'pedestrian', 'footway', 'path', 'cycleway', 'steps', 'track', 'link', 'sidewalk', 'crossing', 'alley', 'aisle', 'driveway'];
+const RC = Object.fromEntries(ROAD_CLASSES.map((s, i) => [s, i]));
+const ROAD_WIDTH_M = { motorway: 22, trunk: 18, primary: 15, secondary: 13, tertiary: 11, unclassified: 8, residential: 8.5,
+  living_street: 6.5, service: 5, busway: 7, pedestrian: 7, footway: 2.4, path: 2, cycleway: 2.4, steps: 2.6, track: 3.5,
+  link: 7, sidewalk: 2.4, crossing: 3, alley: 4.5, aisle: 6, driveway: 3.6 };
+function roadClass(t) {
+  let c = t.highway;
+  if (/_link$/.test(c)) return 'link';
+  if (c === 'footway' && t.footway === 'sidewalk') return 'sidewalk';
+  if (c === 'footway' && t.footway === 'crossing') return 'crossing';
+  if (c === 'service' && t.service === 'alley') return 'alley';
+  if (c === 'service' && t.service === 'parking_aisle') return 'aisle';
+  if (c === 'service' && t.service === 'driveway') return 'driveway';
+  if (c === 'bridleway' || c === 'corridor') return 'path';
+  return RC[c] !== undefined ? c : null;
+}
+const CAR_ROADS = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'living_street', 'link', 'busway']);
+
+// ---- Area kinds ----------------------------------------------------------------
+const AREA_KINDS = ['residential', 'commercial', 'industrial', 'railway', 'grass', 'school', 'park', 'playground',
+  'pitch', 'stadium', 'parking', 'plaza', 'cemetery', 'brownfield', 'platform'];
+const AK = Object.fromEntries(AREA_KINDS.map((s, i) => [s, i]));
+function areaKind(t) {
+  if (t.amenity === 'parking' && t.parking !== 'underground' && t.parking !== 'multi-storey') return 'parking';
+  if (t.highway === 'pedestrian' || t.place === 'square') return 'plaza';
+  if (t.railway === 'platform' || t.public_transport === 'platform') return 'platform';
+  if (t.leisure === 'stadium') return 'stadium';
+  if (t.leisure === 'pitch' || t.leisure === 'track') return 'pitch';
+  if (t.leisure === 'playground') return 'playground';
+  if (t.leisure === 'park' || t.leisure === 'garden' || t.leisure === 'recreation_ground') return 'park';
+  if (t.amenity === 'school' || t.amenity === 'college' || t.amenity === 'university') return 'school';
+  if (t.landuse === 'cemetery' || t.amenity === 'grave_yard') return 'cemetery';
+  if (t.landuse === 'grass' || t.landuse === 'meadow' || t.landuse === 'village_green' || t.landuse === 'recreation_ground') return 'grass';
+  if (t.landuse === 'residential') return 'residential';
+  if (t.landuse === 'commercial' || t.landuse === 'retail') return 'commercial';
+  if (t.landuse === 'industrial') return 'industrial';
+  if (t.landuse === 'railway') return 'railway';
+  if (t.landuse === 'brownfield' || t.landuse === 'construction') return 'brownfield';
+  return null;
+}
+
+// =============================================================================
+async function main() {
+  const t0 = Date.now();
+  const osm = await loadOsm({ bbox: BBOX, cacheFile: CACHE, offline: args.includes('--offline'),
+    refresh: args.includes('--refresh'), log: (m) => log(m) });
+  const els = osm.elements.slice().sort((a, b) => (a.type < b.type ? -1 : a.type > b.type ? 1 : a.id - b.id));
+  log(`district ${Math.round(DX1 - DX0)} x ${Math.round(DY1 - DY0)} units, chunks ${CX0}..${CX1} x ${CY0}..${CY1}`);
+
+  // ---- Areas first: they give buildings their neighbourhood context. -------
+  const areas = [];
+  for (const el of els) {
+    const t = el.tags || {};
+    const kind = areaKind(t);
+    if (!kind) continue;
+    for (const poly of polygonsOf(el)) {
+      const outer = G.clipRingToRect(G.orientPositive(poly.outer), DX0 - 300, DY0 - 300, DX1 + 300, DY1 + 300);
+      if (outer.length < 6) continue;
+      const areaM2 = Math.abs(G.signedArea(outer)) / (K * K);
+      if (areaM2 < 8) continue;
+      areas.push({ osm: el.type[0] + el.id, kind, ring: G.simplifyRing(outer, 0.4 * K), inner: poly.inner, areaM2, tags: t,
+        name: t.name || '' });
+    }
+  }
+  const contextAt = (x, y) => {
+    let best = null;
+    for (const a of areas) {
+      if (!['residential', 'commercial', 'industrial', 'railway', 'school', 'park', 'stadium', 'brownfield'].includes(a.kind)) continue;
+      const b = a.bb || (a.bb = G.bbox(a.ring));
+      if (x < b[0] || x > b[2] || y < b[1] || y > b[3] || !G.pointInRing(x, y, a.ring)) continue;
+      if (!best || a.areaM2 < best.areaM2) best = a;
+    }
+    return best ? best.kind : null;
+  };
+
+  // Named points (a hotel, a theatre, a bar) that sit inside a building.
+  const namedNodes = els.filter((e) => e.type === 'node' && e.tags && e.tags.name).map((e) => {
+    const p = project(e.lat, e.lon); return { x: p[0], y: p[1], tags: e.tags };
+  });
+
+  // ---- Buildings ----------------------------------------------------------------
+  const buildings = [];
+  for (const el of els) {
+    const t = el.tags || {};
+    if (!t.building || t.building === 'no') continue;
+    for (const poly of polygonsOf(el)) {
+      let r = G.orientPositive(poly.outer);
+      const c0 = G.centroid(r);
+      if (!inDistrict(c0[0], c0[1], 15 * K)) continue;
+      r = G.removeCollinear(G.simplifyRing(r, 0.35 * K), 5);
+      r = G.orientPositive(G.dedupe(r));
+      if (r.length < 6) continue;
+      const areaM2 = Math.abs(G.signedArea(r)) / (K * K);
+      if (areaM2 < 12) continue;
+      buildings.push({ osm: el.type[0] + el.id, ring: r, inner: poly.inner, areaM2, tags: t, name: t.name || '' });
+    }
+  }
+  for (const b of buildings) {
+    const t = b.tags, bt = t.building, c = G.centroid(b.ring);
+    b.cx = c[0]; b.cy = c[1]; b.bb = G.bbox(b.ring);
+    b.obb = G.minAreaRect(b.ring);
+    b.fill = b.areaM2 * K * K / Math.max(1, 4 * b.obb.hw * b.obb.hh);
+    b.convex = G.isConvex(b.ring);
+    // A named point inside lends its name and amenity.
+    if (!b.name) for (const n of namedNodes) {
+      if (n.x < b.bb[0] || n.x > b.bb[2] || n.y < b.bb[1] || n.y > b.bb[3]) continue;
+      if (G.pointInRing(n.x, n.y, b.ring)) { b.name = n.tags.name; b.nodeTags = n.tags; break; }
+    }
+    const ctx = contextAt(b.cx, b.cy);
+    const amen = t.amenity || (b.nodeTags && b.nodeTags.amenity) || '';
+    const rnd = hash01(b.osm, 'style');
+    let style;
+    if (amen === 'casino' || t.tourism === 'hotel' || bt === 'hotel' || /casino|hotel/i.test(b.name)) style = 'casino_hotel';
+    else if (t.leisure === 'stadium' || bt === 'stadium' || bt === 'grandstand') style = 'stadium';
+    else if (CIVIC_B.has(bt) || CIVIC_A.has(amen) || t.office === 'government' || ctx === 'school') style = 'civic_campus';
+    else if (t.historic || HISTORIC_B.has(bt) || amen === 'place_of_worship' || /theat(re|er)|historic|mansion/i.test(b.name)) style = 'historic_brick';
+    else if (INDUSTRIAL_B.has(bt) || ctx === 'industrial' || ctx === 'railway' || ctx === 'brownfield') style = 'industrial';
+    else if (HOUSE.has(bt) || bt === 'apartments' || SMALL.has(bt)) style = 'residential';
+    else if (['commercial', 'office', 'retail', 'supermarket'].includes(bt) || ctx === 'commercial')
+      style = rnd < 0.42 ? 'historic_brick' : 'downtown_midrise';
+    else if (ctx === 'residential') style = 'residential';
+    else style = b.areaM2 > 400 ? (rnd < 0.35 ? 'historic_brick' : 'downtown_midrise') : 'residential';
+    b.style = style;
+    b.hero = heroFor(b.name);
+    if (b.hero) b.style = b.hero.style;
+
+    // Storeys: height, then levels, then the bucket's deterministic range.
+    const sr = hash01(b.osm, 'storeys');
+    let st = 0;
+    const hm = num(t.height), lv = num(t['building:levels']);
+    if (hm > 0) st = Math.round(hm / 3.4);
+    else if (lv > 0) st = Math.round(lv);
+    else switch (b.style) {
+      case 'casino_hotel': st = 3 + Math.floor(sr * 3); break;
+      case 'downtown_midrise': st = b.areaM2 < 160 ? 2 + Math.floor(sr * 2) : 3 + Math.floor(sr * 5); break;
+      case 'historic_brick': st = 2 + Math.floor(sr * 3); break;
+      case 'civic_campus': st = 2 + Math.floor(sr * 3); break;
+      case 'stadium': st = 2; break;
+      case 'industrial': st = sr < 0.6 ? 1 : 2; break;
+      default:
+        st = SMALL.has(bt) ? 1 : bt === 'apartments' ? 3 + Math.floor(sr * 2) : b.areaM2 > 260 ? 2 + Math.floor(sr * 2) : sr < 0.45 ? 1 : 2;
+    }
+    if (b.hero && b.hero.minStoreys) st = Math.max(st, b.hero.minStoreys);
+    b.storeys = clamp(st, 1, 30);
+    b.canopy = bt === 'roof' || bt === 'carport';
+    // Roof: houses with a near-rectangular plan take a gable along their long
+    // axis; everything else is flat behind a parapet.
+    const houseLike = b.style === 'residential' && (HOUSE.has(bt) || SMALL.has(bt) || bt === 'yes') && b.areaM2 < 320 && !b.canopy;
+    b.roof = b.canopy ? 'canopy' : (b.hero && b.hero.roof) || ((houseLike || HISTORIC_B.has(bt)) && b.fill > 0.8 ? 'gable' : 'flat');
+  }
+  // Harrah's hotel tower: the building that holds the hotel's point, or the
+  // biggest one beside it.
+  const hotel = namedNodes.find((n) => /harrah/i.test(n.tags.name || '') && (n.tags.tourism === 'hotel'));
+  if (hotel) {
+    let best = null, bd = Infinity;
+    for (const b of buildings) {
+      const inside = G.pointInRing(hotel.x, hotel.y, b.ring);
+      const d = inside ? 0 : Math.hypot(b.cx - hotel.x, b.cy - hotel.y);
+      if (d < 70 * K && (d < bd || (d === bd && best && b.areaM2 > best.areaM2))) { bd = d; best = b; }
+    }
+    if (best) {
+      best.hero = HEROES.find((h) => h.id === 'harrahs'); best.style = 'casino_hotel';
+      best.storeys = Math.max(best.storeys, 9); best.heroTower = true; best.name = best.name || hotel.tags.name;
+    }
+  }
+  // Rise: storeys on the cel city's own scale (CITY_RISE_STOREY 27/33/39 for
+  // two, three and four storeys), compressed above four, capped by the short
+  // side so a slender block cannot lean across the next street.
+  for (const b of buildings) {
+    const s = b.storeys, short = 2 * b.obb.hh;
+    let rise = s <= 4 ? 15 + 6 * s : 39 + 3.2 * (s - 4);
+    rise = Math.min(rise, b.heroTower ? 70 : 64);
+    const cap = Math.max(21, short * (b.hero ? 0.34 : 0.26));
+    b.rise = b.canopy ? 17 : r1(Math.min(rise, cap));
+  }
+  buildings.sort((a, b) => (a.osm < b.osm ? -1 : a.osm > b.osm ? 1 : 0));
+  log(`buildings ${buildings.length} (heroes ${buildings.filter((b) => b.hero).length})`);
+
+  // ---- Roads, rails, waterways ------------------------------------------------
+  const roads = [], rails = [], waterLines = [], decks = [];
+  for (const el of els) {
+    const t = el.tags || {};
+    if (el.type !== 'way') continue;
+    const line = lineOf(el);
+    if (!line) continue;
+    const bridge = t.bridge && t.bridge !== 'no';
+    if (t.highway && t.area !== 'yes') {
+      const cls = roadClass(t);
+      if (!cls) continue;
+      let wm = ROAD_WIDTH_M[cls];
+      const lanes = num(t.lanes);
+      if (lanes > 0 && CAR_ROADS.has(cls)) wm = Math.max(wm, lanes * 3.3 + 1.5);
+      if (num(t.width) > 0) wm = num(t.width);
+      for (const part of G.clipLineToRect(line, DX0 - 200, DY0 - 200, DX1 + 200, DY1 + 200)) {
+        const p = G.simplifyLine(part, 0.4 * K);
+        roads.push({ osm: 'w' + el.id, cls, w: wm * K, p, bridge, layer: num(t.layer) || 0, name: t.name || '' });
+        if (bridge) decks.push({ kind: CAR_ROADS.has(cls) || cls === 'service' ? 'road' : 'foot', p, half: (wm * K) / 2 + 1.2 * K });
+      }
+    } else if (t.railway && ['rail', 'light_rail', 'subway', 'tram', 'narrow_gauge', 'abandoned', 'disused', 'preserved'].includes(t.railway)) {
+      for (const part of G.clipLineToRect(line, DX0 - 200, DY0 - 200, DX1 + 200, DY1 + 200)) {
+        const p = G.simplifyLine(part, 0.35 * K);
+        rails.push({ osm: 'w' + el.id, kind: t.railway === 'abandoned' || t.railway === 'disused' ? 'abandoned' : 'rail',
+          p, bridge, service: t.service || '' });
+        if (bridge) decks.push({ kind: 'rail', p, half: 5 * K });
+      }
+    } else if (t.waterway && ['river', 'canal', 'stream', 'ditch', 'drain'].includes(t.waterway) && t.tunnel !== 'culvert' && t.tunnel !== 'yes') {
+      for (const part of G.clipLineToRect(line, DX0 - 400, DY0 - 400, DX1 + 400, DY1 + 400))
+        waterLines.push({ kind: t.waterway, p: G.simplifyLine(part, 0.5 * K), width: (num(t.width) || (t.waterway === 'river' ? 60 : t.waterway === 'canal' ? 18 : 3)) * K });
+    }
+  }
+  // Bridge outlines drawn as areas are better decks than buffered lines.
+  for (const el of els) {
+    const t = el.tags || {};
+    if (t.man_made !== 'bridge') continue;
+    for (const poly of polygonsOf(el)) decks.push({ kind: 'outline', ring: G.orientPositive(poly.outer) });
+  }
+  log(`roads ${roads.length} (bridges ${roads.filter((r) => r.bridge).length}), rails ${rails.length} (bridge spans ${rails.filter((r) => r.bridge).length}), decks ${decks.length}`);
+
+  // ---- Water ----------------------------------------------------------------------
+  const water = [];
+  for (const el of els) {
+    const t = el.tags || {};
+    if (!(t.natural === 'water' || t.waterway === 'riverbank' || (t.water && t.natural !== 'wetland'))) continue;
+    for (const poly of polygonsOf(el)) {
+      const outer = G.clipRingToRect(G.orientPositive(poly.outer), DX0 - 400, DY0 - 400, DX1 + 400, DY1 + 400);
+      if (outer.length < 6) continue;
+      const inner = poly.inner.map((r) => G.clipRingToRect(r, DX0 - 400, DY0 - 400, DX1 + 400, DY1 + 400)).filter((r) => r.length >= 6);
+      water.push({ osm: el.type[0] + el.id, ring: G.simplifyRing(outer, 0.5 * K), inner: inner.map((r) => G.simplifyRing(r, 0.5 * K)),
+        kind: t.water || 'water' });
+    }
+  }
+  // A channel drawn only as a centre line still has to be water.
+  for (const wl of waterLines) {
+    if (wl.kind === 'river') {
+      const mid = wl.p.length >> 1 & ~1;
+      if (water.some((w) => G.pointInRing(wl.p[mid], wl.p[mid + 1], w.ring))) continue;
+    }
+    if (wl.width < 2.5 * K) continue;
+    const half = wl.width / 2, pts = wl.p;
+    for (let i = 0; i + 3 < pts.length; i += 2) {
+      const ax = pts[i], ay = pts[i + 1], bx = pts[i + 2], by = pts[i + 3];
+      const l = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / l * half, ny = (bx - ax) / l * half;
+      water.push({ osm: 'line', ring: G.orientPositive([ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny]), inner: [], kind: wl.kind, fromLine: true });
+    }
+  }
+  log(`water polygons ${water.length}`);
+
+  // Water collision: every water cell minus every bridge deck over it.
+  const WRES = 16;
+  let wb = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const w of water) { const b = G.bbox(w.ring); wb = [Math.min(wb[0], b[0]), Math.min(wb[1], b[1]), Math.max(wb[2], b[2]), Math.max(wb[3], b[3])]; }
+  wb = [Math.max(wb[0], DX0), Math.max(wb[1], DY0), Math.min(wb[2], DX1), Math.min(wb[3], DY1)];
+  const waterSolids = [];
+  let deckCells = 0;
+  if (wb[2] > wb[0] && wb[3] > wb[1]) {
+    const wr = new G.Raster(wb[0], wb[1], wb[2], wb[3], WRES);
+    for (const w of water) wr.fillRings([w.ring].concat(w.inner), 1);
+    const before = wr.count();
+    for (const d of decks) {
+      if (d.ring) wr.fillRing(d.ring, 0);
+      else for (let i = 0; i + 3 < d.p.length; i += 2) wr.fillSegment(d.p[i], d.p[i + 1], d.p[i + 2], d.p[i + 3], d.half + WRES, 0);
+    }
+    deckCells = before - wr.count();
+    for (const q of wr.rects()) waterSolids.push({ x: (q.x0 + q.x1) / 2, y: (q.y0 + q.y1) / 2, w: q.x1 - q.x0, h: q.y1 - q.y0, k: 'w' });
+  }
+  log(`water collision rects ${waterSolids.length}; ${deckCells} water cells opened by bridge decks`);
+
+  // ---- Building collision pieces -------------------------------------------------
+  const pieces = [];
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    if (b.canopy) { b.pieces = 0; continue; }
+    const angled = Math.abs(Math.sin(2 * b.obb.angle)) > 0.17;
+    const res = angled && b.areaM2 > 220 ? 12 : 8;
+    const ras = new G.Raster(b.bb[0] - res, b.bb[1] - res, b.bb[2] + res, b.bb[3] + res, res);
+    ras.fillRing(b.ring, 1);
+    const rects = ras.rects();
+    if (!rects.length) {     // a sliver thinner than a cell: its own AABB
+      rects.push({ x0: b.bb[0], y0: b.bb[1], x1: b.bb[2], y1: b.bb[3] });
+    }
+    b.pieces = rects.length;
+    for (const q of rects) pieces.push({ x: (q.x0 + q.x1) / 2, y: (q.y0 + q.y1) / 2, w: q.x1 - q.x0, h: q.y1 - q.y0, k: 'b', b: i });
+  }
+  log(`building collision rects ${pieces.length}`);
+
+  // A fast occupancy test for placing props: a coarse grid of building ids.
+  const OCC = 240, occ = new Map();
+  buildings.forEach((b, i) => {
+    for (let gx = Math.floor(b.bb[0] / OCC); gx <= Math.floor(b.bb[2] / OCC); gx++)
+      for (let gy = Math.floor(b.bb[1] / OCC); gy <= Math.floor(b.bb[3] / OCC); gy++) {
+        const k = gx + ',' + gy; if (!occ.has(k)) occ.set(k, []); occ.get(k).push(i);
+      }
+  });
+  const inBuilding = (x, y, pad = 0) => {
+    for (let gx = Math.floor((x - pad) / OCC); gx <= Math.floor((x + pad) / OCC); gx++)
+      for (let gy = Math.floor((y - pad) / OCC); gy <= Math.floor((y + pad) / OCC); gy++) {
+        const list = occ.get(gx + ',' + gy); if (!list) continue;
+        for (const i of list) {
+          const b = buildings[i];
+          if (x < b.bb[0] - pad || x > b.bb[2] + pad || y < b.bb[1] - pad || y > b.bb[3] + pad) continue;
+          if (G.pointInRing(x, y, b.ring)) return true;
+          if (pad > 0) {
+            const r = b.ring;
+            for (let j = 0, n = r.length; j < n; j += 2) {
+              const k2 = (j + 2) % n;
+              if (G.segDist(x, y, r[j], r[j + 1], r[k2], r[k2 + 1]) < pad) return true;
+            }
+          }
+        }
+      }
+    return false;
+  };
+  const inWater = (x, y) => water.some((w) => {
+    const b = w.bb || (w.bb = G.bbox(w.ring));
+    if (x < b[0] || x > b[2] || y < b[1] || y > b[3]) return false;
+    return G.pointInRing(x, y, w.ring) && !w.inner.some((r) => G.pointInRing(x, y, r));
+  });
+  const onDeck = (x, y) => decks.some((d) => {
+    if (d.ring) return G.pointInRing(x, y, d.ring);
+    for (let i = 0; i + 3 < d.p.length; i += 2) if (G.segDist(x, y, d.p[i], d.p[i + 1], d.p[i + 2], d.p[i + 3]) < d.half) return true;
+    return false;
+  });
+  const roadNear = (x, y, pad) => roads.some((r) => {
+    if (!CAR_ROADS.has(r.cls) && r.cls !== 'service' && r.cls !== 'alley' && r.cls !== 'aisle' && r.cls !== 'driveway') return false;
+    for (let i = 0; i + 3 < r.p.length; i += 2) if (G.segDist(x, y, r.p[i], r.p[i + 1], r.p[i + 2], r.p[i + 3]) < r.w / 2 + pad) return true;
+    return false;
+  });
+
+  // ---- Props: lots, plazas, alleys, lamps ------------------------------------------
+  // Props are the game's own furniture at the game's own size (a parked car is
+  // 90 x 50, a planter 70 square, a bench 84 x 26), which is about twice real
+  // scale -- the figures are drawn that way in Stick City too -- so lots are
+  // laid out in those units rather than real stall widths.
+  const props = [];
+  const CAR_LEN = 90, CAR_WID = 50, STALL = 62, ROW = 96, AISLE = 84;
+  const fits = (x, y, half) => !inBuilding(x, y, half) && !inWater(x, y);
+  const lotStats = { fenced: 0, plaza: 0, alley: 0, plain: 0 };
+  for (const a of areas) {
+    if (a.kind !== 'parking' || !inDistrict(...G.centroid(a.ring))) continue;
+    const ring = a.ring, obb = G.minAreaRect(ring), ca = Math.cos(obb.angle), sa = Math.sin(obb.angle);
+    const big = a.areaM2 > 900, h = hash01(a.osm, 'lot');
+    a.treatment = !big ? 'plain' : h < 0.5 ? 'fenced' : h < 0.8 ? 'plaza' : 'alley';
+    lotStats[a.treatment]++;
+    const local = (u, v) => [obb.cx + u * ca - v * sa, obb.cy + u * sa + v * ca];
+    const inside = (x, y, m) => G.pointInRing(x, y, ring) &&
+      G.pointInRing(x + m, y, ring) && G.pointInRing(x - m, y, ring) && G.pointInRing(x, y + m, ring) && G.pointInRing(x, y - m, ring);
+    // A footprint of half-sizes (hu along the lot's long axis, hv across it)
+    // wholly inside the lot and clear of buildings and water.
+    const boxFits = (u, v, hu, hv) => {
+      for (const [du, dv] of [[-hu, -hv], [hu, -hv], [hu, hv], [-hu, hv], [0, 0]]) {
+        const [x, y] = local(u + du, v + dv);
+        if (!G.pointInRing(x, y, ring) || inBuilding(x, y, 2) || inWater(x, y)) return false;
+      }
+      return true;
+    };
+    if (a.treatment === 'plaza') {
+      // Trees on a loose grid with planters and benches between them; a
+      // fountain holds the middle of a big square.
+      if (a.areaM2 > 2500) {
+        const c = G.centroid(ring);
+        if (inside(c[0], c[1], 110) && fits(c[0], c[1], 110)) props.push({ k: 'fountain', x: c[0], y: c[1] });
+      }
+      const step = 150;
+      for (let u = -obb.hw + step * 0.6; u < obb.hw - step * 0.4; u += step)
+        for (let v = -obb.hh + step * 0.6; v < obb.hh - step * 0.4; v += step) {
+          const [x, y] = local(u + (hash01(a.osm, u, v) - 0.5) * 24, v + (hash01(a.osm, v, u) - 0.5) * 24);
+          if (!inside(x, y, 48) || !fits(x, y, 48)) continue;
+          if (props.some((p) => p.k === 'fountain' && Math.hypot(p.x - x, p.y - y) < 190)) continue;
+          const pick = hash01(a.osm, 'p', u, v);
+          props.push(pick < 0.55 ? { k: 'tree', x, y } : pick < 0.8 ? { k: 'planter', x, y } : { k: 'bench', x, y, a: obb.angle });
+        }
+      continue;
+    }
+    // Double rows of stalls back to back, an aisle between each pair; cars
+    // nose in across the row.
+    const occRate = a.treatment === 'fenced' ? 0.6 : a.treatment === 'alley' ? 0.42 : 0.5;
+    for (let v = -obb.hh + ROW / 2 + 6; v <= obb.hh - ROW / 2; v += 2 * ROW + AISLE) {
+      for (const side of [0, 1]) {
+        const vv = v + side * ROW;
+        if (vv > obb.hh - ROW / 2) continue;
+        if (a.treatment === 'alley' && Math.abs(vv) < CAR_LEN) continue;
+        for (let u = -obb.hw + STALL / 2 + 4; u <= obb.hw - STALL / 2; u += STALL) {
+          if (hash01(a.osm, 'car', u, vv) > occRate) continue;
+          if (!boxFits(u, vv, CAR_WID / 2 + 4, CAR_LEN / 2 + 3)) continue;
+          const [x, y] = local(u, vv);
+          props.push({ k: 'car', x, y, a: obb.angle + Math.PI / 2, t: Math.floor(hash01(a.osm, 'tint', u, vv) * 6) });
+        }
+      }
+    }
+    if (a.treatment === 'alley') {
+      // Dumpsters along the cut-through.
+      for (let u = -obb.hw + 70; u < obb.hw - 70; u += 160) {
+        const v = (hash01(a.osm, 'd', u) < 0.5 ? -1 : 1) * 58;
+        if (!boxFits(u, v, 24, 16)) continue;
+        const [x, y] = local(u, v);
+        props.push({ k: 'dumpster', x, y, a: obb.angle });
+      }
+    }
+    if (a.treatment === 'fenced') {
+      // A chain-link run on every edge, opened where a road meets it.
+      for (let i = 0, n = ring.length; i < n; i += 2) {
+        const ax = ring[i], ay = ring[i + 1], bx = ring[(i + 2) % n], by = ring[(i + 3) % n];
+        const len = Math.hypot(bx - ax, by - ay), step = 3 * K;
+        for (let s2 = step / 2; s2 < len; s2 += step) {
+          const x = ax + (bx - ax) * s2 / len, y = ay + (by - ay) * s2 / len;
+          if (roadNear(x, y, 2.5 * K) || inBuilding(x, y, 1.5 * K) || inWater(x, y)) continue;
+          props.push({ k: 'fence', x, y, a: Math.atan2(by - ay, bx - ax), l: step });
+        }
+      }
+    }
+  }
+  // Street lamps down the kerbs of every through street.
+  let lampCount = 0;
+  for (const r of roads) {
+    if (!['primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'link'].includes(r.cls) || r.bridge) continue;
+    const spacing = (r.cls === 'residential' ? 38 : 30) * K;
+    let carry = hash01(r.osm, 'lamp') * spacing, sideFlip = 0;
+    for (let i = 0; i + 3 < r.p.length; i += 2) {
+      const ax = r.p[i], ay = r.p[i + 1], bx = r.p[i + 2], by = r.p[i + 3], len = Math.hypot(bx - ax, by - ay);
+      if (len < 1) continue;
+      const nx = -(by - ay) / len, ny = (bx - ax) / len;
+      for (let s = carry; s < len; s += spacing) {
+        const side = (sideFlip++ % 2) ? 1 : -1, off = r.w / 2 + 1.4 * K;
+        const x = ax + (bx - ax) * s / len + nx * off * side, y = ay + (by - ay) * s / len + ny * off * side;
+        if (!inDistrict(x, y) || inBuilding(x, y, 1.2 * K) || inWater(x, y) || onDeck(x, y)) continue;
+        if (props.some((p) => p.k === 'lamp' && Math.abs(p.x - x) < 60 && Math.abs(p.y - y) < 60)) continue;
+        props.push({ k: 'lamp', x, y }); lampCount++;
+      }
+      carry = (carry - len) % spacing; if (carry < 0) carry += spacing;
+    }
+  }
+  // Trees in the parks.
+  for (const a of areas) {
+    if (!['park', 'school', 'cemetery', 'grass'].includes(a.kind) || a.areaM2 < 150) continue;
+    const bb = G.bbox(a.ring), step = a.kind === 'park' ? 105 : 150;
+    for (let x = bb[0] + step / 2; x < bb[2]; x += step)
+      for (let y = bb[1] + step / 2; y < bb[3]; y += step) {
+        const jx = x + (hash01(a.osm, 't', x, y) - 0.5) * step * 0.8, jy = y + (hash01(a.osm, 't', y, x) - 0.5) * step * 0.8;
+        if (hash01(a.osm, 'keep', x, y) > (a.kind === 'park' ? 0.55 : 0.3)) continue;
+        if (!inDistrict(jx, jy) || !G.pointInRing(jx, jy, a.ring) || !fits(jx, jy, 34) || roadNear(jx, jy, 2 * K)) continue;
+        props.push({ k: 'tree', x: jx, y: jy });
+      }
+  }
+  // The fence posts become small solid pieces.
+  const fenceSolids = [];
+  for (const p of props) if (p.k === 'fence') {
+    const c = Math.abs(Math.cos(p.a)), s = Math.abs(Math.sin(p.a));
+    const w = Math.max(3, c * p.l + s * 3), h = Math.max(3, s * p.l + c * 3);
+    fenceSolids.push({ x: p.x, y: p.y, w, h, k: 'f' });
+  }
+  log(`props ${props.length} (cars ${props.filter((p) => p.k === 'car').length}, lamps ${lampCount}, trees ${props.filter((p) => p.k === 'tree').length}, fence runs ${fenceSolids.length}); lots ${JSON.stringify(lotStats)}`);
+
+  // ---- Landmark fronts: the wall that faces the busiest street ----------------------------
+  const MAJOR = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'link']);
+  const roadDist = (x, y, set) => {
+    let best = Infinity;
+    for (const r of roads) {
+      if (set && !set.has(r.cls)) continue;
+      for (let i = 0; i + 3 < r.p.length; i += 2) {
+        const d = G.segDist(x, y, r.p[i], r.p[i + 1], r.p[i + 2], r.p[i + 3]) - r.w / 2;
+        if (d < best) best = d;
+      }
+    }
+    return best;
+  };
+  for (const b of buildings) {
+    if (!b.hero) continue;
+    const r = b.ring, n = r.length / 2;
+    let best = -1, bs = -Infinity;
+    for (let k = 0; k < n; k++) {
+      const ax = r[k * 2], ay = r[k * 2 + 1], bx = r[((k + 1) % n) * 2], by = r[((k + 1) % n) * 2 + 1];
+      const len = Math.hypot(bx - ax, by - ay);
+      if (len < 4 * K) continue;
+      const nx = (by - ay) / len, ny = -(bx - ax) / len;
+      const d = roadDist((ax + bx) / 2 + nx * 6 * K, (ay + by) / 2 + ny * 6 * K, MAJOR);
+      const score = len / (1 + Math.max(0, d) / K);
+      if (score > bs) { bs = score; best = k; }
+    }
+    b.front = best;
+  }
+
+  // ---- Spawn: the street in front of the Rialto -------------------------------------
+  const allSolids = pieces.concat(waterSolids, fenceSolids);
+  const solidAt = (x, y, pad) => allSolids.some((q) => Math.abs(x - q.x) < q.w / 2 + pad && Math.abs(y - q.y) < q.h / 2 + pad);
+  let sp = project(SPAWN.lat, SPAWN.lon);
+  let spawn = null;
+  const rialto = buildings.find((b) => b.hero && b.hero.id === 'rialto');
+  // Asked for "near the Rialto": stand in the street its marquee faces.
+  if (rialto && rialto.front >= 0) {
+    const r = rialto.ring, n = r.length / 2, k = rialto.front;
+    const ax = r[k * 2], ay = r[k * 2 + 1], bx = r[((k + 1) % n) * 2], by = r[((k + 1) % n) * 2 + 1];
+    const len = Math.hypot(bx - ax, by - ay), nx = (by - ay) / len, ny = -(bx - ax) / len;
+    sp = [(ax + bx) / 2 + nx * 9 * K, (ay + by) / 2 + ny * 9 * K];
+  }
+  for (let rad = 0; rad <= 900 && !spawn; rad += 10) {
+    for (let k = 0; k < Math.max(1, Math.round(rad / 8)); k++) {
+      const ang = k / Math.max(1, Math.round(rad / 8)) * Math.PI * 2;
+      const x = sp[0] + Math.cos(ang) * rad, y = sp[1] + Math.sin(ang) * rad;
+      if (solidAt(x, y, 40) || inWater(x, y) || !roadNear(x, y, 12 * K)) continue;
+      spawn = { x, y }; break;
+    }
+  }
+  if (!spawn) spawn = { x: sp[0], y: sp[1] };
+  spawn.aim = rialto ? Math.atan2(rialto.cy - spawn.y, rialto.cx - spawn.x) : -Math.PI / 2;
+  const asked = project(SPAWN.lat, SPAWN.lon);
+  log(`spawn ${Math.round(spawn.x)},${Math.round(spawn.y)} (asked ${Math.round(asked[0])},${Math.round(asked[1])}; front of the marquee ${Math.round(sp[0])},${Math.round(sp[1])}) near ${SPAWN.name}`);
+
+  // ---- Encode ----------------------------------------------------------------------
+  const outBuildings = buildings.map((b) => {
+    const o = { p: intArr(b.ring), h: b.rise, lv: b.storeys, s: S[b.style] };
+    if (!b.convex) o.cc = 1;
+    if (b.roof !== 'flat') o.rf = b.roof === 'gable' ? 1 : 2;
+    if (b.roof === 'gable') o.ax = r1(b.obb.angle * 100) / 100;
+    if (b.hero) {
+      o.isHero = true; o.hero = b.hero.id;
+      // A landmark of several buildings carries its feature on the biggest.
+      const group = buildings.filter((x) => x.hero && x.hero.id === b.hero.id && x.hero.feature === b.hero.feature);
+      const lead = b.hero.id === 'harrahs' && buildings.some((x) => x.heroTower) ? buildings.find((x) => x.heroTower) :
+        group.reduce((m, x) => (x.areaM2 > m.areaM2 ? x : m), group[0]);
+      if (b.hero.feature && lead === b) o.ft = b.hero.feature;
+      if (b.hero.sign && o.ft) o.sg = b.hero.sign;
+      o.ac = b.hero.accent;
+      if (b.front >= 0) o.fe = b.front;
+    }
+    if (b.name) o.n = b.name;
+    o.o = [ri(b.obb.cx), ri(b.obb.cy), r1(b.obb.hw), r1(b.obb.hh), Math.round(b.obb.angle * 1000) / 1000];
+    return o;
+  });
+  const outRoads = roads.map((r) => {
+    const o = { c: RC[r.cls], w: r1(r.w), p: intArr(r.p) };
+    if (r.bridge) o.br = 1;
+    if (r.layer) o.ly = r.layer;
+    return o;
+  });
+  const outRails = rails.map((r) => {
+    const o = { k: r.kind === 'abandoned' ? 1 : 0, p: intArr(r.p) };
+    if (r.bridge) o.br = 1;
+    if (r.service) o.sv = 1;
+    return o;
+  });
+  const outWater = water.map((w) => {
+    const o = { p: intArr(w.ring) };
+    if (w.inner.length) o.i = w.inner.map(intArr);
+    return o;
+  });
+  const outDecks = decks.map((d) => d.ring ? { k: 3, p: intArr(d.ring) } :
+    { k: d.kind === 'road' ? 0 : d.kind === 'rail' ? 1 : 2, w: r1(d.half * 2), p: intArr(d.p) });
+  const outAreas = areas.filter((a) => a.kind).map((a) => {
+    const o = { k: AK[a.kind], p: intArr(a.ring) };
+    if (a.treatment) o.t = ['plain', 'fenced', 'plaza', 'alley'].indexOf(a.treatment);
+    if (a.tags.sport) o.sp = a.tags.sport;
+    // Lots, fields and squares carry their orientation for stall lines,
+    // diamonds and paving joints.
+    if (['parking', 'pitch', 'stadium', 'plaza', 'platform'].includes(a.kind)) {
+      const m = G.minAreaRect(a.ring);
+      o.o = [ri(m.cx), ri(m.cy), r1(m.hw), r1(m.hh), Math.round(m.angle * 1000) / 1000];
+    }
+    return o;
+  });
+  // Paint order: big land uses first, details last.
+  const order = ['residential', 'commercial', 'industrial', 'railway', 'brownfield', 'cemetery', 'school', 'grass', 'park',
+    'stadium', 'pitch', 'playground', 'parking', 'plaza', 'platform'];
+  outAreas.sort((a, b) => order.indexOf(AREA_KINDS[a.k]) - order.indexOf(AREA_KINDS[b.k]));
+  const PROP_KINDS = ['car', 'lamp', 'tree', 'dumpster', 'bench', 'planter', 'fence', 'fountain'];
+  const outProps = props.map((p) => {
+    const o = { k: PROP_KINDS.indexOf(p.k), x: ri(p.x), y: ri(p.y) };
+    if (p.a !== undefined) o.a = Math.round(p.a * 1000) / 1000;
+    if (p.l !== undefined) o.l = r1(p.l);
+    if (p.t !== undefined) o.t = p.t;
+    return o;
+  });
+  const outSolids = allSolids.map((q) => {
+    const o = [ri(q.x * 10) / 10, ri(q.y * 10) / 10, ri(q.w * 10) / 10, ri(q.h * 10) / 10, q.k === 'b' ? 0 : q.k === 'w' ? 1 : 2];
+    if (q.k === 'b') o.push(q.b);
+    return o;
+  });
+
+  // ---- Spatial grid, one cell per game chunk ------------------------------------------
+  const cols = CX1 - CX0 + 1, rows = CY1 - CY0 + 1;
+  const cells = Array.from({ length: cols * rows }, () => ({ b: [], s: [], r: [], a: [], w: [], d: [], l: [], p: [] }));
+  const putBox = (list, id, b, pad = 0) => {
+    const c0 = Math.max(CX0, Math.floor((b[0] - pad) / CHUNK)), c1 = Math.min(CX1, Math.floor((b[2] + pad) / CHUNK));
+    const r0 = Math.max(CY0, Math.floor((b[1] - pad) / CHUNK)), r1_ = Math.min(CY1, Math.floor((b[3] + pad) / CHUNK));
+    for (let cy = r0; cy <= r1_; cy++) for (let cx = c0; cx <= c1; cx++) cells[(cy - CY0) * cols + (cx - CX0)][list].push(id);
+  };
+  const putPoint = (list, id, x, y) => {
+    const cx = Math.floor(x / CHUNK), cy = Math.floor(y / CHUNK);
+    if (cx < CX0 || cx > CX1 || cy < CY0 || cy > CY1) return false;
+    cells[(cy - CY0) * cols + (cx - CX0)][list].push(id); return true;
+  };
+  outBuildings.forEach((b, i) => putBox('b', i, G.bbox(b.p)));
+  let droppedSolids = 0;
+  outSolids.forEach((q, i) => { if (!putPoint('s', i, q[0], q[1])) droppedSolids++; });
+  outRoads.forEach((r, i) => putBox('r', i, G.bbox(r.p), r.w / 2 + 3 * K));
+  outAreas.forEach((a, i) => putBox('a', i, G.bbox(a.p)));
+  outWater.forEach((w, i) => putBox('w', i, G.bbox(w.p), 2 * K));
+  outDecks.forEach((d, i) => putBox('d', i, G.bbox(d.p), (d.w || 0) / 2 + 2 * K));
+  outRails.forEach((r, i) => putBox('l', i, G.bbox(r.p), 4 * K));
+  let droppedProps = 0;
+  outProps.forEach((p, i) => { if (!putPoint('p', i, p.x, p.y)) droppedProps++; });
+  const outCells = cells.map((c) => {
+    const o = {};
+    for (const k of Object.keys(c)) if (c[k].length) o[k] = c[k];
+    return o;
+  });
+
+  const asset = {
+    format: 'stick-city/city-district', version: 1, id: 'joliet-downtown', name: 'Downtown Joliet, IL',
+    attribution: 'Map data (c) OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)',
+    source: { bbox: BBOX, center: CENTER, fetched: osm.fetched || null, elements: osm.elements.length },
+    units: { pixelsPerMeter: PIXELS_PER_METER, worldScale: WORLD_SCALE, unitsPerRealMeter: K, rotate90ccw: ROTATE_90_CCW },
+    chunk: CHUNK, bounds: [ri(DX0), ri(DY0), ri(DX1), ri(DY1)],
+    grid: { cx0: CX0, cy0: CY0, cols, rows },
+    spawn: { x: ri(spawn.x), y: ri(spawn.y), aim: Math.round(spawn.aim * 1000) / 1000, name: SPAWN.name },
+    styles: STYLES, roadClasses: ROAD_CLASSES, areaKinds: AREA_KINDS, propKinds: PROP_KINDS, heroes: HERO_IDS,
+    buildings: outBuildings, roads: outRoads, rails: outRails, water: outWater, decks: outDecks, areas: outAreas,
+    props: outProps, solids: outSolids, cells: outCells,
+  };
+  fs.mkdirSync(path.dirname(OUT), { recursive: true });
+  const text = JSON.stringify(asset);
+  fs.writeFileSync(OUT, text);
+  const stats = {
+    buildings: outBuildings.length, heroes: outBuildings.filter((b) => b.hero).length,
+    heroIds: [...new Set(outBuildings.filter((b) => b.hero).map((b) => b.hero))],
+    roads: outRoads.length, roadSegments: outRoads.reduce((n, r) => n + r.p.length / 2 - 1, 0),
+    bridges: outRoads.filter((r) => r.br).length + outRails.filter((r) => r.br).length, roadBridges: outRoads.filter((r) => r.br).length,
+    railBridges: outRails.filter((r) => r.br).length, decks: outDecks.length, rails: outRails.length,
+    water: outWater.length, areas: outAreas.length, props: outProps.length,
+    solids: outSolids.length, buildingPieces: pieces.length, waterPieces: waterSolids.length, fencePieces: fenceSolids.length,
+    chunks: cols * rows, chunksWithBuildings: outCells.filter((c) => c.b).length,
+    droppedOutsideGrid: { solids: droppedSolids, props: droppedProps },
+    bytes: Buffer.byteLength(text), ms: Date.now() - t0,
+  };
+  log('wrote', path.relative(ROOT, OUT), JSON.stringify(stats));
+  return stats;
+}
+
+if (require.main === module) main().catch((e) => { console.error('[bake] failed:', e && e.stack || e); process.exit(1); });
+module.exports = { main, project, BBOX, CENTER, WORLD_SCALE, PIXELS_PER_METER, ROTATE_90_CCW, K };

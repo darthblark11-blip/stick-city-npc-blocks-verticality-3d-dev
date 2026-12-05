@@ -2981,6 +2981,8 @@ function saveTownData(id) {
 
 
 function preload() {
+    // ?city=joliet: the baked downtown district, from this server (city-district.js).
+    if (typeof CityDistrict !== 'undefined') CityDistrict.preload();
     const portraits = ['darchon_idle.png', 'darchon_talk_1.png', 'darchon_talk_2.png', 'darchon_talk_3.png'];
     // Let the game start when the optional dialogue portraits are missing.
     portraits.forEach((path, index) => {
@@ -3153,7 +3155,7 @@ if (isStoryMode) {
         // of this block rather than placed inline -- see below.
         let seedPopLevel = 0;
 
-        if (lvl === 1 && scripted) {
+        if (lvl === 1 && scripted && !cityDistrictOn(lvl)) {
             player.x = 600;
             player.y = 710;
 
@@ -3172,6 +3174,14 @@ if (isStoryMode) {
             player.x = 600;
             player.y = 2800;
             player.aimAngle = -HALF_PI;
+        }
+
+        // ?city=joliet: arrive on the street in front of the Rialto.
+        if (cityDistrictOn(lvl)) {
+            const sp = CityDistrict.spawn();
+            player.x = sp.x; player.y = sp.y; player.aimAngle = player.moveAngle = sp.aim;
+            streakMsgText = "DOWNTOWN JOLIET — RIALTO SQUARE";
+            streakMsgTimer = 240;
         }
 
         if (lvl === 3 && scripted) {
@@ -3265,7 +3275,7 @@ if (isStoryMode) {
             lvl4Phase = 1;
             lvl4Timer = 90; // Wait 1.5 seconds before walking
 
-        } else if (isStoryMode && (lvl === 1 || lvl === 2) && !storyArcCleared(lvl)) {
+        } else if (isStoryMode && (lvl === 1 || lvl === 2) && !storyArcCleared(lvl) && !cityDistrictOn(lvl)) {
             // Stick City and the Undercity open with their own population
             // standing around the blocks, not with wanderers. See
             // seedSectorPopulation() for why this cannot go through
@@ -3283,8 +3293,11 @@ if (isStoryMode) {
             
 
 
+        // Stick City's random barrels and packs know its blocks, not the district's.
+        if (!cityDistrictOn(lvl)) {
         for (let i = 0; i < 12; i++) { let bS = getSafeSpawn(false); barrels.push({ x: bS.x, y: bS.y, hp: 20 }); }
         for (let i = 0; i < floor(random(2, 5)); i++) { let hS = getSafeSpawn(false); healthPacks.push({ x: hS.x, y: hS.y }); }
+        }
         
         if (isStoryMode) {
             for (let i = 0; i < 8; i++) { let gS = getSafeSpawn(false); grenadePickups.push({ x: gS.x, y: gS.y }); }
@@ -4103,7 +4116,7 @@ function legacyGenerateMap() {
     let startBy = (currentLevel === 1) ? -3 : -1;
     let endBy = (currentLevel === 1) ? 3 : 1;
 
-    if (currentLevel === 1) {
+    if (currentLevel === 1 && !cityDistrictOn()) {
         // The two Great Gates. NORTH leads to the NM-0 HQ; SOUTH is the one the
         // opening objective sends you at. Both are shootable walls whose collapse
         // fires triggerGateAmbush(), so each needs its own slab -- the southern
@@ -4193,7 +4206,7 @@ function legacyGenerateMap() {
 
     // The forest level lays no blocks: no buildings, alleys, dumpsters or
     // street lights. The towers below still go up, in the trees.
-    const blockGrid = !(currentLevel === 2 && level2Forest());
+    const blockGrid = !(currentLevel === 2 && level2Forest()) && !cityDistrictOn();
     for (let bX = startBx; blockGrid && bX <= endBx; bX++) {
       for (let bY = startBy; bY <= endBy; bY++) {
         let blockStartX = bX * 1200 + 120, blockStartY = bY * 1200 + 120;
@@ -4324,7 +4337,7 @@ function legacyGenerateMap() {
       }
     }
 
-    if ((currentLevel === 1 || currentLevel === 2) && isStoryMode) {
+    if ((currentLevel === 1 || currentLevel === 2) && isStoryMode && !cityDistrictOn()) {
         let cDist = (currentLevel === 1) ? 3 : 1;
         let corners = [ 
             { x: -cDist * 1200 + 600, y: -cDist * 1200 + 600 }, 
@@ -6629,6 +6642,7 @@ function drawDepthSorted() {
   for (let i = 0; i < activeBuildings.length; i++) {
     const b = activeBuildings[i];
     if (b.isForestTimber) continue; // Collision companion; live decor owns the entire visible volume.
+    if (b.cityPiece) continue;      // Collision only: the district's shells are drawn instead.
     // The same cull both draw functions apply. Doing it once here keeps the
     // sort down to what is actually on screen, which is a fraction of the
     // 1500-unit ring activeBuildings holds. A biome prop paints its own shadow
@@ -6661,6 +6675,9 @@ function drawDepthSorted() {
     if (splitMass && b._splitMass === true && b.isBlockBuilding) { roofs.push(b); continue; }
     masses.push(b);
   }
+  // The Joliet district's building shells: walls first, roofs last, like the
+  // city kit's blocks (city-district.js).
+  if (cityDistrictOn()) CityDistrict.collectMasses(masses, roofs, splitMass);
   // The walk and the stair treads stay in the ground pass. These two posts
   // stand beside the route; the beam and sign bridge over the route entirely.
   if (frontierTownEntranceVisible()) for (const post of _frontierEntrancePosts) {
@@ -7720,6 +7737,8 @@ function drawBuildings(list, i0, i1) {
   let _bk = null, _bt = 0;
   for (let _i = _lo; _i < _hi; _i++) { let b = _arr[_i];
     _lgClose();
+    if (b.cityShell) { CityDistrict.draw(b, _massPart, b._roofEdge === true); continue; }
+    if (b.cityPiece) continue;
     if (_bp && _bk) { const t = _profNow(); profSub(_bk, t - _bt); _bk = null; }
     if (!inView(b.x, b.y, Math.max(b.w || 0, b.h || 0) + 150)) continue;
     if (_bp) { _bk = 'bld.' + (_massPart === 1 ? 'walls.' : _massPart === 2 ? 'roofs.' : 'whole.') + buildingProfKind(b); _bt = _profNow(); }
@@ -39199,6 +39218,12 @@ function drawUI() {
     text('render fault (' + ff.where + ' x' + ff.n + '): ' + ff.msg, 12, height - 23);
     pop();
   }
+  // ?city=joliet draws OpenStreetMap data, whose licence asks for a credit in view.
+  if (typeof cityDistrictOn === 'function' && cityDistrictOn()) {
+    push(); noStroke(); textAlign(CENTER, BOTTOM); textSize(9); fill(255, 150);
+    text('© OpenStreetMap contributors', width / 2, height - 3);
+    pop();
+  }
   const hpNow = player ? max(0, player.hp) : 0;
   const hpMax = player ? Math.max(1, player.maxHp || 100) : 100;
   // Healing overtakes the trail rather than dragging it along behind.
@@ -44051,6 +44076,25 @@ function isStreamedLevel(l) { return hasAuthoredCore(l) || isBiomeLevel(l); }
 //
 //  ?undercity=1 builds the old walled city and its woodland for comparison.
 // ###########################################################################
+// ###########################################################################
+//  ?city=joliet: LEVEL 1 IS DOWNTOWN JOLIET
+//  city-district.js streams a baked OpenStreetMap downtown (Joliet, IL; see
+//  tools/city/bake-joliet.js) in place of Stick City's authored blocks. No
+//  gate, curtain wall, tower or sector roster is built: the district is free
+//  roam for now, and it is the story ground, so the open road's wanderers
+//  keep out of it. Every chunk over it is the district's own, ground and all.
+// ###########################################################################
+function cityDistrictOn(level) {
+  return (level === undefined ? currentLevel : level) === 1 &&
+    typeof CityDistrict !== 'undefined' && CityDistrict.ready();
+}
+function cityDistrictCore() {
+  const b = CityDistrict.bounds();
+  return { x0: Math.floor(b[0] / CHUNK_W) * CHUNK_W, y0: Math.floor(b[1] / CHUNK_W) * CHUNK_W,
+           x1: Math.ceil(b[2] / CHUNK_W) * CHUNK_W, y1: Math.ceil(b[3] / CHUNK_W) * CHUNK_W,
+           rx0: b[0], ry0: b[1], rx1: b[2], ry1: b[3] };
+}
+
 const LEVEL2_UNDERCITY = typeof location !== 'undefined' && /[?&]undercity=1\b/.test(location.search || '');
 function level2Forest(level) { return (level === undefined ? currentLevel : level) === 2 && !LEVEL2_UNDERCITY; }
 // The old sealed sector plus the gate, which is the ground the story is set on.
@@ -44331,6 +44375,7 @@ function computeAuthoredCore(solids) {
   // The forest level's story ground is the old sector, not the few pieces
   // still standing on it.
   if (level2Forest()) return level2ForestCore();
+  if (cityDistrictOn()) return cityDistrictCore();
   const SPAN_LIMIT = 3000;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
 
@@ -44400,6 +44445,8 @@ function buildAuthoredChunkSet(solids) {
   // No chunk of the forest level is authored: the woods run under and around
   // the gate and the towers, which keep clear of them through the mask.
   if (level2Forest()) return new Set();
+  // Nor of the Joliet district: every chunk over it is the district's own.
+  if (cityDistrictOn()) return new Set();
   const SPAN_LIMIT = 3000;
   const occ = new Set();
   let i0 = Infinity, i1 = -Infinity, j0 = Infinity, j1 = -Infinity;
@@ -51459,6 +51506,8 @@ function generateChunkContent(biome, cx, cy, forestBaseOnly = false, forestStand
   // bakes its terrain there — that is what makes the streets and textures run
   // continuously under and past the authored buildings — but it contributes no
   // structures, cars or clutter of its own.
+  // ?city=joliet: the baked district builds its own chunks (city-district.js).
+  if (biome === 1 && cityDistrictOn() && CityDistrict.ownsChunk(cx, cy)) return CityDistrict.chunkContent(cx, cy);
   if (chunkInAuthoredCore(cx, cy)) {
     return { solid: [], decor: [], decorBake: [], cars: [] };
   }
@@ -54005,7 +54054,9 @@ function finishChunkBake(job, staticDecor, surfaceSolids) {
   g.push();
   g.scale(S);
   g.translate(-ox, -oy);
-  bakeBiomeDetail(g, def, biome, cx, cy, ox, oy, rng, sample, latA, p, lay);
+  const cityDistrictChunk = biome === 1 && cityDistrictOn() && CityDistrict.ownsChunk(cx, cy);
+  if (cityDistrictChunk) CityDistrict.paintGround(g, cx, cy);
+  else bakeBiomeDetail(g, def, biome, cx, cy, ox, oy, rng, sample, latA, p, lay);
   g._frontierRoadNetwork=false;
 
   // Static clutter is stamped into the buffer here, so pebbles, trash, vines,
@@ -54023,8 +54074,10 @@ function finishChunkBake(job, staticDecor, surfaceSolids) {
   bakeFrontierCanyons(g, biome, ox, oy);
   // Hardstanding belongs to every fortress, including those over wet biomes.
   // Last in the bake: neither river paint nor tree litter can cover the yard.
-  bakeCivicTerrace(g, biome, cx, cy);
-  bakeCityDowntownRelief(g,biome,ox,oy);
+  if (!cityDistrictChunk) {
+    bakeCivicTerrace(g, biome, cx, cy);
+    bakeCityDowntownRelief(g,biome,ox,oy);
+  }
   g.pop();
   // Not where the relief light draws the relief live (see TERRAIN RELIEF LIGHT).
   if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && !reliefActiveForBiome(biome)) {
@@ -54040,7 +54093,7 @@ function finishChunkBake(job, staticDecor, surfaceSolids) {
   g.push();
   g.scale(S);
   g.translate(-ox, -oy);
-  bakeFortHardstanding(g, biome, ox, oy);
+  if (!cityDistrictChunk) bakeFortHardstanding(g, biome, ox, oy);
   g.pop();
   } finally { _bakeJob = outerJob; }
 
@@ -62471,6 +62524,7 @@ function drawBiomeShadows() {
   if (celOn && currentBiome === 3) frontierCanyonCelShadows(SL);
   for (const b of activeBuildings) {
     if (b.isBiomeProp) continue;          // drawn with their own shadows later
+    if (b.cityPiece) continue;            // the district's shells cast instead, below
     if (b.isTreeTrunk) continue;          // the canopy casts it, not the trunk
     // activeBuildings is a 1500-unit ring rebuilt every ten frames, so most of
     // it is off screen. Every other pass culls; this one was painting a shadow
@@ -62716,6 +62770,7 @@ function drawBiomeShadows() {
       endShape(CLOSE);
     }
   }
+  if (cityDistrictOn()) CityDistrict.castShadows(celOn, celK, SD, SL, sr, sg, sb);
 }
 
 // ###########################################################################
@@ -69261,6 +69316,7 @@ function getGameGraphicsDiagnostics() {
       url:safe(()=>location.href)||null,
       androidWebViewHint:typeof userAgent==='string'&&/Android/i.test(userAgent)?/\bwv\b|\bVersion\/4\.0.*\b(?:Chrome|Chromium)\//i.test(userAgent):null,verticality:typeof ElevatedTerrain!=='undefined'&&ElevatedTerrain&&typeof ElevatedTerrain.getDiagnostics==='function'?safe(()=>ElevatedTerrain.getDiagnostics(currentBiome,BIOME_ACTIVE&&currentLevel>=1&&currentLevel<=7)):null},
     frame:FrameProf.report,
+    cityDistrict:typeof CityDistrict!=='undefined'&&CityDistrict?safe(()=>CityDistrict.diagnostics()):null,
     lighting:{enabled:!!GLRig.on,ready:!!GLRig.ok,failure:GLRig.failure||'',
       sizes:{rig:[GLRig.w|0,GLRig.h|0],light:[GLRig.lw|0,GLRig.lh|0],height:[GLRig.hcw|0,GLRig.hch|0],
         gpuTimer:_rigGpu.ext===undefined?'not tried':_rigGpu.ext?'available':'unavailable'},
@@ -70495,6 +70551,7 @@ function glRigPaintHeightInto(g, k, wet, mL, mT) {
       g.rect(b.x - w / 2, b.y - h / 2, w, h);
       continue;
     }
+    if (b.cityPiece) continue;    // the district's shells paint their own heights
     // Surfaces: walkable, so no mass, but they still take a highlight.
     if (b.isDeck || b.isParkingLot || b.isCropField || b.isGrassLot) {
       glRigMat(g, 1.5 + (BIOME_ACTIVE && (currentBiome === 1 || currentBiome === 2 || currentBiome === 3) ? groundElev(b.x, b.y) : 0), 0.10 + 0.35 * wet, 0);
@@ -70589,6 +70646,8 @@ function glRigPaintHeightInto(g, k, wet, mL, mT) {
       else if(typeof CityQuayProps3D!=='undefined'&&CityQuayProps3D.canDraw(b))CityQuayProps3D.paintHeight(g,b,wet);
     }
   }
+
+  if (cityDistrictOn()) CityDistrict.paintHeight(g, wet);
 
   // Forest foliage paints above ground actors in both the art and the height
   // field. A person underneath cannot punch a low-height hole in a canopy.

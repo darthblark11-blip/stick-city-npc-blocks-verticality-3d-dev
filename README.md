@@ -7,6 +7,22 @@ Contains the complete offline Stick City build (`game.js`, `player3d-refinement.
 2. **Update #2 (`patches/02-update02.patch`)**: Block #24 (*Weekend Night Market & Domino Courtyard* at chunk `-5, 6`), 3 new unique NPCs, weekend night-check radius scaling, summer/gang gun-draw modulation, and gang-branded night-check HUD.
 3. **Update #3 (`patches/03-3d-npcs.patch`)**: 9 procedural 3D WebGL NPC meshes (`npc_cap_fitted`, `npc_beanie`, `npc_shades`, `npc_bandana_neck`, `npc_chain`, `npc_apron`, `npc_hair_afro`, `npc_hair_braids`, `npc_hair_fade`) and `appendNpcDetailParts()` in `player3d-refinement.js` + `game.js`.
 
+## Downtown Joliet district (`?city=joliet`)
+Level 1 can be played in a city baked from OpenStreetMap: downtown Joliet, IL. Open the game with `?city=joliet` (for example `http://localhost:3000/?city=joliet`) and start level 1. You arrive on Chicago Street in front of the Rialto Square Theatre. It is free roam for now: Stick City's gates, curtain walls, towers and sector roster are not built in it.
+
+- `tools/city/bake-joliet.js` is the offline baker. It uses Node built-ins only, and its scale, rotation and bounding box are constants at the top of the file.
+  - The first bake makes one Overpass query and caches it in `tools/city/joliet-osm-raw.json`.
+  - Every later bake reads that cache.
+  - Commands: `node tools/city/bake-joliet.js` rebakes from the cache; `--offline` refuses to fetch; `--refresh` fetches again.
+- `assets/city/joliet-downtown.json` is the baked district, bucketed into the game's 1200-unit chunks. It holds:
+  - building footprints with heights and style buckets
+  - collision pieces for buildings and the river, with the bridge decks left open
+  - roads, rails, bridges, land use, lot props and the five landmarks
+- `city-district.js` loads the asset from this server and draws it. The runtime makes no network request.
+- `city-district.test.js` checks that the bake reproduces the committed asset and that bridges and the river collide correctly.
+
+Map data © OpenStreetMap contributors, available under the Open Database License (ODbL 1.0). See https://www.openstreetmap.org/copyright. The baked asset carries the same notice. If you publish a build that includes it, credit OpenStreetMap where players can see it.
+
 ## Quick Merge / Push
 ```bash
 # Push this repo straight to your new GitHub repository:

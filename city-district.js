@@ -1,0 +1,812 @@
+// =============================================================================
+//  CITY DISTRICT: a baked OpenStreetMap downtown streamed into Stick City
+//
+//  ?city=joliet loads assets/city/joliet-downtown.json -- written offline by
+//  tools/city/bake-joliet.js from one Overpass query -- from the game's own
+//  server, and level 1 becomes downtown Joliet, IL. Nothing here ever touches
+//  the network beyond that local file.
+//
+//  game.js reaches the district through a handful of anchored hooks:
+//    preload()             p5 preload: fetch the asset (only with the flag)
+//    ready()               loaded, valid and switched on
+//    ownsChunk(cx, cy)     a CHUNK_W chunk the district builds
+//    chunkContent(cx, cy)  that chunk's solids/decor/cars for the streamer
+//    paintGround(g,cx,cy)  that chunk's ground: land use, river, roads, rails,
+//                          bridges and lots, baked once into its texture
+//    collectMasses(...)    the visible building shells, into the depth pass
+//    draw(b, part, edge)   one shell: walls (part 1), roof (part 2), or both
+//    castShadows(...)      every visible shell into the cel shadow layer
+//    paintHeight(g, wet)   every visible shell into the GL rig's height field
+//    spawn()               the street in front of the Rialto Square Theatre
+//
+//  Collision is ordinary game solids: each footprint was cut into axis-aligned
+//  pieces at bake time, and the river into pieces with the bridge decks left
+//  open, so movement, bullets, sight lines and cover work unchanged. The
+//  pieces carry `cityPiece` and are never drawn; the shells are drawn instead,
+//  in the city kit's own projection, cel bands and ink, with each wall's
+//  windows laid in one pattern fill along the lean.
+//
+//  The render paths allocate nothing per frame: shells, their projected rings
+//  and their colour strings are built once and updated in place.
+// =============================================================================
+const CityDistrict = (() => {
+  'use strict';
+  const FLAG = typeof location !== 'undefined' && /[?&]city=joliet\b/.test(location.search || '');
+  const URL = 'assets/city/joliet-downtown.json';
+  let A = null, on = false, failed = null;
+  let shells = [], stamp = null, frameStamp = 0, visList = null, sortKey = null;
+  let grid = null, cells = null;
+  // Per-frame counts (the last frame drawn) beside running totals.
+  const stats = { frame: -1, shells: 0, visible: 0, drawn: 0, walls: 0, patterned: 0, roofs: 0, shadows: 0, shadowBuilds: 0,
+    heightDraws: 0, chunksBuilt: 0, groundBakes: 0 };
+  function frameStats() {
+    const f = typeof frameCount === 'number' ? frameCount : 0;
+    if (stats.frame === f) return;
+    stats.frame = f; stats.visible = stats.drawn = stats.walls = stats.patterned = stats.roofs = stats.shadows = stats.heightDraws = 0;
+  }
+  const lean = [0, 0];
+
+  // ---- Palette ---------------------------------------------------------------
+  // Daylight values, pushed from grey the way the city kit's vivid() does.
+  const vivid = (c, k) => {
+    const l = c[0] * .30 + c[1] * .59 + c[2] * .11;
+    return [0, 1, 2].map((i) => Math.max(0, Math.min(255, Math.round(l + (c[i] - l) * k))));
+  };
+  // Per style: wall variants, roof, window, trim. Index order = asset.styles.
+  const STYLE = {
+    historic_brick:   { walls: [[151, 92, 70], [138, 80, 62], [168, 108, 80], [176, 150, 118]], roof: [92, 86, 84], win: [44, 88, 104], trim: [204, 190, 162], bay: 24, glass: false },
+    downtown_midrise: { walls: [[164, 174, 171], [190, 180, 155], [96, 118, 127], [178, 166, 148]], roof: [110, 112, 116], win: [52, 104, 124], trim: [190, 194, 190], bay: 26, glass: true },
+    casino_hotel:     { walls: [[214, 196, 150], [200, 182, 140]], roof: [128, 118, 100], win: [62, 116, 150], trim: [222, 186, 92], bay: 22, glass: true },
+    civic_campus:     { walls: [[182, 160, 128], [150, 82, 64], [196, 186, 164]], roof: [104, 100, 98], win: [50, 96, 112], trim: [214, 204, 180], bay: 28, glass: false },
+    stadium:          { walls: [[136, 146, 156], [150, 156, 160]], roof: [126, 132, 138], win: [56, 92, 120], trim: [196, 200, 204], bay: 34, glass: false },
+    residential:      { walls: [[196, 182, 150], [168, 176, 160], [204, 172, 150], [150, 162, 178], [186, 186, 176]], roof: [112, 74, 62], roof2: [78, 84, 94], win: [58, 96, 110], trim: [226, 222, 208], bay: 22, glass: false },
+    industrial:       { walls: [[140, 138, 126], [122, 128, 124], [150, 142, 120]], roof: [118, 124, 124], win: [70, 92, 100], trim: [168, 166, 158], bay: 44, glass: false },
+  };
+  // [value, r, g, b] multipliers for the three cel bands (city kit numbers).
+  const CEL_WALL = [[.50, .86, .90, 1.16], [.74, .97, .98, 1.05], [.98, 1.05, 1.01, .93]];
+  const CEL_ROOF = [[.64, .88, .92, 1.14], [.86, .98, .99, 1.03], [1.05, 1.05, 1.02, .94]];
+  const CEL_INK = 'rgb(26,22,38)';
+  const tone = (c, t, k) => 'rgb(' + Math.max(0, Math.min(255, Math.round(c[0] * t[0] * k * t[1]))) + ',' +
+    Math.max(0, Math.min(255, Math.round(c[1] * t[0] * k * t[2]))) + ',' + Math.max(0, Math.min(255, Math.round(c[2] * t[0] * k * t[3]))) + ')';
+
+  const hash = (i, salt) => {
+    let h = Math.imul(i ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(salt ^ 0x27d4eb2f, 0xc2b2ae35);
+    h = Math.imul(h ^ (h >>> 15), 0x2545f491);
+    return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
+  };
+
+  // ---- Loading -----------------------------------------------------------------
+  function preload() {
+    if (!FLAG || A || typeof loadJSON !== 'function') return;
+    loadJSON(URL, (j) => { try { load(j); } catch (e) { fail(e); } }, (e) => fail(e));
+  }
+  function fail(e) {
+    failed = e; on = false;
+    if (typeof console !== 'undefined') console.warn('city district unavailable:', e && e.message || e);
+  }
+  // Decode the asset into shells and lookup tables. Also the test entry point.
+  function load(j, force) {
+    if (!j || j.format !== 'stick-city/city-district' || j.version !== 1) throw new Error('not a city district asset');
+    A = j; grid = j.grid; cells = j.cells;
+    const st = j.styles;
+    shells = new Array(j.buildings.length);
+    for (let i = 0; i < j.buildings.length; i++) shells[i] = makeShell(i, j.buildings[i], st);
+    stamp = new Int32Array(shells.length);
+    visList = new Int32Array(shells.length);
+    let maxN = 4;
+    for (const b of shells) if (b.n > maxN) maxN = b.n;
+    sortKey = new Float64Array(maxN);
+    stats.shells = shells.length;
+    on = FLAG || !!force;
+    return true;
+  }
+  function makeShell(i, d, styleNames) {
+    const p = d.p, n = p.length >> 1;
+    const poly = new Float64Array(p);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let k = 0; k < n; k++) {
+      const x = poly[k * 2], y = poly[k * 2 + 1];
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    // Outward normals: the baker winds every ring with a positive shoelace
+    // sum, so an edge a->b faces (dy, -dx).
+    const nrm = new Float64Array(n * 2), len = new Float64Array(n);
+    for (let k = 0; k < n; k++) {
+      const a = k * 2, b = ((k + 1) % n) * 2;
+      const dx = poly[b] - poly[a], dy = poly[b + 1] - poly[a + 1], l = Math.hypot(dx, dy) || 1;
+      nrm[a] = dy / l; nrm[a + 1] = -dx / l; len[k] = l;
+    }
+    const style = styleNames[d.s] || 'residential', S = STYLE[style] || STYLE.residential;
+    const variant = Math.floor(hash(i, 11) * S.walls.length);
+    const wall = vivid(S.walls[variant], 1.5);
+    const roofBase = style === 'residential' && d.rf === 1 ? (hash(i, 7) < 0.5 ? S.roof : S.roof2) : S.roof;
+    const sh = {
+      cityShell: true, id: i, x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0,
+      x0, y0, x1, y1, poly, n, nrm, len, rise: d.h, _rise: d.h, lv: d.lv || 1, style, concave: !!d.cc,
+      roof: d.rf === 1 ? 'gable' : d.rf === 2 ? 'canopy' : 'flat', obb: d.o, name: d.n || '',
+      isHero: !!d.isHero, hero: d.hero || null, feature: d.ft || null, accent: d.ac || null, front: d.fe === undefined ? -1 : d.fe,
+      wall, roofCol: vivid(roofBase, 1.42), winCol: vivid(S.win, 1.3), trim: vivid(S.trim, 1.2), bay: S.bay, glass: S.glass && hash(i, 3) < 0.6,
+      top: new Float64Array(n * 2), vis: new Uint8Array(n), order: new Int32Array(n), band: new Uint8Array(n),
+      ux: 0, uy: 0, frame: -1, _depthKey: 0, _roofEdge: false,
+      colourKey: -1, wallStyle: ['', '', ''], roofStyle: '', roofStyles: ['', '', ''], trimStyle: '', pats: [undefined, undefined, undefined],
+      shadowPath: null, shadowOx: NaN, shadowOy: NaN, shadowStyle: '', shadowRGB: -1,
+      heightKey: '', heightWall: '', heightRoof: '',
+      boxes: null, gable: null,
+    };
+    if (sh.roof === 'gable' && d.o) sh.gable = gableOf(sh);
+    if (sh.roof === 'flat') sh.boxes = rooftopBoxes(sh, i);
+    return sh;
+  }
+  // A ridge along the plan's long axis: eaves at the rise, ridge above it.
+  function gableOf(sh) {
+    const cx = sh.obb[0], cy = sh.obb[1], ang = sh.obb[4];
+    // The eaves stand a little proud of the walls, so the roof reads as one.
+    const hw = sh.obb[2] + 4, hh = sh.obb[3] + 4;
+    const c = Math.cos(ang), s = Math.sin(ang);
+    const pitch = Math.max(7, Math.min(24, hh * 0.34));
+    const P = (u, v) => [cx + u * c - v * s, cy + u * s + v * c];
+    const e = [P(-hw, -hh), P(hw, -hh), P(hw, hh), P(-hw, hh)], r = [P(-hw, 0), P(hw, 0)];
+    return { e: new Float64Array(e.flat()), r: new Float64Array(r.flat()), pitch, ax: c, ay: s, hh,
+      proj: new Float64Array(12) };
+  }
+  // A few plant-room boxes on a big flat roof, inside its outline.
+  function rooftopBoxes(sh, i) {
+    const areaUnits = Math.abs(ringArea(sh.poly));
+    if (areaUnits < 26000) return null;
+    const count = areaUnits > 90000 ? 3 : areaUnits > 50000 ? 2 : 1, out = [];
+    for (let k = 0; k < count * 6 && out.length < count * 4; k++) {
+      const x = sh.x0 + (0.18 + 0.64 * hash(i, 40 + k)) * (sh.x1 - sh.x0);
+      const y = sh.y0 + (0.18 + 0.64 * hash(i, 80 + k)) * (sh.y1 - sh.y0);
+      const half = 10 + 9 * hash(i, 120 + k);
+      if (!inRing(sh.poly, x - half - 6, y - half - 6) || !inRing(sh.poly, x + half + 6, y + half + 6) ||
+          !inRing(sh.poly, x - half - 6, y + half + 6) || !inRing(sh.poly, x + half + 6, y - half - 6)) continue;
+      out.push(x, y, half, 4 + 4 * hash(i, 160 + k));
+    }
+    return out.length ? new Float64Array(out) : null;
+  }
+  function ringArea(r) {
+    let s = 0;
+    for (let i = 0, n = r.length; i < n; i += 2) { const j = (i + 2) % n; s += r[i] * r[j + 1] - r[j] * r[i + 1]; }
+    return s / 2;
+  }
+  function inRing(r, x, y) {
+    let inside = false;
+    for (let i = 0, n = r.length, j = n - 2; i < n; j = i, i += 2) {
+      const xi = r[i], yi = r[i + 1], xj = r[j], yj = r[j + 1];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+
+  // ---- Ownership and chunk content ---------------------------------------------------
+  function ready() { return on && !!A; }
+  function cellAt(cx, cy) {
+    if (!A) return null;
+    const i = cx - grid.cx0, j = cy - grid.cy0;
+    if (i < 0 || j < 0 || i >= grid.cols || j >= grid.rows) return null;
+    return cells[j * grid.cols + i];
+  }
+  function ownsChunk(cx, cy) {
+    if (!ready()) return false;
+    const i = cx - grid.cx0, j = cy - grid.cy0;
+    return i >= 0 && j >= 0 && i < grid.cols && j < grid.rows;
+  }
+  const CAR_COLS = [[200, 30, 30], [30, 80, 200], [200, 200, 200], [40, 40, 40], [200, 200, 30], [120, 120, 130]];
+  // What generateChunkContent() returns for a district chunk. Fresh objects
+  // every call: the streamer marks and keeps them.
+  function chunkContent(cx, cy) {
+    const solid = [], decor = [], decorBake = [], cars = [];
+    const c = cellAt(cx, cy);
+    if (!c) return { solid, decor, decorBake, cars };
+    stats.chunksBuilt++;
+    if (c.s) for (const id of c.s) {
+      const q = A.solids[id], o = { x: q[0], y: q[1], w: q[2], h: q[3], cityPiece: true };
+      if (q[4] === 1) { o.isWater = true; o.isRiver = true; }
+      else if (q[4] === 2) { o.isFence = true; o.coverType = 'LOW'; }
+      else o.cityB = q[5];
+      solid.push(o);
+    }
+    if (c.p) for (const id of c.p) {
+      const p = A.props[id], kind = A.propKinds[p.k];
+      const r = hash(id, 5);
+      if (kind === 'car') cars.push({ x: p.x, y: p.y, w: 90, h: 50, isCar: true, isParkingCar: true,
+        col: CAR_COLS[(p.t || 0) % CAR_COLS.length].slice(), angle: p.a || 0, hp: 100 });
+      else if (kind === 'lamp') solid.push({ x: p.x, y: p.y, w: 16, h: 16, isStreetLight: true });
+      else if (kind === 'tree') decor.push({ t: 'TREE', x: p.x, y: p.y, s: 0.9 + 0.35 * r, r: r * Math.PI * 2, c: hash(id, 9) });
+      else if (kind === 'dumpster') solid.push({ x: p.x, y: p.y, w: 40, h: 25, isDumpster: true, angle: p.a || 0 });
+      else if (kind === 'bench') solid.push({ x: p.x, y: p.y, w: 84, h: 26, isBiomeProp: true, propType: 'BENCH', angle: (p.a || 0) + Math.PI / 2 });
+      else if (kind === 'planter') solid.push({ x: p.x, y: p.y, w: 70, h: 70, isBiomeProp: true, propType: 'PLANTER', tint: r });
+      else if (kind === 'fountain') solid.push({ x: p.x, y: p.y, w: 190, h: 190, isBiomeProp: true, propType: 'FOUNTAIN', tint: r });
+    }
+    return { solid, decor, decorBake, cars };
+  }
+
+  // ---- Ground ------------------------------------------------------------------------
+  const GROUND = {
+    base: [128, 140, 104], residential: [118, 142, 92], commercial: [170, 166, 158], industrial: [150, 146, 136],
+    railway: [138, 130, 120], grass: [104, 148, 84], school: [124, 152, 96], park: [96, 152, 80],
+    playground: [196, 160, 118], pitch: [84, 152, 74], stadium: [88, 154, 78], parking: [96, 98, 104],
+    plaza: [188, 180, 166], cemetery: [108, 140, 94], brownfield: [150, 138, 112], platform: [178, 178, 172],
+  };
+  const rgb = (c, a) => a === undefined ? 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')' : 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
+  function tracePoly(ctx, p) {
+    ctx.moveTo(p[0], p[1]);
+    for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
+    ctx.closePath();
+  }
+  function traceLine(ctx, p) {
+    ctx.moveTo(p[0], p[1]);
+    for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
+  }
+  // Hatch inside a polygon along an orientation: stall lines, joints, mowing.
+  function hatch(ctx, poly, o, step, width, style, both) {
+    if (!o) return;
+    const [cx, cy, hw, hh, ang] = o, c = Math.cos(ang), s = Math.sin(ang);
+    ctx.save();
+    ctx.beginPath(); tracePoly(ctx, poly); ctx.clip();
+    ctx.strokeStyle = style; ctx.lineWidth = width; ctx.beginPath();
+    for (let u = -hw; u <= hw; u += step) {
+      ctx.moveTo(cx + u * c + hh * s, cy + u * s - hh * c); ctx.lineTo(cx + u * c - hh * s, cy + u * s + hh * c);
+    }
+    if (both) for (let v = -hh; v <= hh; v += step) {
+      ctx.moveTo(cx - hw * c - v * s, cy - hw * s + v * c); ctx.lineTo(cx + hw * c - v * s, cy + hw * s + v * c);
+    }
+    ctx.stroke(); ctx.restore();
+  }
+  const FOOT = new Set(['footway', 'path', 'cycleway', 'steps', 'sidewalk', 'crossing', 'pedestrian', 'track']);
+  const MARKED = new Set(['primary', 'secondary', 'tertiary', 'trunk', 'motorway']);
+  // The chunk's ground, in world units (the bake has already scaled and
+  // translated g). Baked once per chunk when it streams in.
+  function paintGround(g, cx, cy) {
+    const c = cellAt(cx, cy);
+    if (!c) return;
+    stats.groundBakes++;
+    const ctx = g.drawingContext || g, ox = cx * A.chunk, oy = cy * A.chunk, W = A.chunk;
+    const pal = typeof BIOMES !== 'undefined' && BIOMES[1] ? BIOMES[1].pal : { road: [78, 81, 86], walk: [162, 166, 172], mark: [226, 208, 126] };
+    ctx.save();
+    ctx.beginPath(); ctx.rect(ox, oy, W, W); ctx.clip();
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    // Land use under everything: lawns where the map says nothing.
+    ctx.fillStyle = rgb(GROUND.base); ctx.fillRect(ox, oy, W, W);
+    if (c.a) for (const id of c.a) {
+      const a = A.areas[id], kind = A.areaKinds[a.k];
+      ctx.fillStyle = rgb(GROUND[kind] || GROUND.base);
+      ctx.beginPath(); tracePoly(ctx, a.p); ctx.fill();
+      if (kind === 'parking') {
+        if (a.t !== 2) hatch(ctx, a.p, a.o, 62, 2.2, 'rgba(232,228,214,.75)', false);
+        else hatch(ctx, a.p, a.o, 46, 1.6, 'rgba(120,110,96,.45)', true);
+        ctx.strokeStyle = 'rgba(54,56,60,.9)'; ctx.lineWidth = 4; ctx.beginPath(); tracePoly(ctx, a.p); ctx.stroke();
+      } else if (kind === 'plaza' || kind === 'platform') {
+        hatch(ctx, a.p, a.o, 40, 1.4, 'rgba(120,112,100,.35)', true);
+      } else if (kind === 'pitch' || kind === 'stadium') {
+        hatch(ctx, a.p, a.o, 34, 10, 'rgba(255,255,255,.06)', false);
+        if (a.sp && /baseball|softball/.test(a.sp) && a.o) {
+          // The infield: a dirt diamond and its bases.
+          const [px, py, hw, hh, ang] = a.o, r = Math.min(hw, hh) * 0.42;
+          ctx.save(); ctx.translate(px, py); ctx.rotate(ang + Math.PI / 4);
+          ctx.fillStyle = 'rgb(178,132,92)'; ctx.fillRect(-r, -r, 2 * r, 2 * r);
+          ctx.fillStyle = 'rgb(96,152,76)'; ctx.fillRect(-r * .72, -r * .72, r * 1.44, r * 1.44);
+          ctx.fillStyle = '#f2f0ea';
+          for (const [bx, by] of [[-r, -r], [r, -r], [r, r], [-r, r]]) ctx.fillRect(bx - 4, by - 4, 8, 8);
+          ctx.restore();
+        } else {
+          ctx.strokeStyle = 'rgba(244,244,236,.8)'; ctx.lineWidth = 3; ctx.beginPath(); tracePoly(ctx, a.p); ctx.stroke();
+        }
+      }
+    }
+    // The river, walled in concrete.
+    if (c.w) {
+      ctx.beginPath();
+      for (const id of c.w) { const w = A.water[id]; tracePoly(ctx, w.p); if (w.i) for (const r of w.i) tracePoly(ctx, r); }
+      ctx.fillStyle = 'rgb(66,112,140)'; ctx.fill('evenodd');
+      ctx.strokeStyle = 'rgb(150,148,138)'; ctx.lineWidth = 10; ctx.stroke();
+      ctx.strokeStyle = 'rgba(40,66,84,.8)'; ctx.lineWidth = 3; ctx.stroke();
+    }
+    // Bridge decks over the water: concrete with dark parapets.
+    if (c.d) for (const id of c.d) {
+      const d = A.decks[id];
+      ctx.beginPath();
+      if (d.k === 3) { tracePoly(ctx, d.p); ctx.fillStyle = 'rgb(138,138,134)'; ctx.fill(); ctx.strokeStyle = 'rgb(58,58,62)'; ctx.lineWidth = 5; ctx.stroke(); }
+      else { traceLine(ctx, d.p); ctx.strokeStyle = 'rgb(58,58,62)'; ctx.lineWidth = d.w + 6; ctx.stroke();
+             ctx.strokeStyle = 'rgb(140,140,136)'; ctx.lineWidth = d.w; ctx.stroke(); }
+    }
+    // Roads: kerbs and sidewalks, then asphalt, then paint -- each pass over
+    // every road, so junctions merge.
+    const roads = c.r || [];
+    ctx.strokeStyle = rgb(pal.walk);
+    for (const id of roads) {
+      const r = A.roads[id], cls = A.roadClasses[r.c];
+      if (FOOT.has(cls) || cls === 'aisle' || cls === 'driveway' || cls === 'alley' || cls === 'service') continue;
+      ctx.lineWidth = r.w + 40; ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
+    }
+    for (const id of roads) {
+      const r = A.roads[id], cls = A.roadClasses[r.c];
+      if (!FOOT.has(cls)) continue;
+      ctx.strokeStyle = cls === 'steps' ? 'rgb(170,166,156)' : cls === 'track' ? 'rgb(150,136,110)' : 'rgb(196,192,180)';
+      ctx.lineWidth = Math.max(12, r.w); ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
+    }
+    ctx.strokeStyle = rgb(pal.road);
+    for (const id of roads) {
+      const r = A.roads[id], cls = A.roadClasses[r.c];
+      if (FOOT.has(cls)) continue;
+      ctx.lineWidth = r.w; ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
+    }
+    ctx.strokeStyle = rgb(pal.mark); ctx.lineWidth = 3; ctx.setLineDash([22, 18]);
+    for (const id of roads) {
+      const r = A.roads[id];
+      if (!MARKED.has(A.roadClasses[r.c]) || r.w < 80) continue;
+      ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    // Rails: ballast, sleepers, two rails.
+    if (c.l) {
+      for (const pass of [0, 1, 2, 3]) for (const id of c.l) {
+        const r = A.rails[id];
+        if (pass === 0) { ctx.strokeStyle = r.k ? 'rgb(128,118,104)' : 'rgb(132,124,114)'; ctx.lineWidth = 30; }
+        else if (pass === 1) { ctx.strokeStyle = 'rgb(86,70,56)'; ctx.lineWidth = 22; ctx.setLineDash([4, 6]); }
+        else if (pass === 2) { if (r.k) continue; ctx.strokeStyle = 'rgb(64,66,70)'; ctx.lineWidth = 14; ctx.setLineDash([]); }
+        else { if (r.k) continue; ctx.strokeStyle = 'rgb(118,106,92)'; ctx.lineWidth = 10; }
+        ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+    // Chain-link round the fenced lots (their posts are solid pieces).
+    if (c.p) {
+      ctx.strokeStyle = 'rgba(70,74,78,.9)'; ctx.lineWidth = 2.4; ctx.beginPath();
+      for (const id of c.p) {
+        const p = A.props[id];
+        if (A.propKinds[p.k] !== 'fence') continue;
+        const h = (p.l || 22) / 2, dx = Math.cos(p.a) * h, dy = Math.sin(p.a) * h;
+        ctx.moveTo(p.x - dx, p.y - dy); ctx.lineTo(p.x + dx, p.y + dy);
+      }
+      ctx.stroke();
+    }
+    // A building's plinth: its footprint in a dark contact tone, so no light
+    // ground shows at the foot of a wall the lean leaves open.
+    if (c.b) {
+      ctx.beginPath();
+      for (const id of c.b) { const b = shells[id]; if (b.roof !== 'canopy') tracePoly(ctx, b.poly); }
+      ctx.fillStyle = 'rgb(70,70,72)'; ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ---- Shells in the depth pass ------------------------------------------------------
+  // Every shell whose footprint or leaned roof reaches the view, keyed for the
+  // sort the way CityBuildings3D.depth() keys its blocks.
+  // The ids of every shell bucketed in the cells a world rectangle touches,
+  // each once, into visList. Returns how many.
+  function queryRect(L, R, T, B) {
+    if (++frameStamp > 2e9) { frameStamp = 1; stamp.fill(0); }
+    const c0 = Math.max(0, Math.floor(L / A.chunk) - grid.cx0), c1 = Math.min(grid.cols - 1, Math.floor(R / A.chunk) - grid.cx0);
+    const r0 = Math.max(0, Math.floor(T / A.chunk) - grid.cy0), r1 = Math.min(grid.rows - 1, Math.floor(B / A.chunk) - grid.cy0);
+    let count = 0;
+    for (let j = r0; j <= r1; j++) for (let i = c0; i <= c1; i++) {
+      const list = cells[j * grid.cols + i].b;
+      if (!list) continue;
+      for (let k = 0; k < list.length; k++) {
+        const id = list[k];
+        if (stamp[id] === frameStamp) continue;
+        stamp[id] = frameStamp; visList[count++] = id;
+      }
+    }
+    return count;
+  }
+  const LEAN_REACH = 80 * 2.2;
+  // Lean this frame, and whether the leaned solid reaches the view.
+  function inViewNow(b) {
+    massLean(b.x, b.y, 1, lean);
+    const ux = lean[0], uy = lean[1], z = b.rise + (b.gable ? b.gable.pitch : 0) + (b.feature === 'clocktower' ? 24 : 0);
+    b.ux = ux; b.uy = uy; b.frame = frameCount;
+    const ex0 = Math.min(b.x0, b.x0 + ux * z), ex1 = Math.max(b.x1, b.x1 + ux * z);
+    const ey0 = Math.min(b.y0, b.y0 + uy * z), ey1 = Math.max(b.y1, b.y1 + uy * z);
+    return !(ex1 < viewLeft - 8 || ex0 > viewRight + 8 || ey1 < viewTop - 8 || ey0 > viewBottom + 8);
+  }
+  function collectMasses(masses, roofs, split) {
+    if (!ready()) return;
+    frameStats();
+    const n = queryRect(viewLeft - LEAN_REACH, viewRight + LEAN_REACH, viewTop - LEAN_REACH, viewBottom + LEAN_REACH);
+    for (let k = 0; k < n; k++) {
+      const b = shells[visList[k]];
+      if (!inViewNow(b)) continue;
+      b._depthKey = Math.max(b.y1, b.y1 + b.uy * b.rise);
+      stats.visible++;
+      if (split) { b._splitMass = true; roofs.push(b); } else masses.push(b);
+    }
+  }
+  function project(b) {
+    if (b.frame !== frameCount) { massLean(b.x, b.y, 1, lean); b.ux = lean[0]; b.uy = lean[1]; b.frame = frameCount; }
+    const ux = b.ux, uy = b.uy, zx = ux * b.rise, zy = uy * b.rise, n = b.n, p = b.poly, t = b.top;
+    for (let k = 0; k < n * 2; k += 2) { t[k] = p[k] + zx; t[k + 1] = p[k + 1] + zy; }
+    let m = 0;
+    for (let k = 0; k < n; k++) {
+      // A wall faces the camera when the lean carries its top away from it.
+      const v = b.nrm[k * 2] * ux + b.nrm[k * 2 + 1] * uy < -1e-6;
+      b.vis[k] = v ? 1 : 0;
+      if (v) b.order[m++] = k;
+    }
+    // Far walls first where one can cover another (a concave plan): nearer to
+    // the camera is further against the lean.
+    if (b.concave && m > 1) {
+      const sk = sortKey;
+      for (let i = 0; i < m; i++) {
+        const k = b.order[i], a = k * 2, c = ((k + 1) % n) * 2;
+        sk[i] = -(ux * (p[a] + p[c]) + uy * (p[a + 1] + p[c + 1]));
+      }
+      for (let i = 1; i < m; i++) {
+        const v = b.order[i], kv = sk[i];
+        let j = i - 1;
+        while (j >= 0 && sk[j] > kv) { b.order[j + 1] = b.order[j]; sk[j + 1] = sk[j]; j--; }
+        b.order[j + 1] = v; sk[j + 1] = kv;
+      }
+    }
+    return m;
+  }
+  // Colours follow the sun's cel bands and the daylight term, and are rebuilt
+  // only when either has moved.
+  function colours(b) {
+    const dx = typeof LIGHT_DX === 'number' ? LIGHT_DX : .6, dy = typeof LIGHT_DY === 'number' ? LIGHT_DY : .8;
+    const daylight = typeof sceneLightDaylight === 'function' ? sceneLightDaylight() : 1;
+    const dayK = .90 + Math.max(0, Math.min(1, daylight)) * .10;
+    const key = Math.round(dx * 256) * 1e6 + Math.round(dy * 256) * 1e3 + Math.round(dayK * 64) + (daylight < .48 ? .5 : 0);
+    if (b.colourKey === key) return;
+    b.colourKey = key;
+    for (let band = 0; band < 3; band++) b.wallStyle[band] = tone(b.wall, CEL_WALL[band], dayK);
+    b.roofStyle = tone(b.roofCol, CEL_ROOF[1], dayK);
+    for (let band = 0; band < 3; band++) b.roofStyles[band] = tone(b.roofCol, CEL_ROOF[band], dayK);
+    b.trimStyle = tone(b.trim, CEL_ROOF[2], dayK);
+    b.night = daylight < .48;
+    b.dayK = dayK;
+    b.pats[0] = b.pats[1] = b.pats[2] = undefined;
+    const n = b.n;
+    for (let k = 0; k < n; k++) {
+      const diffuse = Math.max(0, -(b.nrm[k * 2] * dx + b.nrm[k * 2 + 1] * dy)) / 1.34536;
+      b.band[k] = diffuse < .10 ? 0 : diffuse < .36 ? 1 : 2;
+    }
+  }
+
+  // ---- Window patterns ---------------------------------------------------------------
+  // One small tile per wall colour, band, glazing and night: a bay of one
+  // storey with its window. A wall's fill maps the tile along the wall and up
+  // the lean, so every window on it costs nothing more than the wall does.
+  const TILE = 16, tiles = new Map(), patM = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  let patternsOk = null;
+  function tilePattern(ctx, b, band) {
+    // The building's own three, until its colours next change; the shared
+    // table only when one is new.
+    let pat = b.pats[band];
+    if (pat !== undefined) return pat;
+    const key = b.wallStyle[band] + (b.glass ? 'g' : '') + (b.night ? 'n' : '') + b.style[0];
+    pat = tiles.get(key);
+    if (pat !== undefined) { b.pats[band] = pat; return pat; }
+    pat = null;
+    try {
+      if (typeof document !== 'undefined' && document.createElement) {
+        const cv = document.createElement('canvas');
+        cv.width = TILE; cv.height = TILE;
+        const q = cv.getContext('2d');
+        q.fillStyle = b.wallStyle[band]; q.fillRect(0, 0, TILE, TILE);
+        const t = CEL_WALL[band], k = b.dayK || 1;
+        const win = b.night ? [255, 196, 92] : b.winCol;
+        const winStyle = b.night ? 'rgb(255,196,92)' : tone(win, [t[0] * 1.08, 1, 1, 1], k);
+        const frame = tone(b.wall, [t[0] * .72, t[1], t[2], t[3]], k);
+        if (b.style === 'industrial') {
+          q.fillStyle = frame; q.fillRect(0, 2, TILE, 4); q.fillStyle = winStyle; q.fillRect(1, 3, TILE - 2, 2);
+          q.fillStyle = 'rgba(0,0,0,.10)'; for (let x = 0; x < TILE; x += 3) q.fillRect(x, 6, 1, TILE - 6);
+        } else if (b.glass) {
+          q.fillStyle = frame; q.fillRect(0, 3, TILE, 10);
+          q.fillStyle = winStyle; q.fillRect(1, 4, TILE - 2, 8);
+          q.fillStyle = 'rgba(255,255,255,.22)'; q.fillRect(1, 4, TILE - 2, 1);
+        } else {
+          const w0 = b.style === 'residential' ? 5 : 4, w1 = TILE - w0;
+          q.fillStyle = frame; q.fillRect(w0 - 1, 3, w1 - w0 + 2, 10);
+          q.fillStyle = winStyle; q.fillRect(w0, 4, w1 - w0, 8);
+          q.fillStyle = 'rgba(255,255,255,.25)'; q.fillRect(w0, 4, w1 - w0, 1);
+          if (b.style === 'historic_brick') { q.fillStyle = 'rgba(40,20,14,.12)'; for (let y = 1; y < TILE; y += 3) q.fillRect(0, y, TILE, 1); }
+        }
+        pat = ctx.createPattern(cv, 'repeat');
+        if (pat && typeof pat.setTransform !== 'function') pat = null;
+      }
+    } catch (e) { pat = null; }
+    if (tiles.size > 400) tiles.clear();
+    tiles.set(key, pat);
+    b.pats[band] = pat;
+    return pat;
+  }
+
+  // ---- Drawing ---------------------------------------------------------------------------
+  function traceWall(ctx, b, k) {
+    const n = b.n, a = k * 2, c = ((k + 1) % n) * 2, p = b.poly, t = b.top;
+    ctx.moveTo(p[a], p[a + 1]); ctx.lineTo(p[c], p[c + 1]); ctx.lineTo(t[c], t[c + 1]); ctx.lineTo(t[a], t[a + 1]); ctx.closePath();
+  }
+  function fillWall(ctx, b, k, band) {
+    // A wall seen nearly edge-on, or too short to hold a window, is one tone.
+    const n = b.n, a = k * 2, c = ((k + 1) % n) * 2, p = b.poly;
+    const wallPx = Math.hypot(b.ux, b.uy) * b.rise;
+    const pat = wallPx > 9 && b.len[k] > 14 && patternsOk !== false ? tilePattern(ctx, b, band) : null;
+    if (pat) {
+      const lv = Math.max(1, Math.min(b.lv, 12)), storey = b.rise / lv;
+      const dx = (p[c] - p[a]) / b.len[k], dy = (p[c + 1] - p[a + 1]) / b.len[k];
+      const bays = Math.max(1, Math.round(b.len[k] / b.bay)), bay = b.len[k] / bays;
+      patM.a = dx * bay / TILE; patM.b = dy * bay / TILE;
+      patM.c = -b.ux * storey / TILE; patM.d = -b.uy * storey / TILE;
+      patM.e = p[a] + b.ux * b.rise; patM.f = p[a + 1] + b.uy * b.rise;
+      pat.setTransform(patM);
+      ctx.fillStyle = pat; stats.patterned++;
+    } else ctx.fillStyle = b.wallStyle[band];
+    ctx.beginPath(); traceWall(ctx, b, k); ctx.fill();
+    stats.walls++;
+  }
+  function draw(b, part, edge) {
+    if (!b || !b.cityShell || typeof drawingContext === 'undefined' || !drawingContext) return false;
+    const ctx = drawingContext;
+    frameStats();
+    const m = project(b);
+    colours(b);
+    ctx.save();
+    try {
+      ctx.globalAlpha = 1;
+      if (part !== 2 && b.roof !== 'canopy') drawWalls(ctx, b, m);
+      if (part !== 1) drawRoof(ctx, b, edge && part === 2);
+    } finally { ctx.restore(); }
+    if (part !== 2) stats.drawn++;
+    return true;
+  }
+  function drawWalls(ctx, b, m) {
+    const n = b.n, t = b.top;
+    // Silhouette first, one stroke; the fills cover its inner half.
+    ctx.strokeStyle = CEL_INK; ctx.lineJoin = 'bevel'; ctx.lineWidth = 3.4;
+    ctx.beginPath();
+    for (let i = 0; i < m; i++) traceWall(ctx, b, b.order[i]);
+    if (b.roof !== 'gable') tracePoly(ctx, t);
+    ctx.stroke();
+    for (let i = 0; i < m; i++) { const k = b.order[i]; fillWall(ctx, b, k, b.band[k]); }
+    // Corners between showing walls, and the eave over them.
+    ctx.lineWidth = 1.3; ctx.strokeStyle = 'rgba(26,22,38,.78)'; ctx.beginPath();
+    for (let i = 0; i < m; i++) {
+      const k = b.order[i], a = k * 2, c = ((k + 1) % n) * 2, p = b.poly;
+      ctx.moveTo(p[a], p[a + 1]); ctx.lineTo(t[a], t[a + 1]); ctx.lineTo(t[c], t[c + 1]); ctx.lineTo(p[c], p[c + 1]);
+    }
+    ctx.stroke();
+    if (b.feature === 'marquee' && m) drawMarquee(ctx, b, m);
+  }
+  // The Rialto's marquee and blade sign, on its front: the wall facing the
+  // street it was built on (the baker's choice), whenever that wall shows.
+  function drawMarquee(ctx, b, m) {
+    const best = b.front;
+    if (best < 0 || !b.vis[best]) return;
+    const n = b.n, a = best * 2, c = ((best + 1) % n) * 2, p = b.poly, ux = b.ux, uy = b.uy;
+    const ax = p[a], ay = p[a + 1], wx = p[c] - ax, wy = p[c + 1] - ay, nx = b.nrm[a], ny = b.nrm[a + 1];
+    if (!b.marqueeStyle) { const ac = b.accent || [196, 52, 44]; b.marqueeStyle = 'rgb(' + ac[0] + ',' + ac[1] + ',' + ac[2] + ')'; }
+    const z0 = b.rise * .26, z1 = b.rise * .40, zt = b.rise + 12;
+    ctx.fillStyle = b.marqueeStyle; ctx.beginPath();
+    ctx.moveTo(ax + wx * .18 + nx * 2 + ux * z0, ay + wy * .18 + ny * 2 + uy * z0);
+    ctx.lineTo(ax + wx * .82 + nx * 2 + ux * z0, ay + wy * .82 + ny * 2 + uy * z0);
+    ctx.lineTo(ax + wx * .82 + nx * 2 + ux * z1, ay + wy * .82 + ny * 2 + uy * z1);
+    ctx.lineTo(ax + wx * .18 + nx * 2 + ux * z1, ay + wy * .18 + ny * 2 + uy * z1);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgb(255,232,150)'; ctx.lineWidth = 1.6; ctx.setLineDash(DASH_BULBS); ctx.stroke(); ctx.setLineDash(DASH_NONE);
+    // The blade sign, standing off the facade above the marquee.
+    ctx.fillStyle = 'rgb(236,224,196)'; ctx.beginPath();
+    ctx.moveTo(ax + wx * .48 + nx * 3 + ux * z1, ay + wy * .48 + ny * 3 + uy * z1);
+    ctx.lineTo(ax + wx * .52 + nx * 3 + ux * z1, ay + wy * .52 + ny * 3 + uy * z1);
+    ctx.lineTo(ax + wx * .52 + nx * 3 + ux * zt, ay + wy * .52 + ny * 3 + uy * zt);
+    ctx.lineTo(ax + wx * .48 + nx * 3 + ux * zt, ay + wy * .48 + ny * 3 + uy * zt);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.2; ctx.stroke();
+  }
+  const DASH_BULBS = [2, 3], DASH_NONE = [];
+  function drawRoof(ctx, b, edge) {
+    if (b.gable) { drawGable(ctx, b, edge); return; }
+    const t = b.top;
+    if (edge) { ctx.lineJoin = 'bevel'; ctx.lineWidth = 1.3; ctx.strokeStyle = 'rgba(26,22,38,.78)'; ctx.beginPath(); tracePoly(ctx, t); ctx.stroke(); }
+    ctx.fillStyle = b.roofStyle; ctx.beginPath(); tracePoly(ctx, t); ctx.fill();
+    // The parapet: a light rim on the roof's edge.
+    ctx.strokeStyle = b.hero === 'harrahs' && b.feature === 'crown' ? 'rgb(226,184,84)' : b.trimStyle;
+    ctx.lineWidth = b.feature === 'crown' ? 4.5 : 2.6; ctx.stroke();
+    if (b.roof === 'canopy') {
+      // Posts at the corners of a canopy: it stands on legs, not walls.
+      ctx.strokeStyle = 'rgba(60,62,66,.9)'; ctx.lineWidth = 2.2; ctx.beginPath();
+      for (let k = 0; k < b.n * 2; k += 2 * Math.max(1, Math.floor(b.n / 4))) { ctx.moveTo(b.poly[k], b.poly[k + 1]); ctx.lineTo(t[k], t[k + 1]); }
+      ctx.stroke();
+    }
+    stats.roofs++;
+    if (b.boxes) drawBoxes(ctx, b);
+    if (b.feature === 'clocktower') drawClockTower(ctx, b);
+    else if (b.feature === 'grandstand') drawGrandstand(ctx, b);
+  }
+  // Plant rooms: a top and the two sides the lean shows.
+  function drawBoxes(ctx, b) {
+    const q = b.boxes, ux = b.ux, uy = b.uy, z0 = b.rise;
+    ctx.fillStyle = b.wallStyle[0]; ctx.beginPath();
+    for (let i = 0; i < q.length; i += 4) {
+      const x = q[i], y = q[i + 1], h = q[i + 2], z1 = z0 + q[i + 3];
+      // The sides toward the camera: the north face and the one the lean opens.
+      const sx = ux > 0 ? -h : h;
+      ctx.moveTo(x - h + ux * z0, y - h + uy * z0); ctx.lineTo(x + h + ux * z0, y - h + uy * z0);
+      ctx.lineTo(x + h + ux * z1, y - h + uy * z1); ctx.lineTo(x - h + ux * z1, y - h + uy * z1); ctx.closePath();
+      ctx.moveTo(x + sx + ux * z0, y - h + uy * z0); ctx.lineTo(x + sx + ux * z0, y + h + uy * z0);
+      ctx.lineTo(x + sx + ux * z1, y + h + uy * z1); ctx.lineTo(x + sx + ux * z1, y - h + uy * z1); ctx.closePath();
+    }
+    ctx.fill();
+    ctx.fillStyle = b.trimStyle; ctx.strokeStyle = 'rgba(26,22,38,.6)'; ctx.lineWidth = 1; ctx.beginPath();
+    for (let i = 0; i < q.length; i += 4) {
+      const x = q[i], y = q[i + 1], h = q[i + 2], z1 = z0 + q[i + 3];
+      ctx.rect(x - h + ux * z1, y - h + uy * z1, 2 * h, 2 * h);
+    }
+    ctx.fill(); ctx.stroke();
+  }
+  function drawGable(ctx, b, edge) {
+    const G = b.gable, e = G.e, r = G.r, ux = b.ux, uy = b.uy, z = b.rise, zr = z + G.pitch, P = G.proj;
+    for (let i = 0; i < 4; i++) { P[i * 2] = e[i * 2] + ux * z; P[i * 2 + 1] = e[i * 2 + 1] + uy * z; }
+    P[8] = r[0] + ux * zr; P[9] = r[1] + uy * zr; P[10] = r[2] + ux * zr; P[11] = r[3] + uy * zr;
+    const dx = typeof LIGHT_DX === 'number' ? LIGHT_DX : .6, dy = typeof LIGHT_DY === 'number' ? LIGHT_DY : .8;
+    // Each slope's outward normal: across the ridge axis, tipped up by the pitch.
+    const nz = G.hh / Math.hypot(G.hh, G.pitch * 4), nh = Math.sqrt(Math.max(0, 1 - nz * nz));
+    ctx.lineJoin = 'bevel';
+    // Gable ends (the two short walls' triangles), when they face the camera.
+    for (let end = 0; end < 2; end++) {
+      const sgn = end ? 1 : -1, nxw = G.ax * sgn, nyw = G.ay * sgn;
+      if (nxw * ux + nyw * uy >= 0) continue;
+      const i0 = end ? 1 : 0, i1 = end ? 2 : 3, ri = end ? 10 : 8;
+      const dEnd = Math.max(0, -(nxw * dx + nyw * dy)) / 1.34536;
+      ctx.fillStyle = b.wallStyle[dEnd < .10 ? 0 : dEnd < .36 ? 1 : 2];
+      ctx.beginPath(); ctx.moveTo(P[i0 * 2], P[i0 * 2 + 1]); ctx.lineTo(P[i1 * 2], P[i1 * 2 + 1]); ctx.lineTo(P[ri], P[ri + 1]); ctx.closePath();
+      ctx.fill(); ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.6; ctx.stroke();
+    }
+    for (let side = 0; side < 2; side++) {
+      // Side 0 holds eave corners 0,1 (v = -hh); side 1 holds 2,3 (v = +hh).
+      const sv = side ? 1 : -1, nx = -G.ay * sv * nh, ny = G.ax * sv * nh;
+      if (nx * -ux + ny * -uy + nz <= 0) continue;
+      const diffuse = Math.max(0, -nx * dx - ny * dy + nz * .9) / 1.34536;
+      const band = diffuse < .56 ? 0 : diffuse < .74 ? 1 : 2;
+      ctx.fillStyle = b.roofStyles[band];
+      ctx.beginPath();
+      if (!side) { ctx.moveTo(P[0], P[1]); ctx.lineTo(P[2], P[3]); ctx.lineTo(P[10], P[11]); ctx.lineTo(P[8], P[9]); }
+      else { ctx.moveTo(P[4], P[5]); ctx.lineTo(P[6], P[7]); ctx.lineTo(P[8], P[9]); ctx.lineTo(P[10], P[11]); }
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = edge ? 'rgba(26,22,38,.85)' : 'rgba(26,22,38,.6)'; ctx.lineWidth = edge ? 1.6 : 1.1; ctx.stroke();
+    }
+    // The ridge.
+    ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.8; ctx.beginPath(); ctx.moveTo(P[8], P[9]); ctx.lineTo(P[10], P[11]); ctx.stroke();
+    if (b.feature === 'chimneys') {
+      ctx.fillStyle = 'rgb(118,56,44)'; ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1;
+      for (let ci = 0; ci < 2; ci++) {
+        const f = ci ? .72 : .28;
+        const x = r[0] + (r[2] - r[0]) * f, y = r[1] + (r[3] - r[1]) * f, zc = zr + 8;
+        ctx.beginPath(); ctx.rect(x - 5 + ux * zc, y - 5 + uy * zc, 10, 10); ctx.fill(); ctx.stroke();
+      }
+    }
+    stats.roofs++;
+  }
+  // A square tower at one end of the plan, with a clock on its face.
+  function drawClockTower(ctx, b) {
+    if (!b.obb) return;
+    const o = b.obb, cx = o[0], cy = o[1], hw = o[2], hh = o[3], ang = o[4], c = Math.cos(ang), s = Math.sin(ang), ux = b.ux, uy = b.uy;
+    const half = Math.max(12, Math.min(hh * .55, 30)), tx = cx + c * (hw - half - 6), ty = cy + s * (hw - half - 6);
+    const z0 = b.rise, z1 = b.rise + 24;
+    ctx.fillStyle = b.wallStyle[1]; ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(tx - half + ux * z0, ty - half + uy * z0); ctx.lineTo(tx + half + ux * z0, ty - half + uy * z0);
+    ctx.lineTo(tx + half + ux * z1, ty - half + uy * z1); ctx.lineTo(tx - half + ux * z1, ty - half + uy * z1); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = b.roofStyles[2]; ctx.beginPath(); ctx.rect(tx - half + ux * z1, ty - half + uy * z1, 2 * half, 2 * half); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#f4efe2'; ctx.beginPath();
+    ctx.arc(tx + ux * (z0 + 12), ty - half + uy * (z0 + 12) + 1, half * .45, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(tx + ux * (z0 + 12), ty - half + uy * (z0 + 12) + 1);
+    ctx.lineTo(tx + ux * (z0 + 12), ty - half + uy * (z0 + 12) + 1 - half * .32); ctx.stroke();
+  }
+  // Seating rows across a grandstand roof.
+  function drawGrandstand(ctx, b) {
+    if (!b.obb) return;
+    const o = b.obb, cx = o[0], cy = o[1], hw = o[2], hh = o[3], ang = o[4], c = Math.cos(ang), s = Math.sin(ang), zx = b.ux * b.rise, zy = b.uy * b.rise;
+    if (!b.standStyle) { const ac = b.accent || [38, 86, 150]; b.standStyle = 'rgba(' + ac[0] + ',' + ac[1] + ',' + ac[2] + ',.8)'; }
+    ctx.save(); ctx.beginPath(); tracePoly(ctx, b.top); ctx.clip();
+    ctx.strokeStyle = b.standStyle; ctx.lineWidth = 5; ctx.beginPath();
+    for (let v = -hh + 6; v < hh; v += 12) {
+      ctx.moveTo(cx - hw * c - v * s + zx, cy - hw * s + v * c + zy); ctx.lineTo(cx + hw * c - v * s + zx, cy + hw * s + v * c + zy);
+    }
+    ctx.stroke(); ctx.restore();
+  }
+
+  // ---- Shadows ---------------------------------------------------------------------------
+  // Each wall and the roof dropped to the ground along the sun, wound one way
+  // so the nonzero rule unions them; in world space, so it is rebuilt only when
+  // the throw moves a thirty-second of a unit per unit of height.
+  function shadowPath(b, ox, oy) {
+    const qx = Math.round(ox * 32) / 32, qy = Math.round(oy * 32) / 32;
+    if (b.shadowPath && b.shadowOx === qx && b.shadowOy === qy) return b.shadowPath;
+    const path = new Path2D(), p = b.poly, n = b.n, z = b.rise, sx = qx * z, sy = qy * z;
+    // Footprint and roof (positive rings already).
+    path.moveTo(p[0], p[1]); for (let k = 2; k < n * 2; k += 2) path.lineTo(p[k], p[k + 1]); path.closePath();
+    path.moveTo(p[0] + sx, p[1] + sy); for (let k = 2; k < n * 2; k += 2) path.lineTo(p[k] + sx, p[k + 1] + sy); path.closePath();
+    for (let k = 0; k < n; k++) {
+      const a = k * 2, c = ((k + 1) % n) * 2;
+      const ax = p[a], ay = p[a + 1], bx = p[c], by = p[c + 1];
+      // Wound like the rings: a, b, b', a' when that is positive, else reversed.
+      const area = (bx - ax) * (sy) - (by - ay) * (sx);
+      if (Math.abs(area) < .5) continue;
+      if (area < 0) { path.moveTo(ax, ay); path.lineTo(bx, by); path.lineTo(bx + sx, by + sy); path.lineTo(ax + sx, ay + sy); }
+      else { path.moveTo(ax + sx, ay + sy); path.lineTo(bx + sx, by + sy); path.lineTo(bx, by); path.lineTo(ax, ay); }
+      path.closePath();
+    }
+    b.shadowPath = path; b.shadowOx = qx; b.shadowOy = qy; stats.shadowBuilds++;
+    return path;
+  }
+  // Called from drawBiomeShadows(): every shell whose shadow reaches the view.
+  function castShadows(celOn, celK, SD, SL, sr, sg, sb) {
+    if (!ready() || typeof drawingContext === 'undefined') return;
+    frameStats();
+    const dx = typeof LIGHT_DX === 'number' ? LIGHT_DX : .6, dy = typeof LIGHT_DY === 'number' ? LIGHT_DY : .8;
+    const ox = dx * (celOn ? celK : SL * 0.95), oy = dy * (celOn ? celK : SL * 0.95);
+    const celA = Math.min(1, SD * 3.2) * (0.34 + 0.24 * SD);
+    if (celOn && celA <= 0.004) return;
+    const layer = celOn && typeof celShadowLayerOpen === 'function' ? celShadowLayerOpen() : null;
+    const ctx = layer || drawingContext, was = ctx.fillStyle;
+    const reachX = ox * 90, reachY = oy * 90;
+    const L = viewLeft - Math.max(0, reachX) - 60, R = viewRight - Math.min(0, reachX) + 60;
+    const T = viewTop - Math.max(0, reachY) - 60, B = viewBottom - Math.min(0, reachY) + 60;
+    const fixed = !layer && celOn && typeof celShadowStyle === 'function' ? celShadowStyle(celA, viewLeft, viewTop) : null;
+    const count = queryRect(L, R, T, B);
+    {
+      for (let k = 0; k < count; k++) {
+        const b = shells[visList[k]], z = b.rise;
+        const ex0 = Math.min(b.x0, b.x0 + ox * z), ex1 = Math.max(b.x1, b.x1 + ox * z);
+        const ey0 = Math.min(b.y0, b.y0 + oy * z), ey1 = Math.max(b.y1, b.y1 + oy * z);
+        if (ex1 < viewLeft - 20 || ex0 > viewRight + 20 || ey1 < viewTop - 20 || ey0 > viewBottom + 20) continue;
+        const path = shadowPath(b, ox, oy);
+        if (layer) {
+          const c = typeof celShadowRGB === 'function' ? celShadowRGB(b.x, b.y) : null;
+          const key = c ? (c[0] << 16) | (c[1] << 8) | c[2] : 0;
+          if (b.shadowRGB !== key) { b.shadowRGB = key; b.shadowStyle = c ? 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')' : 'rgb(0,0,0)'; }
+          ctx.fillStyle = b.shadowStyle;
+          if (typeof celShadowLayerMark === 'function') celShadowLayerMark(ex0 - 4, ey0 - 4, ex1 + 4, ey1 + 4);
+        } else ctx.fillStyle = fixed || 'rgba(' + (sr | 0) + ',' + (sg | 0) + ',' + (sb | 0) + ',' + (0.45 * SD) + ')';
+        ctx.fill(path);
+        stats.shadows++;
+      }
+    }
+    ctx.fillStyle = was;
+  }
+
+  // ---- GL rig height field -----------------------------------------------------------------
+  function paintHeight(g, wet) {
+    if (!ready()) return;
+    const ctx = g && (g.drawingContext || g);
+    if (!ctx || typeof ctx.fill !== 'function') return;
+    const origin = typeof glRigHeightOrigin === 'function' ? glRigHeightOrigin() : 0;
+    const range = typeof glRigHeightRange === 'function' ? glRigHeightRange() : 200;
+    const gloss = Math.min(255, Math.round((.12 + .26 * (wet || 0)) * 255));
+    const hk = origin * 1e6 + range * 1e3 + gloss;
+    const count = queryRect(viewLeft - LEAN_REACH, viewRight + LEAN_REACH, viewTop - LEAN_REACH, viewBottom + LEAN_REACH);
+    for (let i = 0; i < count; i++) {
+      const b = shells[visList[i]];
+      if (!inViewNow(b)) continue;
+      const m = project(b);
+      if (b.heightKey !== hk) {
+        b.heightKey = hk;
+        b.heightWall = 'rgb(' + Math.max(0, Math.min(255, Math.round((b.rise * .5 - origin) * 255 / range))) + ',' + gloss + ',0)';
+        b.heightRoof = 'rgb(' + Math.max(0, Math.min(255, Math.round((b.rise - origin) * 255 / range))) + ',' + gloss + ',0)';
+      }
+      ctx.fillStyle = b.heightWall;
+      ctx.beginPath(); for (let k = 0; k < m; k++) traceWall(ctx, b, b.order[k]); ctx.fill();
+      ctx.fillStyle = b.heightRoof;
+      ctx.beginPath(); tracePoly(ctx, b.top); ctx.fill();
+      stats.heightDraws++;
+    }
+  }
+
+  // ---- Arrival -----------------------------------------------------------------------------
+  function spawn() { return A ? A.spawn : null; }
+  function bounds() { return A ? A.bounds : null; }
+  function diagnostics() {
+    return Object.assign({ flag: FLAG, ready: ready(), failed: failed ? String(failed.message || failed) : null,
+      asset: A ? { id: A.id, buildings: A.buildings.length, roads: A.roads.length, solids: A.solids.length, props: A.props.length,
+        chunks: grid.cols * grid.rows, attribution: A.attribution } : null }, stats);
+  }
+  function resetStats() { stats.frame = -1; frameStats(); }
+
+  return { preload, load, ready, ownsChunk, chunkContent, paintGround, collectMasses, draw, castShadows, paintHeight,
+    spawn, bounds, diagnostics, resetStats, get flag() { return FLAG; }, get shells() { return shells; } };
+})();
+if (typeof window !== 'undefined') window.CityDistrict = CityDistrict;
