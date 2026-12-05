@@ -86466,8 +86466,10 @@ function standing3DLegs(c,p,motion,cycle,air,coverStance=null) {
       }
     }
     const lift=foot?foot.lift:step.lift*motion;
-    feet.push({side,x,y,lift,bootHeading,pitch:foot?foot.pitch:step.pitch*motion});
+    feet.push({side,x,y,lift,bootHeading,pitch:foot?foot.pitch:step.pitch*motion,ground:0});
   }
+  // Pass 1b: the ground under each boot (TERRAIN IK).
+  if(!coverStance&&air<.5)standing3DGround(c,feet,size,track);
   if(!coverStance) {
     // The hips ride over the planted leg: as a boot falls behind or reaches
     // ahead, they come down just enough to keep that leg nearly straight. This
@@ -86478,7 +86480,7 @@ function standing3DLegs(c,p,motion,cycle,air,coverStance=null) {
     for(const f of feet) {
       if(f.lift>.35*size)continue;
       const hx=p.pelvis.x+axes.y.x*f.side*hipWidth, hy=p.pelvis.y+axes.y.y*f.side*hipWidth;
-      const d=Math.hypot(f.x-hx,f.y-hy), ankleZ=air+1.5*size+f.lift;
+      const d=Math.hypot(f.x-hx,f.y-hy), ankleZ=air+1.5*size+f.lift+f.ground;
       const z=ankleZ+Math.sqrt(Math.max(0,L*L-d*d));
       if(z<p.pelvis.z)p.pelvis=M.point(p.pelvis.x,p.pelvis.y,Math.max(floor,z));
     }
@@ -86487,7 +86489,7 @@ function standing3DLegs(c,p,motion,cycle,air,coverStance=null) {
   for(const f of feet){
     const side=f.side;
     const hip=M.add(p.pelvis,M.mul(axes.y,side*hipWidth));
-    const ankle=M.point(f.x,f.y,air+1.5*size+f.lift);
+    const ankle=M.point(f.x,f.y,air+1.5*size+f.lift+f.ground);
     // Avoid crossing the other foot on a lateral reversal, and limit the reach
     // along the floor so the sole stays down and neither bone stretches.
     const offset=M.sub(ankle,hip);
@@ -86501,7 +86503,7 @@ function standing3DLegs(c,p,motion,cycle,air,coverStance=null) {
     ankle.y=hip.y+k*(axes.x.y*fore+axes.y.y*lateral);
     const pole=M.add(hip,M.add(M.mul(axes.x,thigh),M.mul(axes.y,side*.07*thigh)));
     const knee=M.elbow(hip,ankle,thigh,shin,pole);
-    p.legs.push({hip,knee,ankle,heading:f.bootHeading+side*.075,pitch:f.pitch});
+    p.legs.push({hip,knee,ankle,heading:f.bootHeading+side*.075,pitch:f.pitch+(f.groundPitch||0)});
   }
   if(npc) {
     // The torso stands on the hips: from just below the sockets up to the
@@ -86510,6 +86512,32 @@ function standing3DLegs(c,p,motion,cycle,air,coverStance=null) {
     p.chest=M.point(p.chest.x,p.chest.y,(top+bottom)/2);
     p.torsoLength=(top-bottom)/2;
   }
+}
+
+// TERRAIN IK. The ground under each boot against the lower boot's: that leg
+// stands as it would on flat ground and the higher one folds up to its own
+// step, its sole along the slope. A uniform drop of the whole body would move
+// it a fifth of that on screen (the figure camera's tilt) and nothing else, so
+// the body keeps its height and only the legs answer the ground. Figure units
+// are world units over the render scale. Zero on flat ground.
+const TERRAIN_IK_SPREAD=8;
+function standing3DGround(c,feet,size,track) {
+  if(!BIOME_ACTIVE||typeof groundElev!=='function'||currentLevel===0||currentLevel===8||currentLevel===9)return;
+  const sc=track&&track.scale>.05?track.scale:
+    (typeof elevRenderScale==='function'?elevRenderScale(c.x,c.y,c._canyonZ):1)*(typeof shovelRenderScale==='function'?shovelRenderScale(c):1);
+  if(!(sc>.05))return;
+  const hint=c._canyonZ, base=groundElev(c.x,c.y,hint);
+  let low=Infinity;
+  for(const f of feet){
+    const wx=c.x+f.x*sc, wy=c.y+f.y*sc, e=groundElev(wx,wy,hint);
+    f.groundAbs=(e-base)/sc;
+    if(f.groundAbs<low)low=f.groundAbs;
+    // Positive pitch tilts the toe down; uphill along the boot lifts it.
+    const ch=Math.cos(f.bootHeading),sh=Math.sin(f.bootHeading),st=3.5*sc;
+    const toe=groundElev(wx+ch*st,wy+sh*st,hint),heel=groundElev(wx-ch*st,wy-sh*st,hint);
+    f.groundPitch=Math.max(-.45,Math.min(.45,-Math.atan2((toe-heel)/sc,7)));
+  }
+  for(const f of feet)f.ground=Math.min(TERRAIN_IK_SPREAD*size,Math.max(0,f.groundAbs-low));
 }
 
 // Both the mesh and its leg hit regions sample this pose in actor-relative

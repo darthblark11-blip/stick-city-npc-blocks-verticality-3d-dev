@@ -2076,6 +2076,11 @@ void main() {
    * - Queries real terrain height & toe-to-heel slope for surface-conforming boots
    * - Keeps stride lanes strictly inline with hip sockets (zero crab splay)
    */
+  // TERRAIN IK. How far a boot's ground may stand from the body's, and from
+  // the other boot's, in figure units at size 1 (about half a leg each).
+  const FOOT_GROUND_MAX = 7.0;
+  const FOOT_GROUND_SPREAD = 8.0;
+
   function updatePlayerFootIK(state, opts = {}) {
     const actorX = Number(opts.actorX) || 0;
     const actorY = Number(opts.actorY) || 0;
@@ -2121,14 +2126,18 @@ void main() {
     const baseElev = groundHeightFn ? (Number(groundHeightFn(actorX, actorY)) || 0) : 0;
     const sampleSurface = (wx, wy, heading) => {
       if (!groundHeightFn) return { groundDz: 0, groundPitch: 0 };
-      const e0 = Number(groundHeightFn(wx, wy)) || 0;
-      const groundDz = clamp((e0 - baseElev) * 0.65, -4.5 * size, 4.5 * size);
+      const at = (x, y, fallback) => { const v = Number(groundHeightFn(x, y)); return Number.isFinite(v) ? v : fallback; };
+      const e0 = at(wx, wy, baseElev);
+      // The ground under the boot against the ground under the body, all of
+      // it, in the figure's own units (world over its render scale).
+      const groundDz = clamp((e0 - baseElev) / scale, -FOOT_GROUND_MAX * size, FOOT_GROUND_MAX * size);
       const step = 3.5 * scale;
       const ch = Math.cos(heading), sh = Math.sin(heading);
-      const eToe = Number(groundHeightFn(wx + ch * step, wy + sh * step)) || e0;
-      const eHeel = Number(groundHeightFn(wx - ch * step, wy - sh * step)) || e0;
-      // Positive boot pitch tilts toe down; uphill (eToe > eHeel) tilts toe up (negative pitch)
-      const groundPitch = clamp(-Math.atan2((eToe - eHeel) * 0.65, 7.0), -0.35, 0.35);
+      const eToe = at(wx + ch * step, wy + sh * step, e0);
+      const eHeel = at(wx - ch * step, wy - sh * step, e0);
+      // The sole along the slope: positive boot pitch tilts the toe down, so
+      // uphill (eToe > eHeel) lifts it (negative pitch).
+      const groundPitch = clamp(-Math.atan2((eToe - eHeel) / scale, 2 * 3.5), -0.45, 0.45);
       return { groundDz, groundPitch };
     };
 
@@ -2448,10 +2457,19 @@ void main() {
       });
     }
 
+    // Step 1b (TERRAIN IK): the ground under each boot against the lower
+    // boot's. That leg stands as it would on flat ground; the higher one folds
+    // up to its own step. On flat ground both are zero and nothing changes.
+    const lowGround = Math.min(targets[0].groundDz, targets[1].groundDz);
+    for (const t of targets) {
+      t.groundRel = Math.min(FOOT_GROUND_SPREAD * size, t.groundDz - lowGround);
+      t.ankleZ = air + 1.5 * size + t.groundRel + t.lift;
+    }
+
     // Step 2: C-infinity Smooth Pelvis-Drop IK — gently lowers hips over grounded feet
     // without any square-root vertical cliff or shadow-stuttering jumps.
     const strideSpread = Math.abs(Math.sin(phase));
-    const minGroundDz = Math.min(0, targets[0].groundDz, targets[1].groundDz);
+    const minGroundDz = 0;   // the boots' ground is relative to the lower boot (Step 1b)
     const baseHipZ = (15.2 - 1.5 * gait * motion) * size + minGroundDz;
     const hipDip = strideSpread * (1.15 + 0.65 * gait) * motion * size;
     let targetPelvisZ = baseHipZ - hipDip + air;
@@ -2531,7 +2549,7 @@ void main() {
       const knee = solveTwoBoneIK(hip, ankle, thigh, shin, pole);
 
       // Ground-clearance & athletic hip-ceiling guard: keep rear knee above ground and front recovery knee below torso
-      const minKneeZ = air + 2.0 * size + t.groundDz;
+      const minKneeZ = air + 2.0 * size + t.groundRel;
       const maxKneeZ = pelvisZ + 0.6 * size;
       if (knee.z < minKneeZ) {
         knee.z = minKneeZ;
