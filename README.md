@@ -8,7 +8,12 @@ Contains the complete offline Stick City build (`game.js`, `player3d-refinement.
 3. **Update #3 (`patches/03-3d-npcs.patch`)**: 9 procedural 3D WebGL NPC meshes (`npc_cap_fitted`, `npc_beanie`, `npc_shades`, `npc_bandana_neck`, `npc_chain`, `npc_apron`, `npc_hair_afro`, `npc_hair_braids`, `npc_hair_fade`) and `appendNpcDetailParts()` in `player3d-refinement.js` + `game.js`.
 
 ## Downtown Joliet district (`?city=joliet`)
-Level 1 can be played in a city baked from OpenStreetMap: downtown Joliet, IL. Open the game with `?city=joliet` (for example `http://localhost:3000/?city=joliet`) and start level 1. You arrive on Chicago Street in front of the Rialto Square Theatre. It is free roam for now: Stick City's gates, curtain walls, towers and sector roster are not built in it.
+Level 1 can be played in a city baked from OpenStreetMap: downtown Joliet, IL. Open the game with `?city=joliet` (for example `http://localhost:3000/?city=joliet`) and start level 1. You arrive on Chicago Street in front of the Rialto Square Theatre. It is free roam for now: Stick City's gates, curtain walls, towers, sector roster and NM-0's relay forts are not built in it.
+
+The district is baked at `WORLD_SCALE` 2.0, which is 20 game units per real metre. Downtown's blocks therefore stand larger than Stick City's own buildings.
+- Window bays, roof seams, rails and kerbs are sized in real metres, so they grow with the scale.
+- The game's own cars, benches and lamps keep their size.
+- `?city=joliet&citydetail=0` turns off the small dressing (roof seams, vents, skylights, shingles, house chimneys and shop floors). Use it for A/B checks on slow devices.
 
 - `tools/city/bake-joliet.js` is the offline baker. It uses Node built-ins only, and its scale, rotation and bounding box are constants at the top of the file.
   - The first bake makes one Overpass query and caches it in `tools/city/joliet-osm-raw.json`.

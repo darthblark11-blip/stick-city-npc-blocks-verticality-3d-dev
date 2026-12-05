@@ -32,9 +32,17 @@
 const CityDistrict = (() => {
   'use strict';
   const FLAG = typeof location !== 'undefined' && /[?&]city=joliet\b/.test(location.search || '');
+  // ?citydetail=0 drops the small dressing (roof seams, vents, skylights,
+  // shingles, house chimneys, shop floors): an A/B switch for slow devices.
+  const DETAIL = !(typeof location !== 'undefined' && /[?&]citydetail=0\b/.test(location.search || ''));
   const URL = 'assets/city/joliet-downtown.json';
   let A = null, on = false, failed = null, loading = false;
   let shells = [], stamp = null, frameStamp = 0, visList = null, sortKey = null;
+  // The asset's own scale: UK world units a real metre, and SK how much
+  // bigger than the first bake's 7.5 that is. Details sized in real terms
+  // (window bays, plant rooms, rails, kerbs) grow with it; the game's own
+  // props (cars, benches, lamps) keep the game's size.
+  let UK = 7.5, SK = 1, LEAN_REACH = 176, maxRise = 80, detail = null;
   let grid = null, cells = null;
   // Per-frame counts (the last frame drawn) beside running totals.
   const stats = { frame: -1, shells: 0, visible: 0, drawn: 0, walls: 0, patterned: 0, roofs: 0, shadows: 0, shadowBuilds: 0,
@@ -104,11 +112,26 @@ const CityDistrict = (() => {
   function load(j, force) {
     if (!j || j.format !== 'stick-city/city-district' || j.version !== 1) throw new Error('not a city district asset');
     A = j; grid = j.grid; cells = j.cells;
+    UK = (j.units && j.units.unitsPerRealMeter) || 7.5;
+    SK = (j.units && j.units.detailScale) || UK / 7.5;
     const st = j.styles;
     shells = new Array(j.buildings.length);
     for (let i = 0; i < j.buildings.length; i++) shells[i] = makeShell(i, j.buildings[i], st);
     stamp = new Int32Array(shells.length);
     visList = new Int32Array(shells.length);
+    maxRise = 1;
+    for (const b of shells) {
+      const top = b.rise + (b.gable ? b.gable.pitch : 0) + (b.feature === 'clocktower' ? 24 * SK : 0);
+      if (top > maxRise) maxRise = top;
+    }
+    LEAN_REACH = maxRise * 2.2 + 20;
+    detail = { on: DETAIL, unitsPerMeter: UK, seams: 0, vents: 0, skylights: 0, chimneys: 0, storefronts: 0 };
+    for (const b of shells) {
+      const D = b.roofDetail;
+      if (D) { detail.seams += D.seams ? D.seams.length / 4 : 0; detail.vents += D.vents ? D.vents.length / 3 : 0; detail.skylights += D.sky ? D.sky.length / 4 : 0; }
+      if (b.chimney >= 0) detail.chimneys++;
+      if (b.storefront) detail.storefronts++;
+    }
     let maxN = 4;
     for (const b of shells) if (b.n > maxN) maxN = b.n;
     sortKey = new Float64Array(maxN);
@@ -141,25 +164,31 @@ const CityDistrict = (() => {
       x0, y0, x1, y1, poly, n, nrm, len, rise: d.h, _rise: d.h, lv: d.lv || 1, style, concave: !!d.cc,
       roof: d.rf === 1 ? 'gable' : d.rf === 2 ? 'canopy' : 'flat', obb: d.o, name: d.n || '',
       isHero: !!d.isHero, hero: d.hero || null, feature: d.ft || null, accent: d.ac || null, front: d.fe === undefined ? -1 : d.fe,
-      wall, roofCol: vivid(roofBase, 1.42), winCol: vivid(S.win, 1.3), trim: vivid(S.trim, 1.2), bay: S.bay, glass: S.glass && hash(i, 3) < 0.6,
+      wall, roofCol: vivid(roofBase, 1.42), winCol: vivid(S.win, 1.3), trim: vivid(S.trim, 1.2), bay: S.bay * SK, glass: S.glass && hash(i, 3) < 0.6,
       top: new Float64Array(n * 2), vis: new Uint8Array(n), order: new Int32Array(n), band: new Uint8Array(n),
       ux: 0, uy: 0, frame: -1, _depthKey: 0, _roofEdge: false,
       colourKey: -1, wallStyle: ['', '', ''], roofStyle: '', roofStyles: ['', '', ''], trimStyle: '', pats: [undefined, undefined, undefined],
       shadowPath: null, shadowOx: NaN, shadowOy: NaN, shadowStyle: '', shadowRGB: -1,
       heightKey: '', heightWall: '', heightRoof: '',
-      boxes: null, gable: null,
+      boxes: null, gable: null, roofDetail: null, chimney: -1, storefront: false, awning: null,
+      seamStyle: '', shingleStyles: ['', '', ''], awningStyle: '', shopPats: [undefined, undefined, undefined],
     };
     if (sh.roof === 'gable' && d.o) sh.gable = gableOf(sh);
     if (sh.roof === 'flat') sh.boxes = rooftopBoxes(sh, i);
+    if (DETAIL && sh.roof === 'flat') sh.roofDetail = roofDetailOf(sh, i);
+    if (DETAIL && sh.gable && sh.style === 'residential' && !sh.feature && hash(i, 21) < 0.55) sh.chimney = 0.2 + 0.6 * hash(i, 22);
+    // Shop floors on the commercial streets: display glass under an awning.
+    sh.storefront = DETAIL && (style === 'downtown_midrise' || style === 'historic_brick' || style === 'casino_hotel') && (d.lv || 1) >= 2;
+    if (sh.storefront) sh.awning = AWNINGS[Math.floor(hash(i, 31) * AWNINGS.length)];
     return sh;
   }
   // A ridge along the plan's long axis: eaves at the rise, ridge above it.
   function gableOf(sh) {
     const cx = sh.obb[0], cy = sh.obb[1], ang = sh.obb[4];
     // The eaves stand a little proud of the walls, so the roof reads as one.
-    const hw = sh.obb[2] + 4, hh = sh.obb[3] + 4;
+    const hw = sh.obb[2] + 4 * SK, hh = sh.obb[3] + 4 * SK;
     const c = Math.cos(ang), s = Math.sin(ang);
-    const pitch = Math.max(7, Math.min(24, hh * 0.34));
+    const pitch = Math.max(7 * SK, Math.min(24 * SK, hh * 0.34));
     const P = (u, v) => [cx + u * c - v * s, cy + u * s + v * c];
     const e = [P(-hw, -hh), P(hw, -hh), P(hw, hh), P(-hw, hh)], r = [P(-hw, 0), P(hw, 0)];
     return { e: new Float64Array(e.flat()), r: new Float64Array(r.flat()), pitch, ax: c, ay: s, hh,
@@ -167,16 +196,71 @@ const CityDistrict = (() => {
   }
   // A few plant-room boxes on a big flat roof, inside its outline.
   function rooftopBoxes(sh, i) {
-    const areaUnits = Math.abs(ringArea(sh.poly));
+    const areaUnits = Math.abs(ringArea(sh.poly)) / (SK * SK);
     if (areaUnits < 26000) return null;
     const count = areaUnits > 90000 ? 3 : areaUnits > 50000 ? 2 : 1, out = [];
     for (let k = 0; k < count * 6 && out.length < count * 4; k++) {
       const x = sh.x0 + (0.18 + 0.64 * hash(i, 40 + k)) * (sh.x1 - sh.x0);
       const y = sh.y0 + (0.18 + 0.64 * hash(i, 80 + k)) * (sh.y1 - sh.y0);
-      const half = 10 + 9 * hash(i, 120 + k);
-      if (!inRing(sh.poly, x - half - 6, y - half - 6) || !inRing(sh.poly, x + half + 6, y + half + 6) ||
-          !inRing(sh.poly, x - half - 6, y + half + 6) || !inRing(sh.poly, x + half + 6, y - half - 6)) continue;
-      out.push(x, y, half, 4 + 4 * hash(i, 160 + k));
+      const half = (10 + 9 * hash(i, 120 + k)) * SK, m = 6 * SK;
+      if (!inRing(sh.poly, x - half - m, y - half - m) || !inRing(sh.poly, x + half + m, y + half + m) ||
+          !inRing(sh.poly, x - half - m, y + half + m) || !inRing(sh.poly, x + half + m, y - half - m)) continue;
+      out.push(x, y, half, (4 + 4 * hash(i, 160 + k)) * SK);
+    }
+    return out.length ? new Float64Array(out) : null;
+  }
+  const AWNINGS = [[164, 48, 44], [38, 92, 70], [40, 66, 120], [150, 112, 46], [92, 52, 96], [60, 60, 64]];
+  // Membrane seams, vents and skylights for a flat roof, sized in real metres.
+  function roofDetailOf(sh, i) {
+    const areaM2 = Math.abs(ringArea(sh.poly)) / (UK * UK);
+    if (areaM2 < 60 || !sh.obb) return null;
+    const vents = [], sky = [], m = UK;
+    const nv = Math.min(16, Math.floor(areaM2 / 180));
+    for (let k = 0; k < nv * 4 && vents.length < nv * 3; k++) {
+      const x = sh.x0 + (0.1 + 0.8 * hash(i, 200 + k)) * (sh.x1 - sh.x0);
+      const y = sh.y0 + (0.1 + 0.8 * hash(i, 260 + k)) * (sh.y1 - sh.y0);
+      const h = (0.35 + 0.3 * hash(i, 320 + k)) * UK;
+      if (!inRing(sh.poly, x - h - m, y - h - m) || !inRing(sh.poly, x + h + m, y + h + m) ||
+          !inRing(sh.poly, x - h - m, y + h + m) || !inRing(sh.poly, x + h + m, y - h - m)) continue;
+      vents.push(x, y, h);
+    }
+    if (areaM2 > 1500) {
+      const o = sh.obb, c = Math.cos(o[4]), s = Math.sin(o[4]), n = areaM2 > 4000 ? 2 : 1;
+      for (let k = 0; k < n * 6 && sky.length < n * 4; k++) {
+        const u = (hash(i, 400 + k) - 0.5) * o[2] * 1.2, v = (hash(i, 440 + k) - 0.5) * o[3] * 1.2;
+        const L = (4 + 4 * hash(i, 480 + k)) * UK, W = 0.9 * UK;
+        const cx = o[0] + u * c - v * s, cy = o[1] + u * s + v * c;
+        let ok = true;
+        for (const q of [[-L, -W], [L, -W], [L, W], [-L, W], [0, -W], [0, W]]) {
+          if (!inRing(sh.poly, cx + q[0] * c - q[1] * s, cy + q[0] * s + q[1] * c)) { ok = false; break; }
+        }
+        if (ok) sky.push(cx, cy, L, W);
+      }
+    }
+    const seams = seamSegments(sh.poly, sh.obb, 3.2 * UK);
+    return { seams, vents: vents.length ? new Float64Array(vents) : null, sky: sky.length ? new Float64Array(sky) : null };
+  }
+  // Membrane seams: lines along the plan's long axis every \`gap\`, cut to the
+  // footprint here, once (crossings paired even-odd, so concave plans work), so
+  // drawing them is a translate by the roof's lift and never a clip.
+  function seamSegments(poly, o, gap) {
+    const c = Math.cos(o[4]), s = Math.sin(o[4]), nx = -s, ny = c, out = [], ts = [];
+    const n2 = poly.length;
+    for (let v = -o[3] + gap * .5; v < o[3]; v += gap) {
+      const d = nx * o[0] + ny * o[1] + v;
+      ts.length = 0;
+      for (let i = 0, j = n2 - 2; i < n2; j = i, i += 2) {
+        const f1 = nx * poly[j] + ny * poly[j + 1] - d, f2 = nx * poly[i] + ny * poly[i + 1] - d;
+        if ((f1 > 0) === (f2 > 0)) continue;
+        const k = f1 / (f1 - f2), x = poly[j] + (poly[i] - poly[j]) * k, y = poly[j + 1] + (poly[i + 1] - poly[j + 1]) * k;
+        ts.push((x - o[0]) * c + (y - o[1]) * s);
+      }
+      ts.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < ts.length; k += 2) {
+        if (ts[k + 1] - ts[k] < gap * .25) continue;
+        const px = o[0] + v * nx, py = o[1] + v * ny;
+        out.push(px + ts[k] * c, py + ts[k] * s, px + ts[k + 1] * c, py + ts[k + 1] * s);
+      }
     }
     return out.length ? new Float64Array(out) : null;
   }
@@ -228,7 +312,10 @@ const CityDistrict = (() => {
       if (kind === 'car') cars.push({ x: p.x, y: p.y, w: 90, h: 50, isCar: true, isParkingCar: true,
         col: CAR_COLS[(p.t || 0) % CAR_COLS.length].slice(), angle: p.a || 0, hp: 100 });
       else if (kind === 'lamp') solid.push({ x: p.x, y: p.y, w: 16, h: 16, isStreetLight: true });
-      else if (kind === 'tree') decor.push({ t: 'TREE', x: p.x, y: p.y, s: 0.9 + 0.35 * r, r: r * Math.PI * 2, c: hash(id, 9) });
+      // Street and park trees grow with the city, short of real size: a real
+      // crown would bury the street under it at this camera.
+      else if (kind === 'tree') decor.push({ t: 'TREE', x: p.x, y: p.y, s: (0.9 + 0.35 * r) * Math.max(1, Math.min(2.2, SK * 0.6)),
+        r: r * Math.PI * 2, c: hash(id, 9) });
       else if (kind === 'dumpster') solid.push({ x: p.x, y: p.y, w: 40, h: 25, isDumpster: true, angle: p.a || 0 });
       else if (kind === 'bench') solid.push({ x: p.x, y: p.y, w: 84, h: 26, isBiomeProp: true, propType: 'BENCH', angle: (p.a || 0) + Math.PI / 2 });
       else if (kind === 'planter') solid.push({ x: p.x, y: p.y, w: 70, h: 70, isBiomeProp: true, propType: 'PLANTER', tint: r });
@@ -289,13 +376,13 @@ const CityDistrict = (() => {
       ctx.fillStyle = rgb(GROUND[kind] || GROUND.base);
       ctx.beginPath(); tracePoly(ctx, a.p); ctx.fill();
       if (kind === 'parking') {
-        if (a.t !== 2) hatch(ctx, a.p, a.o, 62, 2.2, 'rgba(232,228,214,.75)', false);
-        else hatch(ctx, a.p, a.o, 46, 1.6, 'rgba(120,110,96,.45)', true);
+        if (a.t !== 2) hatch(ctx, a.p, a.o, Math.max(62, 2.6 * UK), 2.2 * Math.sqrt(SK), 'rgba(232,228,214,.75)', false);
+        else hatch(ctx, a.p, a.o, 46 * SK * .6, 1.6 * Math.sqrt(SK), 'rgba(120,110,96,.45)', true);
         ctx.strokeStyle = 'rgba(54,56,60,.9)'; ctx.lineWidth = 4; ctx.beginPath(); tracePoly(ctx, a.p); ctx.stroke();
       } else if (kind === 'plaza' || kind === 'platform') {
-        hatch(ctx, a.p, a.o, 40, 1.4, 'rgba(120,112,100,.35)', true);
+        hatch(ctx, a.p, a.o, 40 * Math.max(1, SK * .6), 1.4 * Math.sqrt(SK), 'rgba(120,112,100,.35)', true);
       } else if (kind === 'pitch' || kind === 'stadium') {
-        hatch(ctx, a.p, a.o, 34, 10, 'rgba(255,255,255,.06)', false);
+        hatch(ctx, a.p, a.o, 34 * SK, 10 * SK, 'rgba(255,255,255,.06)', false);
         if (a.sp && /baseball|softball/.test(a.sp) && a.o) {
           // The infield: a dirt diamond and its bases.
           const [px, py, hw, hh, ang] = a.o, r = Math.min(hw, hh) * 0.42;
@@ -303,7 +390,8 @@ const CityDistrict = (() => {
           ctx.fillStyle = 'rgb(178,132,92)'; ctx.fillRect(-r, -r, 2 * r, 2 * r);
           ctx.fillStyle = 'rgb(96,152,76)'; ctx.fillRect(-r * .72, -r * .72, r * 1.44, r * 1.44);
           ctx.fillStyle = '#f2f0ea';
-          for (const [bx, by] of [[-r, -r], [r, -r], [r, r], [-r, r]]) ctx.fillRect(bx - 4, by - 4, 8, 8);
+          const bs = 4 * Math.sqrt(SK);
+          for (const [bx, by] of [[-r, -r], [r, -r], [r, r], [-r, r]]) ctx.fillRect(bx - bs, by - bs, 2 * bs, 2 * bs);
           ctx.restore();
         } else {
           ctx.strokeStyle = 'rgba(244,244,236,.8)'; ctx.lineWidth = 3; ctx.beginPath(); tracePoly(ctx, a.p); ctx.stroke();
@@ -315,15 +403,15 @@ const CityDistrict = (() => {
       ctx.beginPath();
       for (const id of c.w) { const w = A.water[id]; tracePoly(ctx, w.p); if (w.i) for (const r of w.i) tracePoly(ctx, r); }
       ctx.fillStyle = 'rgb(66,112,140)'; ctx.fill('evenodd');
-      ctx.strokeStyle = 'rgb(150,148,138)'; ctx.lineWidth = 10; ctx.stroke();
-      ctx.strokeStyle = 'rgba(40,66,84,.8)'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.strokeStyle = 'rgb(150,148,138)'; ctx.lineWidth = 1.3 * UK; ctx.stroke();
+      ctx.strokeStyle = 'rgba(40,66,84,.8)'; ctx.lineWidth = 0.4 * UK; ctx.stroke();
     }
     // Bridge decks over the water: concrete with dark parapets.
     if (c.d) for (const id of c.d) {
       const d = A.decks[id];
       ctx.beginPath();
       if (d.k === 3) { tracePoly(ctx, d.p); ctx.fillStyle = 'rgb(138,138,134)'; ctx.fill(); ctx.strokeStyle = 'rgb(58,58,62)'; ctx.lineWidth = 5; ctx.stroke(); }
-      else { traceLine(ctx, d.p); ctx.strokeStyle = 'rgb(58,58,62)'; ctx.lineWidth = d.w + 6; ctx.stroke();
+      else { traceLine(ctx, d.p); ctx.strokeStyle = 'rgb(58,58,62)'; ctx.lineWidth = d.w + 0.8 * UK; ctx.stroke();
              ctx.strokeStyle = 'rgb(140,140,136)'; ctx.lineWidth = d.w; ctx.stroke(); }
     }
     // Roads: kerbs and sidewalks, then asphalt, then paint -- each pass over
@@ -333,7 +421,7 @@ const CityDistrict = (() => {
     for (const id of roads) {
       const r = A.roads[id], cls = A.roadClasses[r.c];
       if (FOOT.has(cls) || cls === 'aisle' || cls === 'driveway' || cls === 'alley' || cls === 'service') continue;
-      ctx.lineWidth = r.w + 40; ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
+      ctx.lineWidth = r.w + 5 * UK; ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
     }
     for (const id of roads) {
       const r = A.roads[id], cls = A.roadClasses[r.c];
@@ -347,10 +435,10 @@ const CityDistrict = (() => {
       if (FOOT.has(cls)) continue;
       ctx.lineWidth = r.w; ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
     }
-    ctx.strokeStyle = rgb(pal.mark); ctx.lineWidth = 3; ctx.setLineDash([22, 18]);
+    ctx.strokeStyle = rgb(pal.mark); ctx.lineWidth = 3 * Math.sqrt(SK); ctx.setLineDash([22 * SK, 18 * SK]);
     for (const id of roads) {
       const r = A.roads[id];
-      if (!MARKED.has(A.roadClasses[r.c]) || r.w < 80) continue;
+      if (!MARKED.has(A.roadClasses[r.c]) || r.w < 10.5 * UK) continue;
       ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
     }
     ctx.setLineDash([]);
@@ -358,17 +446,18 @@ const CityDistrict = (() => {
     if (c.l) {
       for (const pass of [0, 1, 2, 3]) for (const id of c.l) {
         const r = A.rails[id];
-        if (pass === 0) { ctx.strokeStyle = r.k ? 'rgb(128,118,104)' : 'rgb(132,124,114)'; ctx.lineWidth = 30; }
-        else if (pass === 1) { ctx.strokeStyle = 'rgb(86,70,56)'; ctx.lineWidth = 22; ctx.setLineDash([4, 6]); }
-        else if (pass === 2) { if (r.k) continue; ctx.strokeStyle = 'rgb(64,66,70)'; ctx.lineWidth = 14; ctx.setLineDash([]); }
-        else { if (r.k) continue; ctx.strokeStyle = 'rgb(118,106,92)'; ctx.lineWidth = 10; }
+        // Ballast, sleepers, and the two rails (1.9 m apart outside, 1.35 m in).
+        if (pass === 0) { ctx.strokeStyle = r.k ? 'rgb(128,118,104)' : 'rgb(132,124,114)'; ctx.lineWidth = 4 * UK; }
+        else if (pass === 1) { ctx.strokeStyle = 'rgb(86,70,56)'; ctx.lineWidth = 2.9 * UK; ctx.setLineDash([.55 * UK, .8 * UK]); }
+        else if (pass === 2) { if (r.k) continue; ctx.strokeStyle = 'rgb(64,66,70)'; ctx.lineWidth = 1.9 * UK; ctx.setLineDash([]); }
+        else { if (r.k) continue; ctx.strokeStyle = 'rgb(118,106,92)'; ctx.lineWidth = 1.35 * UK; }
         ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
       }
       ctx.setLineDash([]);
     }
     // Chain-link round the fenced lots (their posts are solid pieces).
     if (c.p) {
-      ctx.strokeStyle = 'rgba(70,74,78,.9)'; ctx.lineWidth = 2.4; ctx.beginPath();
+      ctx.strokeStyle = 'rgba(70,74,78,.9)'; ctx.lineWidth = 2.4 * Math.sqrt(SK); ctx.beginPath();
       for (const id of c.p) {
         const p = A.props[id];
         if (A.propKinds[p.k] !== 'fence') continue;
@@ -408,11 +497,10 @@ const CityDistrict = (() => {
     }
     return count;
   }
-  const LEAN_REACH = 80 * 2.2;
   // Lean this frame, and whether the leaned solid reaches the view.
   function inViewNow(b) {
     massLean(b.x, b.y, 1, lean);
-    const ux = lean[0], uy = lean[1], z = b.rise + (b.gable ? b.gable.pitch : 0) + (b.feature === 'clocktower' ? 24 : 0);
+    const ux = lean[0], uy = lean[1], z = b.rise + (b.gable ? b.gable.pitch : 0) + (b.feature === 'clocktower' ? 24 * SK : 0);
     b.ux = ux; b.uy = uy; b.frame = frameCount;
     const ex0 = Math.min(b.x0, b.x0 + ux * z), ex1 = Math.max(b.x1, b.x1 + ux * z);
     const ey0 = Math.min(b.y0, b.y0 + uy * z), ey1 = Math.max(b.y1, b.y1 + uy * z);
@@ -471,6 +559,11 @@ const CityDistrict = (() => {
     b.roofStyle = tone(b.roofCol, CEL_ROOF[1], dayK);
     for (let band = 0; band < 3; band++) b.roofStyles[band] = tone(b.roofCol, CEL_ROOF[band], dayK);
     b.trimStyle = tone(b.trim, CEL_ROOF[2], dayK);
+    b.seamStyle = tone(b.roofCol, [CEL_ROOF[1][0] * .80, CEL_ROOF[1][1], CEL_ROOF[1][2], CEL_ROOF[1][3]], dayK);
+    for (let band = 0; band < 3; band++)
+      b.shingleStyles[band] = tone(b.roofCol, [CEL_ROOF[band][0] * .78, CEL_ROOF[band][1], CEL_ROOF[band][2], CEL_ROOF[band][3]], dayK);
+    if (b.awning) b.awningStyle = tone(b.awning, CEL_WALL[2], dayK);
+    b.shopPats[0] = b.shopPats[1] = b.shopPats[2] = undefined;
     b.night = daylight < .48;
     b.dayK = dayK;
     b.pats[0] = b.pats[1] = b.pats[2] = undefined;
@@ -530,6 +623,54 @@ const CityDistrict = (() => {
     return pat;
   }
 
+  // The shop floor's tile: a sign band, display glass split by a mullion, a
+  // kerb rail; lit warm after dark.
+  function shopPattern(ctx, b, band) {
+    let pat = b.shopPats[band];
+    if (pat !== undefined) return pat;
+    const key = 'shop' + b.wallStyle[band] + '|' + b.winCol + (b.night ? 'n' : '');
+    pat = tiles.get(key);
+    if (pat === undefined) {
+      pat = null;
+      try {
+        if (typeof document !== 'undefined' && document.createElement) {
+          const cv = document.createElement('canvas');
+          cv.width = TILE; cv.height = TILE;
+          const q = cv.getContext('2d'), t = CEL_WALL[band], k = b.dayK || 1;
+          q.fillStyle = tone(b.wall, [t[0] * .55, t[1], t[2], t[3]], k); q.fillRect(0, 0, TILE, TILE);
+          q.fillStyle = b.night ? 'rgb(255,214,140)' : tone(b.winCol, [t[0] * 1.25, 1, 1, 1], k);
+          q.fillRect(1, 4, TILE - 2, 10);
+          q.fillStyle = 'rgba(255,255,255,.28)'; q.fillRect(1, 4, TILE - 2, 1);
+          q.fillStyle = tone(b.wall, [t[0] * .4, t[1], t[2], t[3]], k); q.fillRect(7, 4, 2, 10); q.fillRect(0, 14, TILE, 2);
+          pat = ctx.createPattern(cv, 'repeat');
+          if (pat && typeof pat.setTransform !== 'function') pat = null;
+        }
+      } catch (e) { pat = null; }
+      tiles.set(key, pat);
+    }
+    b.shopPats[band] = pat;
+    return pat;
+  }
+  // The ground storey of a commercial wall, and its awning.
+  function drawStorefront(ctx, b, k, band) {
+    const n = b.n, a = k * 2, c = ((k + 1) % n) * 2, p = b.poly;
+    const lv = Math.max(1, Math.min(b.lv, 12)), sx = b.ux * b.rise / lv, sy = b.uy * b.rise / lv;
+    if (Math.hypot(sx, sy) < 3) return;
+    const pat = patternsOk !== false ? shopPattern(ctx, b, band) : null;
+    if (pat) {
+      const dx = (p[c] - p[a]) / b.len[k], dy = (p[c + 1] - p[a + 1]) / b.len[k];
+      const bays = Math.max(1, Math.round(b.len[k] / (b.bay * 1.6))), bay = b.len[k] / bays;
+      patM.a = dx * bay / TILE; patM.b = dy * bay / TILE; patM.c = -sx / TILE; patM.d = -sy / TILE;
+      patM.e = p[a] + sx; patM.f = p[a + 1] + sy;
+      pat.setTransform(patM); ctx.fillStyle = pat;
+    } else ctx.fillStyle = b.wallStyle[0];
+    ctx.beginPath(); ctx.moveTo(p[a], p[a + 1]); ctx.lineTo(p[c], p[c + 1]);
+    ctx.lineTo(p[c] + sx, p[c + 1] + sy); ctx.lineTo(p[a] + sx, p[a + 1] + sy); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = b.awningStyle; ctx.beginPath();
+    ctx.moveTo(p[a] + sx * .84, p[a + 1] + sy * .84); ctx.lineTo(p[c] + sx * .84, p[c + 1] + sy * .84);
+    ctx.lineTo(p[c] + sx, p[c + 1] + sy); ctx.lineTo(p[a] + sx, p[a + 1] + sy); ctx.closePath(); ctx.fill();
+  }
+
   // ---- Drawing ---------------------------------------------------------------------------
   function traceWall(ctx, b, k) {
     const n = b.n, a = k * 2, c = ((k + 1) % n) * 2, p = b.poly, t = b.top;
@@ -576,7 +717,11 @@ const CityDistrict = (() => {
     for (let i = 0; i < m; i++) traceWall(ctx, b, b.order[i]);
     if (b.roof !== 'gable') tracePoly(ctx, t);
     ctx.stroke();
-    for (let i = 0; i < m; i++) { const k = b.order[i]; fillWall(ctx, b, k, b.band[k]); }
+    for (let i = 0; i < m; i++) {
+      const k = b.order[i];
+      fillWall(ctx, b, k, b.band[k]);
+      if (b.storefront && b.len[k] > 4 * UK) drawStorefront(ctx, b, k, b.band[k]);
+    }
     // Corners between showing walls, and the eave over them.
     ctx.lineWidth = 1.3; ctx.strokeStyle = 'rgba(26,22,38,.78)'; ctx.beginPath();
     for (let i = 0; i < m; i++) {
@@ -594,20 +739,20 @@ const CityDistrict = (() => {
     const n = b.n, a = best * 2, c = ((best + 1) % n) * 2, p = b.poly, ux = b.ux, uy = b.uy;
     const ax = p[a], ay = p[a + 1], wx = p[c] - ax, wy = p[c + 1] - ay, nx = b.nrm[a], ny = b.nrm[a + 1];
     if (!b.marqueeStyle) { const ac = b.accent || [196, 52, 44]; b.marqueeStyle = 'rgb(' + ac[0] + ',' + ac[1] + ',' + ac[2] + ')'; }
-    const z0 = b.rise * .26, z1 = b.rise * .40, zt = b.rise + 12;
+    const z0 = b.rise * .26, z1 = b.rise * .40, zt = b.rise + 12 * SK, o2 = 2 * SK, o3 = 3 * SK;
     ctx.fillStyle = b.marqueeStyle; ctx.beginPath();
-    ctx.moveTo(ax + wx * .18 + nx * 2 + ux * z0, ay + wy * .18 + ny * 2 + uy * z0);
-    ctx.lineTo(ax + wx * .82 + nx * 2 + ux * z0, ay + wy * .82 + ny * 2 + uy * z0);
-    ctx.lineTo(ax + wx * .82 + nx * 2 + ux * z1, ay + wy * .82 + ny * 2 + uy * z1);
-    ctx.lineTo(ax + wx * .18 + nx * 2 + ux * z1, ay + wy * .18 + ny * 2 + uy * z1);
+    ctx.moveTo(ax + wx * .18 + nx * o2 + ux * z0, ay + wy * .18 + ny * o2 + uy * z0);
+    ctx.lineTo(ax + wx * .82 + nx * o2 + ux * z0, ay + wy * .82 + ny * o2 + uy * z0);
+    ctx.lineTo(ax + wx * .82 + nx * o2 + ux * z1, ay + wy * .82 + ny * o2 + uy * z1);
+    ctx.lineTo(ax + wx * .18 + nx * o2 + ux * z1, ay + wy * .18 + ny * o2 + uy * z1);
     ctx.closePath(); ctx.fill();
     ctx.strokeStyle = 'rgb(255,232,150)'; ctx.lineWidth = 1.6; ctx.setLineDash(DASH_BULBS); ctx.stroke(); ctx.setLineDash(DASH_NONE);
     // The blade sign, standing off the facade above the marquee.
     ctx.fillStyle = 'rgb(236,224,196)'; ctx.beginPath();
-    ctx.moveTo(ax + wx * .48 + nx * 3 + ux * z1, ay + wy * .48 + ny * 3 + uy * z1);
-    ctx.lineTo(ax + wx * .52 + nx * 3 + ux * z1, ay + wy * .52 + ny * 3 + uy * z1);
-    ctx.lineTo(ax + wx * .52 + nx * 3 + ux * zt, ay + wy * .52 + ny * 3 + uy * zt);
-    ctx.lineTo(ax + wx * .48 + nx * 3 + ux * zt, ay + wy * .48 + ny * 3 + uy * zt);
+    ctx.moveTo(ax + wx * .48 + nx * o3 + ux * z1, ay + wy * .48 + ny * o3 + uy * z1);
+    ctx.lineTo(ax + wx * .52 + nx * o3 + ux * z1, ay + wy * .52 + ny * o3 + uy * z1);
+    ctx.lineTo(ax + wx * .52 + nx * o3 + ux * zt, ay + wy * .52 + ny * o3 + uy * zt);
+    ctx.lineTo(ax + wx * .48 + nx * o3 + ux * zt, ay + wy * .48 + ny * o3 + uy * zt);
     ctx.closePath(); ctx.fill();
     ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.2; ctx.stroke();
   }
@@ -617,9 +762,39 @@ const CityDistrict = (() => {
     const t = b.top;
     if (edge) { ctx.lineJoin = 'bevel'; ctx.lineWidth = 1.3; ctx.strokeStyle = 'rgba(26,22,38,.78)'; ctx.beginPath(); tracePoly(ctx, t); ctx.stroke(); }
     ctx.fillStyle = b.roofStyle; ctx.beginPath(); tracePoly(ctx, t); ctx.fill();
-    // The parapet: a light rim on the roof's edge.
+    const D = b.roofDetail;
+    if (D) {
+      // Membrane seams and skylights, laid at load inside the footprint and
+      // lifted with the roof.
+      const zx = b.ux * b.rise, zy = b.uy * b.rise;
+      if (D.seams) {
+        const g = D.seams;
+        ctx.strokeStyle = b.seamStyle; ctx.lineWidth = Math.max(1, .1 * UK); ctx.beginPath();
+        for (let k = 0; k < g.length; k += 4) { ctx.moveTo(g[k] + zx, g[k + 1] + zy); ctx.lineTo(g[k + 2] + zx, g[k + 3] + zy); }
+        ctx.stroke();
+      }
+      if (D.sky) {
+        const o = b.obb, c = Math.cos(o[4]), s = Math.sin(o[4]);
+        ctx.fillStyle = b.night ? 'rgba(255,214,140,.9)' : 'rgba(150,196,210,.9)'; ctx.strokeStyle = 'rgba(26,22,38,.7)';
+        ctx.lineWidth = Math.max(1, .1 * UK); ctx.beginPath();
+        for (let k = 0; k < D.sky.length; k += 4) {
+          const x = D.sky[k] + zx, y = D.sky[k + 1] + zy, L = D.sky[k + 2], W = D.sky[k + 3];
+          ctx.moveTo(x - L * c + W * s, y - L * s - W * c); ctx.lineTo(x + L * c + W * s, y + L * s - W * c);
+          ctx.lineTo(x + L * c - W * s, y + L * s + W * c); ctx.lineTo(x - L * c - W * s, y - L * s + W * c); ctx.closePath();
+        }
+        ctx.fill(); ctx.stroke();
+      }
+      ctx.beginPath(); tracePoly(ctx, t);
+    }
+    // The parapet: a light rim, about a foot thick, on the roof's edge.
     ctx.strokeStyle = b.hero === 'harrahs' && b.feature === 'crown' ? 'rgb(226,184,84)' : b.trimStyle;
-    ctx.lineWidth = b.feature === 'crown' ? 4.5 : 2.6; ctx.stroke();
+    ctx.lineWidth = b.feature === 'crown' ? Math.max(4.5, .45 * UK) : Math.max(2.6, .3 * UK); ctx.stroke();
+    if (D && D.vents) {
+      const zx = b.ux * b.rise, zy = b.uy * b.rise, v = D.vents;
+      ctx.fillStyle = 'rgba(52,54,58,.92)'; ctx.beginPath();
+      for (let k = 0; k < v.length; k += 3) ctx.rect(v[k] - v[k + 2] + zx, v[k + 1] - v[k + 2] + zy, 2 * v[k + 2], 2 * v[k + 2]);
+      ctx.fill();
+    }
     if (b.roof === 'canopy') {
       // Posts at the corners of a canopy: it stands on legs, not walls.
       ctx.strokeStyle = 'rgba(60,62,66,.9)'; ctx.lineWidth = 2.2; ctx.beginPath();
@@ -681,16 +856,40 @@ const CityDistrict = (() => {
       if (!side) { ctx.moveTo(P[0], P[1]); ctx.lineTo(P[2], P[3]); ctx.lineTo(P[10], P[11]); ctx.lineTo(P[8], P[9]); }
       else { ctx.moveTo(P[4], P[5]); ctx.lineTo(P[6], P[7]); ctx.lineTo(P[8], P[9]); ctx.lineTo(P[10], P[11]); }
       ctx.closePath(); ctx.fill();
+      if (DETAIL) {
+        // Shingle courses, parallel to the ridge: each runs between the slope's
+        // two gable edges at the same fraction, so it never leaves the slope.
+        const courses = Math.max(3, Math.min(14, Math.round(G.hh / (0.75 * UK))));
+        const e0 = side ? 4 : 0, e1 = side ? 6 : 2, r0 = side ? 10 : 8, r1 = side ? 8 : 10;
+        ctx.strokeStyle = b.shingleStyles[band]; ctx.lineWidth = Math.max(1, .12 * UK); ctx.beginPath();
+        for (let q = 1; q < courses; q++) {
+          const f = q / courses;
+          ctx.moveTo(P[e0] + (P[r0] - P[e0]) * f, P[e0 + 1] + (P[r0 + 1] - P[e0 + 1]) * f);
+          ctx.lineTo(P[e1] + (P[r1] - P[e1]) * f, P[e1 + 1] + (P[r1 + 1] - P[e1 + 1]) * f);
+        }
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      if (!side) { ctx.moveTo(P[0], P[1]); ctx.lineTo(P[2], P[3]); ctx.lineTo(P[10], P[11]); ctx.lineTo(P[8], P[9]); }
+      else { ctx.moveTo(P[4], P[5]); ctx.lineTo(P[6], P[7]); ctx.lineTo(P[8], P[9]); ctx.lineTo(P[10], P[11]); }
+      ctx.closePath();
       ctx.strokeStyle = edge ? 'rgba(26,22,38,.85)' : 'rgba(26,22,38,.6)'; ctx.lineWidth = edge ? 1.6 : 1.1; ctx.stroke();
     }
     // The ridge.
     ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.8; ctx.beginPath(); ctx.moveTo(P[8], P[9]); ctx.lineTo(P[10], P[11]); ctx.stroke();
+    if (b.chimney >= 0) {
+      // A house's chimney, just off its ridge.
+      const f = b.chimney, h5 = .45 * UK, zc = zr + .4 * UK;
+      const x = r[0] + (r[2] - r[0]) * f - G.ay * G.hh * .3, y = r[1] + (r[3] - r[1]) * f + G.ax * G.hh * .3;
+      ctx.fillStyle = 'rgb(126,64,50)'; ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.rect(x - h5 + ux * zc, y - h5 + uy * zc, 2 * h5, 2 * h5); ctx.fill(); ctx.stroke();
+    }
     if (b.feature === 'chimneys') {
       ctx.fillStyle = 'rgb(118,56,44)'; ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1;
       for (let ci = 0; ci < 2; ci++) {
         const f = ci ? .72 : .28;
-        const x = r[0] + (r[2] - r[0]) * f, y = r[1] + (r[3] - r[1]) * f, zc = zr + 8;
-        ctx.beginPath(); ctx.rect(x - 5 + ux * zc, y - 5 + uy * zc, 10, 10); ctx.fill(); ctx.stroke();
+        const x = r[0] + (r[2] - r[0]) * f, y = r[1] + (r[3] - r[1]) * f, zc = zr + 8 * SK, h5 = 5 * SK;
+        ctx.beginPath(); ctx.rect(x - h5 + ux * zc, y - h5 + uy * zc, 2 * h5, 2 * h5); ctx.fill(); ctx.stroke();
       }
     }
     stats.roofs++;
@@ -699,8 +898,8 @@ const CityDistrict = (() => {
   function drawClockTower(ctx, b) {
     if (!b.obb) return;
     const o = b.obb, cx = o[0], cy = o[1], hw = o[2], hh = o[3], ang = o[4], c = Math.cos(ang), s = Math.sin(ang), ux = b.ux, uy = b.uy;
-    const half = Math.max(12, Math.min(hh * .55, 30)), tx = cx + c * (hw - half - 6), ty = cy + s * (hw - half - 6);
-    const z0 = b.rise, z1 = b.rise + 24;
+    const half = Math.max(12 * SK, Math.min(hh * .55, 30 * SK)), tx = cx + c * (hw - half - 6 * SK), ty = cy + s * (hw - half - 6 * SK);
+    const z0 = b.rise, z1 = b.rise + 24 * SK;
     ctx.fillStyle = b.wallStyle[1]; ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.moveTo(tx - half + ux * z0, ty - half + uy * z0); ctx.lineTo(tx + half + ux * z0, ty - half + uy * z0);
@@ -708,9 +907,10 @@ const CityDistrict = (() => {
     ctx.fill(); ctx.stroke();
     ctx.fillStyle = b.roofStyles[2]; ctx.beginPath(); ctx.rect(tx - half + ux * z1, ty - half + uy * z1, 2 * half, 2 * half); ctx.fill(); ctx.stroke();
     ctx.fillStyle = '#f4efe2'; ctx.beginPath();
-    ctx.arc(tx + ux * (z0 + 12), ty - half + uy * (z0 + 12) + 1, half * .45, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(tx + ux * (z0 + 12), ty - half + uy * (z0 + 12) + 1);
-    ctx.lineTo(tx + ux * (z0 + 12), ty - half + uy * (z0 + 12) + 1 - half * .32); ctx.stroke();
+    const zc = z0 + 12 * SK;
+    ctx.arc(tx + ux * zc, ty - half + uy * zc + 1, half * .45, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(tx + ux * zc, ty - half + uy * zc + 1);
+    ctx.lineTo(tx + ux * zc, ty - half + uy * zc + 1 - half * .32); ctx.stroke();
   }
   // Seating rows across a grandstand roof.
   function drawGrandstand(ctx, b) {
@@ -718,8 +918,8 @@ const CityDistrict = (() => {
     const o = b.obb, cx = o[0], cy = o[1], hw = o[2], hh = o[3], ang = o[4], c = Math.cos(ang), s = Math.sin(ang), zx = b.ux * b.rise, zy = b.uy * b.rise;
     if (!b.standStyle) { const ac = b.accent || [38, 86, 150]; b.standStyle = 'rgba(' + ac[0] + ',' + ac[1] + ',' + ac[2] + ',.8)'; }
     ctx.save(); ctx.beginPath(); tracePoly(ctx, b.top); ctx.clip();
-    ctx.strokeStyle = b.standStyle; ctx.lineWidth = 5; ctx.beginPath();
-    for (let v = -hh + 6; v < hh; v += 12) {
+    ctx.strokeStyle = b.standStyle; ctx.lineWidth = 5 * SK; ctx.beginPath();
+    for (let v = -hh + 6 * SK; v < hh; v += 12 * SK) {
       ctx.moveTo(cx - hw * c - v * s + zx, cy - hw * s + v * c + zy); ctx.lineTo(cx + hw * c - v * s + zx, cy + hw * s + v * c + zy);
     }
     ctx.stroke(); ctx.restore();
@@ -759,7 +959,7 @@ const CityDistrict = (() => {
     if (celOn && celA <= 0.004) return;
     const layer = celOn && typeof celShadowLayerOpen === 'function' ? celShadowLayerOpen() : null;
     const ctx = layer || drawingContext, was = ctx.fillStyle;
-    const reachX = ox * 90, reachY = oy * 90;
+    const reachX = ox * maxRise, reachY = oy * maxRise;
     const L = viewLeft - Math.max(0, reachX) - 60, R = viewRight - Math.min(0, reachX) + 60;
     const T = viewTop - Math.max(0, reachY) - 60, B = viewBottom - Math.min(0, reachY) + 60;
     const fixed = !layer && celOn && typeof celShadowStyle === 'function' ? celShadowStyle(celA, viewLeft, viewTop) : null;
@@ -818,7 +1018,7 @@ const CityDistrict = (() => {
   function diagnostics() {
     return Object.assign({ flag: FLAG, ready: ready(), failed: failed ? String(failed.message || failed) : null,
       asset: A ? { id: A.id, buildings: A.buildings.length, roads: A.roads.length, solids: A.solids.length, props: A.props.length,
-        chunks: grid.cols * grid.rows, attribution: A.attribution } : null }, stats);
+        chunks: grid.cols * grid.rows, attribution: A.attribution } : null, detail }, stats);
   }
   function resetStats() { stats.frame = -1; frameStats(); }
 

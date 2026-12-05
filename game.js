@@ -49704,6 +49704,9 @@ function outpostFortDef(biome, id = 'OUTPOST') {
   return OUTPOST_FORT[b] || null;
 }
 function outpostFortDefs(biome = currentBiome, includeLocked = false) {
+  // ?city=joliet is free roam, and at the district's scale it covers the
+  // ground NM-0's relay forts stand on: no fort, garrison, muster or marker.
+  if (biome === 1 && typeof cityDistrictOn === 'function' && cityDistrictOn()) return [];
   const primary = window.outpostForts && window.outpostForts[1];
   if (biome === 1 && (includeLocked || (primary && primary.captured))) return CITY_RELAY_CHAIN;
   return OUTPOST_FORT_LISTS[biome] || [];
@@ -81933,6 +81936,9 @@ function drawCityBoxingClubMarker() {
 }
 function cityBoxingClubContext() {
   if (gateAmbushIsolated()) return false;
+  // Eight Count stands in an authored Stick City chunk, and ?city=joliet has
+  // none: a save with the relay taken must not point at a gym that is not there.
+  if (typeof cityDistrictOn === 'function' && cityDistrictOn()) return false;
   // Overworld view is live, zoomed-out city exploration after liberation.
   // Keep the unlocked doorway available there as well as at normal zoom.
   return !!player && started && player.hp > 0 && !isDead && !isWin && currentLevel === 1 && BIOME_ACTIVE &&

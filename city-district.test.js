@@ -66,7 +66,8 @@ test('the asset carries attribution, the five landmarks, its grid and a clear ar
   assert.equal(A.format, 'stick-city/city-district');
   assert.match(A.attribution, /OpenStreetMap contributors/);
   assert.equal(A.units.pixelsPerMeter, 10);
-  assert.equal(A.units.worldScale, 0.75);
+  assert.equal(A.units.worldScale, 2.0);
+  assert.equal(A.units.unitsPerRealMeter, 20);
   assert.equal(A.chunk, 1200);
   assert.ok(A.buildings.length > 1400, `buildings ${A.buildings.length}`);
   const heroes = [...new Set(A.buildings.filter((b) => b.hero).map((b) => b.hero))].sort();
@@ -109,7 +110,8 @@ test('level 1 starts in front of the Rialto with no Stick City block in the dist
   // The district's chunk at the arrival is its own: pieces, not procedural blocks.
   const c = JSON.parse(r(`JSON.stringify((() => { const k = generateChunkContent(1, Math.floor(player.x / CHUNK_W), Math.floor(player.y / CHUNK_W));
     return { pieces: k.solid.filter(o => o.cityPiece).length, blocks: k.solid.filter(o => o.isBlockBuilding).length, lamps: k.solid.filter(o => o.isStreetLight).length }; })())`));
-  assert.ok(c.pieces > 20 && c.lamps > 0, JSON.stringify(c));
+  // A chunk is a sliver of downtown at this scale: some pieces, some kerb.
+  assert.ok(c.pieces > 8 && c.lamps > 0, JSON.stringify(c));
   assert.equal(c.blocks, 0);
 });
 
@@ -130,7 +132,7 @@ test('buildings and the river are solid, and every road bridge over the river is
     for (let i = 0; i + 3 < road.p.length; i += 2) {
       const ax = road.p[i], ay = road.p[i + 1], bx = road.p[i + 2], by = road.p[i + 3];
       const len = Math.hypot(bx - ax, by - ay);
-      for (let s = 0; s <= len; s += 40) {
+      for (let s = 0; s <= len; s += 40 * A.units.detailScale) {
         const x = ax + (bx - ax) * s / len, y = ay + (by - ay) * s / len;
         if (!inWater(x, y) || x < A.bounds[0] || x > A.bounds[2] || y < A.bounds[1] || y > A.bounds[3]) continue;
         at(x, y);
@@ -151,6 +153,15 @@ test('buildings and the river are solid, and every road bridge over the river is
     }
   }
   assert.ok(waterPoints >= 6, `river points: ${waterPoints}`);
+});
+
+test('the district is dressed at its own scale, and ?citydetail=0 takes the dressing off', () => {
+  const on = JSON.parse(level1().r(`JSON.stringify(CityDistrict.diagnostics().detail)`));
+  assert.equal(on.on, true);
+  assert.equal(on.unitsPerMeter, A.units.unitsPerRealMeter);
+  for (const k of ['seams', 'vents', 'skylights', 'chimneys', 'storefronts']) assert.ok(on[k] > 0, k + ' ' + JSON.stringify(on));
+  const off = JSON.parse(level1('?city=joliet&citydetail=0').r(`JSON.stringify(CityDistrict.diagnostics().detail)`));
+  assert.deepEqual(off, { on: false, unitsPerMeter: on.unitsPerMeter, seams: 0, vents: 0, skylights: 0, chimneys: 0, storefronts: 0 });
 });
 
 test('without ?city=joliet, level 1 is Stick City as before', () => {

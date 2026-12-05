@@ -24,9 +24,11 @@ const { loadOsm } = require('./osm-fetch.js');
 // ---- Configuration -----------------------------------------------------------
 const BBOX = { minLat: 41.5195, maxLat: 41.5315, minLon: -88.0935, maxLon: -88.0680 };
 const CENTER = { lat: 41.5255, lon: -88.08075 };
-// Real metres to game metres. 1.0 is 1:1; 0.75 tightens the blocks so the
-// district reads as a dense downtown at this camera.
-const WORLD_SCALE = 0.75;
+// Real metres to game metres. 1.0 is 1:1. Stick City's figures, cars and
+// props are drawn about twice real size, so the district is built at twice
+// real size too: a main street comes out wider than Stick City's 240-unit
+// avenues, a house as big as one of its blocks, and downtown bigger still.
+const WORLD_SCALE = 2.0;
 // game.js units per game metre. The HUD's own distance readouts are
 // floor(d / 10) + "m" (waypoint markers, the forest quest card), and a
 // 1200-unit CHUNK_W is "one city block plus streets" -- a 120 m block.
@@ -38,6 +40,9 @@ const ROTATE_90_CCW = true;
 const CHUNK = 1200;                 // game.js CHUNK_W
 const SPAWN = { lat: 41.5262, lon: -88.0815, name: 'Rialto Square Theatre' };
 const K = WORLD_SCALE * PIXELS_PER_METER;   // world units per real metre
+// Everything tuned in world units at the first bake (7.5 units a real metre)
+// grows with the world: building heights, collision steps, layout spacing.
+const SK = K / 7.5;
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CACHE = path.join(__dirname, 'joliet-osm-raw.json');
@@ -222,7 +227,7 @@ async function main() {
     const kind = areaKind(t);
     if (!kind) continue;
     for (const poly of polygonsOf(el)) {
-      const outer = G.clipRingToRect(G.orientPositive(poly.outer), DX0 - 300, DY0 - 300, DX1 + 300, DY1 + 300);
+      const outer = G.clipRingToRect(G.orientPositive(poly.outer), DX0 - 40 * K, DY0 - 40 * K, DX1 + 40 * K, DY1 + 40 * K);
       if (outer.length < 6) continue;
       const areaM2 = Math.abs(G.signedArea(outer)) / (K * K);
       if (areaM2 < 8) continue;
@@ -336,10 +341,12 @@ async function main() {
   // side so a slender block cannot lean across the next street.
   for (const b of buildings) {
     const s = b.storeys, short = 2 * b.obb.hh;
-    let rise = s <= 4 ? 15 + 6 * s : 39 + 3.2 * (s - 4);
-    rise = Math.min(rise, b.heroTower ? 70 : 64);
-    const cap = Math.max(21, short * (b.hero ? 0.34 : 0.26));
-    b.rise = b.canopy ? 17 : r1(Math.min(rise, cap));
+    // Heights grow with the footprints (SK), so a scaled-up block keeps its
+    // proportions instead of flattening into a slab.
+    let rise = (s <= 4 ? 15 + 6 * s : 39 + 3.2 * (s - 4)) * SK;
+    rise = Math.min(rise, (b.heroTower ? 70 : 64) * SK);
+    const cap = Math.max(21 * SK, short * (b.hero ? 0.34 : 0.26));
+    b.rise = b.canopy ? 17 * SK : r1(Math.min(rise, cap));
   }
   buildings.sort((a, b) => (a.osm < b.osm ? -1 : a.osm > b.osm ? 1 : 0));
   log(`buildings ${buildings.length} (heroes ${buildings.filter((b) => b.hero).length})`);
@@ -359,20 +366,20 @@ async function main() {
       const lanes = num(t.lanes);
       if (lanes > 0 && CAR_ROADS.has(cls)) wm = Math.max(wm, lanes * 3.3 + 1.5);
       if (num(t.width) > 0) wm = num(t.width);
-      for (const part of G.clipLineToRect(line, DX0 - 200, DY0 - 200, DX1 + 200, DY1 + 200)) {
+      for (const part of G.clipLineToRect(line, DX0 - 27 * K, DY0 - 27 * K, DX1 + 27 * K, DY1 + 27 * K)) {
         const p = G.simplifyLine(part, 0.4 * K);
         roads.push({ osm: 'w' + el.id, cls, w: wm * K, p, bridge, layer: num(t.layer) || 0, name: t.name || '' });
         if (bridge) decks.push({ kind: CAR_ROADS.has(cls) || cls === 'service' ? 'road' : 'foot', p, half: (wm * K) / 2 + 1.2 * K });
       }
     } else if (t.railway && ['rail', 'light_rail', 'subway', 'tram', 'narrow_gauge', 'abandoned', 'disused', 'preserved'].includes(t.railway)) {
-      for (const part of G.clipLineToRect(line, DX0 - 200, DY0 - 200, DX1 + 200, DY1 + 200)) {
+      for (const part of G.clipLineToRect(line, DX0 - 27 * K, DY0 - 27 * K, DX1 + 27 * K, DY1 + 27 * K)) {
         const p = G.simplifyLine(part, 0.35 * K);
         rails.push({ osm: 'w' + el.id, kind: t.railway === 'abandoned' || t.railway === 'disused' ? 'abandoned' : 'rail',
           p, bridge, service: t.service || '' });
         if (bridge) decks.push({ kind: 'rail', p, half: 5 * K });
       }
     } else if (t.waterway && ['river', 'canal', 'stream', 'ditch', 'drain'].includes(t.waterway) && t.tunnel !== 'culvert' && t.tunnel !== 'yes') {
-      for (const part of G.clipLineToRect(line, DX0 - 400, DY0 - 400, DX1 + 400, DY1 + 400))
+      for (const part of G.clipLineToRect(line, DX0 - 53 * K, DY0 - 53 * K, DX1 + 53 * K, DY1 + 53 * K))
         waterLines.push({ kind: t.waterway, p: G.simplifyLine(part, 0.5 * K), width: (num(t.width) || (t.waterway === 'river' ? 60 : t.waterway === 'canal' ? 18 : 3)) * K });
     }
   }
@@ -390,9 +397,10 @@ async function main() {
     const t = el.tags || {};
     if (!(t.natural === 'water' || t.waterway === 'riverbank' || (t.water && t.natural !== 'wetland'))) continue;
     for (const poly of polygonsOf(el)) {
-      const outer = G.clipRingToRect(G.orientPositive(poly.outer), DX0 - 400, DY0 - 400, DX1 + 400, DY1 + 400);
+      const M = 53 * K;
+      const outer = G.clipRingToRect(G.orientPositive(poly.outer), DX0 - M, DY0 - M, DX1 + M, DY1 + M);
       if (outer.length < 6) continue;
-      const inner = poly.inner.map((r) => G.clipRingToRect(r, DX0 - 400, DY0 - 400, DX1 + 400, DY1 + 400)).filter((r) => r.length >= 6);
+      const inner = poly.inner.map((r) => G.clipRingToRect(r, DX0 - M, DY0 - M, DX1 + M, DY1 + M)).filter((r) => r.length >= 6);
       water.push({ osm: el.type[0] + el.id, ring: G.simplifyRing(outer, 0.5 * K), inner: inner.map((r) => G.simplifyRing(r, 0.5 * K)),
         kind: t.water || 'water' });
     }
@@ -414,7 +422,7 @@ async function main() {
   log(`water polygons ${water.length}`);
 
   // Water collision: every water cell minus every bridge deck over it.
-  const WRES = 16;
+  const WRES = Math.round(16 * Math.sqrt(SK));
   let wb = [Infinity, Infinity, -Infinity, -Infinity];
   for (const w of water) { const b = G.bbox(w.ring); wb = [Math.min(wb[0], b[0]), Math.min(wb[1], b[1]), Math.max(wb[2], b[2]), Math.max(wb[3], b[3])]; }
   wb = [Math.max(wb[0], DX0), Math.max(wb[1], DY0), Math.min(wb[2], DX1), Math.min(wb[3], DY1)];
@@ -439,7 +447,9 @@ async function main() {
     const b = buildings[i];
     if (b.canopy) { b.pieces = 0; continue; }
     const angled = Math.abs(Math.sin(2 * b.obb.angle)) > 0.17;
-    const res = angled && b.areaM2 > 220 ? 12 : 8;
+    // A step of about half a real metre (twelve units at this scale) keeps a
+    // diagonal wall's staircase inside a figure's radius.
+    const res = Math.max(8, Math.round((angled && b.areaM2 > 220 ? 0.8 : 0.6) * K));
     const ras = new G.Raster(b.bb[0] - res, b.bb[1] - res, b.bb[2] + res, b.bb[3] + res, res);
     ras.fillRing(b.ring, 1);
     const rects = ras.rects();
@@ -500,7 +510,8 @@ async function main() {
   // scale -- the figures are drawn that way in Stick City too -- so lots are
   // laid out in those units rather than real stall widths.
   const props = [];
-  const CAR_LEN = 90, CAR_WID = 50, STALL = 62, ROW = 96, AISLE = 84;
+  // A stall is the real one where that holds the game's car, else the car.
+  const CAR_LEN = 90, CAR_WID = 50, STALL = Math.max(62, 2.6 * K), ROW = Math.max(96, 5.4 * K), AISLE = Math.max(84, 6.5 * K);
   const fits = (x, y, half) => !inBuilding(x, y, half) && !inWater(x, y);
   const lotStats = { fenced: 0, plaza: 0, alley: 0, plain: 0 };
   for (const a of areas) {
@@ -528,7 +539,7 @@ async function main() {
         const c = G.centroid(ring);
         if (inside(c[0], c[1], 110) && fits(c[0], c[1], 110)) props.push({ k: 'fountain', x: c[0], y: c[1] });
       }
-      const step = 150;
+      const step = Math.round(150 * Math.max(1, SK * 0.6));
       for (let u = -obb.hw + step * 0.6; u < obb.hw - step * 0.4; u += step)
         for (let v = -obb.hh + step * 0.6; v < obb.hh - step * 0.4; v += step) {
           const [x, y] = local(u + (hash01(a.osm, u, v) - 0.5) * 24, v + (hash01(a.osm, v, u) - 0.5) * 24);
@@ -541,7 +552,8 @@ async function main() {
     }
     // Double rows of stalls back to back, an aisle between each pair; cars
     // nose in across the row.
-    const occRate = a.treatment === 'fenced' ? 0.6 : a.treatment === 'alley' ? 0.42 : 0.5;
+    // About half full, as a downtown lot mostly is: cover, with room to move.
+    const occRate = a.treatment === 'fenced' ? 0.46 : a.treatment === 'alley' ? 0.34 : 0.4;
     for (let v = -obb.hh + ROW / 2 + 6; v <= obb.hh - ROW / 2; v += 2 * ROW + AISLE) {
       for (const side of [0, 1]) {
         const vv = v + side * ROW;
@@ -557,8 +569,8 @@ async function main() {
     }
     if (a.treatment === 'alley') {
       // Dumpsters along the cut-through.
-      for (let u = -obb.hw + 70; u < obb.hw - 70; u += 160) {
-        const v = (hash01(a.osm, 'd', u) < 0.5 ? -1 : 1) * 58;
+      for (let u = -obb.hw + 70; u < obb.hw - 70; u += 160 * Math.max(1, SK * 0.6)) {
+        const v = (hash01(a.osm, 'd', u) < 0.5 ? -1 : 1) * Math.max(58, 3.2 * K);
         if (!boxFits(u, v, 24, 16)) continue;
         const [x, y] = local(u, v);
         props.push({ k: 'dumpster', x, y, a: obb.angle });
@@ -600,12 +612,12 @@ async function main() {
   // Trees in the parks.
   for (const a of areas) {
     if (!['park', 'school', 'cemetery', 'grass'].includes(a.kind) || a.areaM2 < 150) continue;
-    const bb = G.bbox(a.ring), step = a.kind === 'park' ? 105 : 150;
+    const bb = G.bbox(a.ring), step = (a.kind === 'park' ? 105 : 150) * Math.max(1, SK * 0.75);
     for (let x = bb[0] + step / 2; x < bb[2]; x += step)
       for (let y = bb[1] + step / 2; y < bb[3]; y += step) {
         const jx = x + (hash01(a.osm, 't', x, y) - 0.5) * step * 0.8, jy = y + (hash01(a.osm, 't', y, x) - 0.5) * step * 0.8;
         if (hash01(a.osm, 'keep', x, y) > (a.kind === 'park' ? 0.55 : 0.3)) continue;
-        if (!inDistrict(jx, jy) || !G.pointInRing(jx, jy, a.ring) || !fits(jx, jy, 34) || roadNear(jx, jy, 2 * K)) continue;
+        if (!inDistrict(jx, jy) || !G.pointInRing(jx, jy, a.ring) || !fits(jx, jy, 34 * Math.max(1, SK * 0.6)) || roadNear(jx, jy, 2 * K)) continue;
         props.push({ k: 'tree', x: jx, y: jy });
       }
   }
@@ -660,7 +672,7 @@ async function main() {
     const len = Math.hypot(bx - ax, by - ay), nx = (by - ay) / len, ny = -(bx - ax) / len;
     sp = [(ax + bx) / 2 + nx * 9 * K, (ay + by) / 2 + ny * 9 * K];
   }
-  for (let rad = 0; rad <= 900 && !spawn; rad += 10) {
+  for (let rad = 0; rad <= 900 * SK && !spawn; rad += 10) {
     for (let k = 0; k < Math.max(1, Math.round(rad / 8)); k++) {
       const ang = k / Math.max(1, Math.round(rad / 8)) * Math.PI * 2;
       const x = sp[0] + Math.cos(ang) * rad, y = sp[1] + Math.sin(ang) * rad;
@@ -776,7 +788,8 @@ async function main() {
     format: 'stick-city/city-district', version: 1, id: 'joliet-downtown', name: 'Downtown Joliet, IL',
     attribution: 'Map data (c) OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)',
     source: { bbox: BBOX, center: CENTER, fetched: osm.fetched || null, elements: osm.elements.length },
-    units: { pixelsPerMeter: PIXELS_PER_METER, worldScale: WORLD_SCALE, unitsPerRealMeter: K, rotate90ccw: ROTATE_90_CCW },
+    units: { pixelsPerMeter: PIXELS_PER_METER, worldScale: WORLD_SCALE, unitsPerRealMeter: K, rotate90ccw: ROTATE_90_CCW,
+      detailScale: SK },
     chunk: CHUNK, bounds: [ri(DX0), ri(DY0), ri(DX1), ri(DY1)],
     grid: { cx0: CX0, cy0: CY0, cols, rows },
     spawn: { x: ri(spawn.x), y: ri(spawn.y), aim: Math.round(spawn.aim * 1000) / 1000, name: SPAWN.name },
