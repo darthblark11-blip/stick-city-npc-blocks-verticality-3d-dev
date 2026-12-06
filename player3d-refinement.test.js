@@ -179,6 +179,36 @@ test('applyViewDepth applies zoom-invariant oblique tilt while preserving pivotZ
   assert.strictEqual(explicitOut, baseView);
 });
 
+test('setObliqueTilt moves the live view tilt; explicit views never see it, and it rests at OBLIQUE_TILT', () => {
+  const baseView = { enabled: true, offsetX: 0, offsetY: 0, height: 1000, invH: 0.001, pivotZ: 0, scale: 2, actorScale: 1 };
+  const identityScaled = { a: 2, b: 0, c: 0, d: 2, e: 720, f: 450 };
+  assert.equal(R.obliqueTilt(), R.OBLIQUE_TILT, 'rests at OBLIQUE_TILT');
+  assert.equal(R.obliqueSide(), 0, 'and square');
+  try {
+    assert.equal(R.setObliqueTilt(0.36), 0.36);
+    const tilted = R.applyViewDepth(baseView, null, null, identityScaled, 4, 1440, 900, 2, 1, 36);
+    assert.ok(Math.abs(tilted.offsetY / tilted.height + 0.36) < 1e-9, `tilt ratio ${tilted.offsetY / tilted.height}`);
+    assert.equal(tilted.offsetX, 0, 'no sideways offset');
+    assert.equal(tilted.obliqueTilt, 0.36);
+    // Sideways, through a rotated actor frame: tops move toward screen right.
+    R.setObliqueTilt(0.2, 0.16);
+    const rotated = { a: 0, b: 2, c: -2, d: 0, e: 720, f: 450 };
+    const side = R.applyViewDepth(baseView, null, null, rotated, 4, 1440, 900, 2, 1, 36);
+    const top = { x: side.offsetX * 0.1, y: side.offsetY * 0.1 };
+    const screenX = rotated.a * top.x + rotated.c * top.y, screenY = rotated.b * top.x + rotated.d * top.y;
+    assert.ok(Math.abs(screenX / 2 - 0.16 * side.height * 0.1) < 1e-6, `screen x ${screenX}`);
+    assert.ok(Math.abs(screenY / 2 + 0.2 * side.height * 0.1) < 1e-6, `screen y ${screenY}`);
+    assert.equal(side.obliqueSide, 0.16);
+    assert.strictEqual(R.applyViewDepth(baseView, null, { enabled: true }, identityScaled, 4, 1440, 900, 2, 1, 36), baseView);
+    assert.equal(R.setObliqueTilt(5, -5), 0.6, 'held to 0.6');
+    assert.equal(R.obliqueSide(), -0.6, 'side held to -0.6');
+    assert.equal(R.setObliqueTilt(NaN, NaN), R.OBLIQUE_TILT, 'garbage puts it back at rest');
+    assert.equal(R.obliqueSide(), 0, 'and square');
+  } finally {
+    R.setObliqueTilt(R.OBLIQUE_TILT);
+  }
+});
+
 test('player restores original proportions with slightly skinnier arms, spherical earless head, HUD emoji faces, and no hair by default', () => {
   const asset = { schemaVersion: 1, meshes: {} };
   R.registerMeshes(asset);
@@ -1071,7 +1101,389 @@ test('paintVolumetricBloodPool, buildOrganicBloodDroplets, paintBloodDroplets, a
   assert.equal(R.paintEnhancedVectorBlood(mockCtx, 30, 40, samplePaths, [111, 9, 16, 224]), true);
 });
 
+test('buildProceduralMeshes generates valid multi-stage 3D head hair, over-jetpack drapes, and beard meshes', () => {
+  const meshes = R.buildProceduralMeshes();
+  const hairMeshNames = [
+    'player_hair_stubble',
+    'player_hair_buzz',
+    'player_hair_short',
+    'player_hair_tactical',
+    'player_hair_shaggy',
+    'player_hair_parted',
+    'player_hair_shoulder',
+    'player_hair_long_parted',
+    'player_hair_mane_parted',
+  ];
+  const drapeMeshNames = [
+    'player_hair_drape_shoulder',
+    'player_hair_drape_jetpack',
+    'player_hair_drape_jetpack_bare',
+    'player_hair_drape_waist',
+    'player_hair_drape_waist_bare',
+  ];
+  const beardMeshNames = [
+    'player_beard_shadow',
+    'player_beard_stubble',
+    'player_beard_short',
+    'player_beard_medium',
+    'player_beard_full',
+    'player_beard_long',
+  ];
+  for (const name of [...hairMeshNames, ...drapeMeshNames, ...beardMeshNames]) {
+    assert.ok(meshes[name], `mesh ${name} must exist`);
+    validateMesh(name, meshes[name]);
+  }
+  const bounds = (m) => {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < m.positions.length; i += 3) {
+      if (m.positions[i] < minX) minX = m.positions[i];
+      if (m.positions[i] > maxX) maxX = m.positions[i];
+      if (m.positions[i + 2] < minZ) minZ = m.positions[i + 2];
+      if (m.positions[i + 2] > maxZ) maxZ = m.positions[i + 2];
+    }
+    return { minX, maxX, minZ, maxZ, spanZ: maxZ - minZ };
+  };
+  const bTac = bounds(meshes.player_hair_tactical);
+  const bMane = bounds(meshes.player_hair_mane_parted);
+  const bJet = bounds(meshes.player_hair_drape_jetpack);
+  const bJetBare = bounds(meshes.player_hair_drape_jetpack_bare);
+  const bWaist = bounds(meshes.player_hair_drape_waist);
+  const bBeardShort = bounds(meshes.player_beard_short);
+  const bBeardLong = bounds(meshes.player_beard_long);
 
+  assert.ok(bMane.spanZ > bTac.spanZ, 'long parted mane crown has greater vertical span than tactical crop');
+  assert.ok(bJet.minX < -1.15 && bJet.maxZ > 0.15, `jetpack drape clears rear face & arches above top (minX=${bJet.minX.toFixed(2)}, maxZ=${bJet.maxZ.toFixed(2)})`);
+  assert.ok(bWaist.minZ < bJet.minZ - 0.50, 'over-jetpack waist mane drapes significantly further down than mid-jetpack drape');
+  assert.ok(bWaist.minZ < -1.55, `waist mane reaches well below jetpack thrusters toward waist (minZ=${bWaist.minZ.toFixed(2)})`);
+  assert.ok(bBeardLong.spanZ > bBeardShort.spanZ, 'long frontier beard cascades further down than short beard');
+});
 
+test('calendar hair growth rates match real-world biology on 48-min day, 28-day month, 12-month (336-day) year', () => {
+  const cfg = R.HAIR_GROWTH_CONFIG;
+  assert.equal(cfg.gameDayRealMinutes, 48);
+  assert.equal(cfg.gameMonthDays, 28);
+  assert.equal(cfg.gameYearMonths, 12);
+  assert.equal(cfg.gameSeasonDays, 84);
+  assert.equal(cfg.gameYearDays, 336);
+  assert.ok(Math.abs(cfg.realDaysPerGameDay - (365.2425 / 336)) < 1e-6);
 
+  assert.ok(Math.abs(cfg.gameHeadMmPerMonth - 12.7) < 0.02, `head month growth ~12.7 mm (got ${cfg.gameHeadMmPerMonth.toFixed(2)})`);
+  assert.ok(Math.abs(cfg.gameHeadMmPerYear - 152.4) < 0.05, `head year growth ~152.4 mm (got ${cfg.gameHeadMmPerYear.toFixed(2)})`);
+  assert.ok(Math.abs(cfg.gameBeardMmPerYear - 146.097) < 0.05, `beard year growth ~146.1 mm (got ${cfg.gameBeardMmPerYear.toFixed(2)})`);
 
+  const state = R.createPlayerHairState();
+  let info = R.evaluatePlayerHairGrowth(state);
+  assert.equal(info.headStage, 0);
+  assert.equal(info.beardStage, 0);
+  assert.equal(info.calendarYear, 1);
+  assert.equal(info.calendarMonth, 1);
+  assert.equal(info.dayOfMonth, 1);
+
+  // 1 week (7d): scalp stubble (Stage 1), shadow stubble (Stage 1)
+  R.advancePlayerHairState(state, 7);
+  info = R.evaluatePlayerHairGrowth(state);
+  assert.equal(info.headStage, 1);
+  assert.equal(info.headMesh, 'player_hair_stubble');
+  assert.equal(info.beardStage, 1);
+  assert.equal(info.beardMesh, 'player_beard_shadow');
+
+  // 1 full 28-day month (+21d = 28d total): Month 2 Day 1, Buzz Cut (Stage 2), Heavy Stubble (Stage 2)
+  R.advancePlayerHairState(state, 21);
+  info = R.evaluatePlayerHairGrowth(state);
+  assert.equal(info.calendarYear, 1);
+  assert.equal(info.calendarMonth, 2);
+  assert.equal(info.dayOfMonth, 1);
+  assert.equal(info.headStage, 2);
+  assert.equal(info.headMesh, 'player_hair_buzz');
+  assert.equal(info.beardStage, 2);
+  assert.equal(info.beardMesh, 'player_beard_stubble');
+  assert.ok(Math.abs(info.headLengthMm - 12.7) < 0.05);
+
+  // 8.5 months (238d total): naturally parted medium hair (Stage 6) & full beard (Stage 5)
+  R.advancePlayerHairState(state, 210);
+  info = R.evaluatePlayerHairGrowth(state);
+  assert.equal(info.headStage, 6);
+  assert.equal(info.headMesh, 'player_hair_parted');
+  assert.equal(info.beardStage, 5);
+  assert.equal(info.beardMesh, 'player_beard_full');
+
+  // 1 full 336-day year (+98d = 336d total): Year 2 Month 1 Day 1, exactly 6.00 inches scalp hair
+  R.advancePlayerHairState(state, 98);
+  info = R.evaluatePlayerHairGrowth(state);
+  assert.equal(info.calendarYear, 2);
+  assert.equal(info.calendarMonth, 1);
+  assert.equal(info.dayOfMonth, 1);
+  assert.ok(Math.abs(info.headLengthInches - 6.0) < 0.02, `1 year = 6.0 inches head hair (${info.headLengthInches.toFixed(2)}")`);
+
+  // ~1.8 years (605d total): Jetpack Drape (Stage 8) & Long Frontier Beard (Stage 6)
+  R.advancePlayerHairState(state, 269);
+  info = R.evaluatePlayerHairGrowth(state);
+  assert.equal(info.headStage, 8);
+  assert.equal(info.headMesh, 'player_hair_long_parted');
+  assert.equal(info.headDrapeMesh, 'player_hair_drape_jetpack');
+  assert.equal(info.beardStage, 6);
+  assert.equal(info.beardMesh, 'player_beard_long');
+
+  // ~2.85 years (955d total): Over-Jetpack Mane (Stage 9)
+  R.advancePlayerHairState(state, 350);
+  info = R.evaluatePlayerHairGrowth(state);
+  assert.equal(info.headStage, 9);
+  assert.equal(info.headMesh, 'player_hair_mane_parted');
+  assert.equal(info.headDrapeMesh, 'player_hair_drape_waist');
+});
+
+test('haircut-only player actions strictly shorten hair/beard while debug controls retain magic grow & pause', () => {
+  const s = R.createPlayerHairState({ calendarDays: 100, headDays: 940, beardDays: 370 });
+  assert.equal(R.evaluatePlayerHairGrowth(s).headStage, 9);
+  assert.equal(R.evaluatePlayerHairGrowth(s).beardStage, 6);
+
+  // Player haircuts shorten step by step or down to presets
+  R.trimPlayerHairState(s, 'trim_hair');
+  assert.equal(R.evaluatePlayerHairGrowth(s).headStage, 8);
+  R.trimPlayerHairState(s, 'short_crop');
+  assert.equal(R.evaluatePlayerHairGrowth(s).headStage, 3);
+  R.trimPlayerHairState(s, 'buzz_hair');
+  assert.equal(R.evaluatePlayerHairGrowth(s).headStage, 2);
+  R.trimPlayerHairState(s, 'shave_head');
+  assert.equal(R.evaluatePlayerHairGrowth(s).headStage, 0);
+
+  // Strict haircut-only invariant: calling buzz_hair, short_crop, or trim_hair when bald/short MUST NOT grow hair!
+  R.trimPlayerHairState(s, 'buzz_hair');
+  assert.equal(R.evaluatePlayerHairGrowth(s).headStage, 0, 'buzz_hair cannot magically grow bald head');
+  R.trimPlayerHairState(s, 'short_crop');
+  assert.equal(R.evaluatePlayerHairGrowth(s).headStage, 0, 'short_crop cannot magically grow bald head');
+  R.trimPlayerHairState(s, 'trim_hair', 6);
+  assert.equal(R.evaluatePlayerHairGrowth(s).headStage, 0, 'trim_hair with higher target cannot grow hair');
+
+  R.trimPlayerHairState(s, 'trim_beard');
+  assert.equal(R.evaluatePlayerHairGrowth(s).beardStage, 5);
+  R.trimPlayerHairState(s, 'shave_beard');
+  assert.equal(R.evaluatePlayerHairGrowth(s).beardStage, 0);
+  R.trimPlayerHairState(s, 'trim_beard', 4);
+  assert.equal(R.evaluatePlayerHairGrowth(s).beardStage, 0, 'trim_beard cannot magically grow clean-shaven face');
+
+  // Debug set_stages & autoGrow pause still work for debug workflows
+  R.trimPlayerHairState(s, 'set_stages', { headStage: 6, beardStage: 4 });
+  assert.equal(R.evaluatePlayerHairGrowth(s).headStage, 6);
+  assert.equal(R.evaluatePlayerHairGrowth(s).beardStage, 4);
+
+  s.autoGrow = false;
+  const beforeHead = s.headDays;
+  R.advancePlayerHairState(s, 56);
+  assert.equal(s.calendarDays, 156);
+  assert.equal(s.headDays, beforeHead);
+
+  R.setPlayerHairColorPreset(s, 'AUBURN');
+  const raw = R.serializePlayerHairState(s);
+  const restored = R.deserializePlayerHairState(raw);
+  assert.deepEqual(restored, raw);
+  assert.equal(restored.colorPresetId, 'AUBURN');
+  assert.deepEqual(restored.hairColor, [124, 52, 32]);
+
+  R.trimPlayerHairState(restored, 'clean_shave');
+  assert.equal(R.evaluatePlayerHairGrowth(restored).headStage, 0);
+  assert.equal(R.evaluatePlayerHairGrowth(restored).beardStage, 0);
+});
+
+test('hair growth applies strictly to human player, drapes over jetpack on stages 8-9, respects headwear, and persists on corpses', () => {
+  const meshes = R.buildProceduralMeshes();
+  const state = R.createPlayerHairState({ headDays: 940, beardDays: 200 });
+  const npc = { isPlayer: false, bodyW: 21, bodyH: 27 };
+  assert.equal(R.applyPlayerHairGrowthToActor(npc, state), null, 'NPC must never receive player hair growth');
+  assert.equal(npc.hairGrowthStage, undefined);
+
+  const playerActor = { isPlayer: true, bodyW: 21, bodyH: 27 };
+  const applied = R.applyPlayerHairGrowthToActor(playerActor, state);
+  assert.equal(applied.headStage, 9);
+  assert.equal(applied.beardStage, 5);
+  assert.equal(playerActor.hairStageIndex, 9);
+  assert.equal(playerActor.beardStageIndex, 5);
+
+  const basis = R.axialPostureFrame(0, 0, 0, 0);
+  const makePose = (withJetpack) => ({
+    chest: { x: 0, y: 0, z: 26 },
+    pelvis: { x: 0, y: 0, z: 16 },
+    head: { x: 0, y: 0, z: 37 },
+    jetpack: withJetpack ? { center: { x: -7.6, y: 0, z: 26 }, scale: 17 } : null,
+    arms: [],
+    legs: [],
+    stance: 'STAND',
+  });
+  const runDetail = (actor, flags = {}) => {
+    const parts = [{ part: 'head', mesh: 'head', matrix: new Float32Array(16) }];
+    if (flags.jetpack) parts.push({ part: 'jetpack', mesh: 'jetpack', matrix: new Float32Array(16) });
+    R.appendPlayerDetailParts({
+      c: actor, p: makePose(!!flags.jetpack), parts,
+      sockets: flags.jetpack ? { jetpackCenter: { x: -7.6, y: 0, z: 26 } } : {},
+      palette: { shirt: [190, 35, 35], pants: [45, 78, 150], skin: [235, 180, 140], boot: [34, 38, 44] },
+      basis, hipBasis: basis, headBasis: basis,
+      headRadius: 5.5, R: { upper: 10.6, fore: 9.6, upperW: 10.5, foreW: 8.4, thighW: 12, shinW: 9.2, foot: 10.5, hand: 9.2 },
+      widthScale: 1, options: {}, selected: () => true, hitFlash: false,
+      armored: !!flags.armored, chemist: !!flags.chemist, ninja: !!flags.ninja, cowboy: !!flags.cowboy,
+      assetMeshes: meshes, hudFaceState: 0,
+    });
+    return parts;
+  };
+
+  const npcParts = runDetail({ isPlayer: false, hairGrowthStage: 1, beardGrowthStage: 1, hairStageIndex: 9, beardStageIndex: 6 }, { jetpack: true });
+  assert.equal(npcParts.some((q) => q.part === 'player_hair' || q.part === 'player_hair_drape' || q.part === 'player_beard'), false);
+
+  const jetpackParts = runDetail(playerActor, { jetpack: true });
+  assert.equal(jetpackParts.find((q) => q.part === 'player_hair').mesh, 'player_hair_mane_parted');
+  assert.equal(jetpackParts.find((q) => q.part === 'player_hair_drape').mesh, 'player_hair_drape_arch');
+  assert.equal(jetpackParts.find((q) => q.part === 'player_hair_drape_mid').mesh, 'player_hair_tail_mid');
+  assert.equal(jetpackParts.find((q) => q.part === 'player_hair_drape_tip').mesh, 'player_hair_tail_tip');
+  assert.equal(jetpackParts.find((q) => q.part === 'player_hair_lock_l').mesh, 'player_hair_curtain_lock');
+  assert.equal(jetpackParts.find((q) => q.part === 'player_hair_lock_r').mesh, 'player_hair_curtain_lock');
+  assert.equal(jetpackParts.find((q) => q.part === 'player_beard').mesh, 'player_beard_full');
+  assert.equal(jetpackParts.find((q) => q.part === 'player_beard_tail').mesh, 'player_beard_tail_dynamic');
+
+  const bareBackParts = runDetail(playerActor, { jetpack: false });
+  assert.equal(bareBackParts.some((q) => q.part === 'player_hair_drape'), false, 'bare back hinges directly at nape without jetpack arch');
+  assert.equal(bareBackParts.find((q) => q.part === 'player_hair_drape_mid').mesh, 'player_hair_tail_mid');
+  assert.equal(bareBackParts.find((q) => q.part === 'player_hair_drape_tip').mesh, 'player_hair_tail_tip');
+
+  const cowboyParts = runDetail(playerActor, { cowboy: true, jetpack: true });
+  assert.equal(cowboyParts.some((q) => q.part === 'player_hair' || q.part === 'player_hair_drape' || q.part === 'player_hair_drape_mid'), false, 'cowboy hat covers head hair & drape');
+  assert.equal(cowboyParts.find((q) => q.part === 'player_beard').mesh, 'player_beard_full', 'beard stays visible under cowboy hat');
+  assert.equal(cowboyParts.find((q) => q.part === 'player_beard_tail').mesh, 'player_beard_tail_dynamic', 'beard tail stays visible under cowboy hat');
+
+  const armoredParts = runDetail(playerActor, { armored: true, jetpack: true });
+  assert.equal(armoredParts.some((q) => q.part === 'player_hair' || q.part === 'player_hair_drape' || q.part === 'player_beard' || q.part === 'player_beard_tail'), false);
+
+  assert.equal(R.corpsePartMatchesRegion('player_hair_drape', 'head'), true);
+  assert.equal(R.corpsePartMatchesRegion('player_hair_drape_mid', 'head'), true);
+  assert.equal(R.corpsePartMatchesRegion('player_hair_drape_tip', 'head'), true);
+  assert.equal(R.corpsePartMatchesRegion('player_hair_lock_l', 'head'), true);
+  assert.equal(R.corpsePartMatchesRegion('player_hair_lock_r', 'head'), true);
+  assert.equal(R.corpsePartMatchesRegion('player_beard', 'head'), true);
+  assert.equal(R.corpsePartMatchesRegion('player_beard_tail', 'head'), true);
+  assert.equal(R.corpsePartMatchesRegion('player_beard_tail', 'legs'), false);
+});
+
+test('organic hair & beard physics: framerate-invariant, rotational whip lag, sprint slipstream, jetpack updraft, wind & rain wetness', () => {
+  const meshes = R.buildProceduralMeshes();
+  for (const name of [
+    'player_hair_drape_arch',
+    'player_hair_tail_mid',
+    'player_hair_tail_tip',
+    'player_hair_curtain_lock',
+    'player_beard_tail_dynamic',
+  ]) {
+    assert.ok(meshes[name], `dynamic hair mesh ${name} must exist`);
+    validateMesh(name, meshes[name]);
+  }
+
+  // 1. Framerate invariance across 60Hz vs 120Hz under identical sprint + turn motion
+  let st60 = R.createPlayerHairPhysicsState();
+  let st120 = R.createPlayerHairPhysicsState();
+  for (let i = 0; i < 60; i++) {
+    const t = i / 60;
+    st60 = R.updatePlayerHairPhysics(st60, {
+      dt: 1 / 60, frame: i, x: t * 180, y: 0, vx: 180, vy: 0, headYaw: t * 1.4,
+      isMoving: true, gait: 1, walkCycle: t * 9, headStage: 9, beardStage: 6, hasJetpack: true,
+      debugWind: { vx: 0, vy: 0, gust: 0 },
+    });
+  }
+  for (let i = 0; i < 120; i++) {
+    const t = i / 120;
+    st120 = R.updatePlayerHairPhysics(st120, {
+      dt: 1 / 120, frame: i, x: t * 180, y: 0, vx: 180, vy: 0, headYaw: t * 1.4,
+      isMoving: true, gait: 1, walkCycle: t * 9, headStage: 9, beardStage: 6, hasJetpack: true,
+      debugWind: { vx: 0, vy: 0, gust: 0 },
+    });
+  }
+  assert.ok(Math.abs(st60.backMid.x - st120.backMid.x) < 0.08, `60Hz vs 120Hz backMid.x invariance (${st60.backMid.x.toFixed(3)} vs ${st120.backMid.x.toFixed(3)})`);
+  assert.ok(Math.abs(st60.backTip.y - st120.backTip.y) < 0.12, `60Hz vs 120Hz backTip.y invariance (${st60.backTip.y.toFixed(3)} vs ${st120.backTip.y.toFixed(3)})`);
+
+  // 2. Forward sprint streams back hair & beard backward while jetpack anti-clipping keeps backMid.x >= -0.06
+  let sprintSt = R.createPlayerHairPhysicsState();
+  for (let i = 0; i < 45; i++) {
+    sprintSt = R.updatePlayerHairPhysics(sprintSt, {
+      dt: 1 / 60, frame: i, vx: 220, vy: 0, headYaw: 0, isMoving: true, gait: 1, walkCycle: i * 0.25,
+      headStage: 9, beardStage: 6, hasJetpack: true, debugWind: { vx: 0, vy: 0, gust: 0 },
+    });
+  }
+  assert.ok(sprintSt.backMid.x > 0.45, `sprinting forward streams back hair backward (got ${sprintSt.backMid.x.toFixed(3)})`);
+  assert.ok(sprintSt.backTip.x > sprintSt.backMid.x * 0.9, 'lower tip streams strongly with upper cascade');
+  assert.ok(sprintSt.beardTip.x > 0.25, `sprinting streams long beard back toward chest (got ${sprintSt.beardTip.x.toFixed(3)})`);
+
+  // 3. Fast clockwise spin (+headYawVel) whips trailing hair & beard in opposite (-Y) direction with S-curve lag
+  let spinSt = R.createPlayerHairPhysicsState();
+  for (let i = 0; i < 24; i++) {
+    spinSt = R.updatePlayerHairPhysics(spinSt, {
+      dt: 1 / 60, frame: i, vx: 0, vy: 0, headYaw: i * 0.16, headStage: 9, beardStage: 6,
+      hasJetpack: true, debugWind: { vx: 0, vy: 0, gust: 0 },
+    });
+  }
+  assert.ok(spinSt.backMid.y < -0.40, `clockwise spin whips back hair to -Y (got ${spinSt.backMid.y.toFixed(3)})`);
+  assert.ok(spinSt.beardTip.y < -0.25, `clockwise spin whips long beard to -Y (got ${spinSt.beardTip.y.toFixed(3)})`);
+  assert.ok(spinSt.backMid.x >= -0.06, `jetpack anti-clipping holds during spin (got ${spinSt.backMid.x.toFixed(3)})`);
+
+  // 4. Jetpack dash updraft billows hair upward dramatically then settles cleanly when dash stops
+  let jpSt = R.createPlayerHairPhysicsState();
+  for (let i = 0; i < 30; i++) {
+    jpSt = R.updatePlayerHairPhysics(jpSt, {
+      dt: 1 / 60, frame: i, vx: 260, vy: 0, headYaw: 0, dashActive: true,
+      headStage: 9, beardStage: 6, hasJetpack: true, debugWind: { vx: 0, vy: 0, gust: 0 },
+    });
+  }
+  const peakLift = jpSt.backMid.z;
+  const peakBillow = jpSt.jetpackBillow;
+  assert.ok(peakLift > 0.55 && peakBillow > 0.85, `jetpack dash lifts mane upward (lift=${peakLift.toFixed(3)}, billow=${peakBillow.toFixed(3)})`);
+  for (let i = 30; i < 180; i++) {
+    jpSt = R.updatePlayerHairPhysics(jpSt, {
+      dt: 1 / 60, frame: i, vx: 0, vy: 0, headYaw: 0, dashActive: false,
+      headStage: 9, beardStage: 6, hasJetpack: true, debugWind: { vx: 0, vy: 0, gust: 0 },
+    });
+  }
+  assert.ok(jpSt.backMid.z < peakLift * 0.25 && jpSt.jetpackBillow < 0.05, 'mane settles back cleanly after jetpack dash ends');
+
+  // 5. Weather wind & rain wetness weight: rain raises wetness, dries when clear, and crosswind deflects hair
+  let wSt = R.createPlayerHairPhysicsState();
+  for (let i = 0; i < 90; i++) {
+    wSt = R.updatePlayerHairPhysics(wSt, {
+      dt: 1 / 30, frame: i, vx: 0, vy: 0, headYaw: 0, isRaining: true, weatherKind: 'ACID_RAIN',
+      headStage: 9, beardStage: 6, hasJetpack: true, debugWind: { vx: 0, vy: 180, gust: 0.8 },
+    });
+  }
+  const wetPeak = wSt.wetness;
+  assert.ok(wetPeak > 0.14, `rain gradually wets hair (wetness=${wetPeak.toFixed(3)})`);
+  assert.ok(wSt.backMid.y > 0.35 && wSt.rightCurtain.y > 0.25, `crosswind (+Y) deflects back hair & curtains to +Y (backY=${wSt.backMid.y.toFixed(3)})`);
+  for (let i = 90; i < 180; i++) {
+    wSt = R.updatePlayerHairPhysics(wSt, {
+      dt: 1 / 30, frame: i, vx: 0, vy: 0, headYaw: 0, isRaining: false, weatherKind: '',
+      headStage: 9, beardStage: 6, hasJetpack: true, debugWind: { vx: 0, vy: 0, gust: 0 },
+    });
+  }
+  assert.ok(wSt.wetness < wetPeak, `hair evaporates and dries when rain stops (${wSt.wetness.toFixed(3)} < ${wetPeak.toFixed(3)})`);
+
+  // 6. Live physics actively moves articulated 3D part matrices in appendPlayerDetailParts
+  const basis = R.axialPostureFrame(0, 0, 0, 0);
+  const makePartsForPhys = (phys) => {
+    const actor = {
+      isPlayer: true, bodyW: 21, bodyH: 27,
+      hairGrowthStage: 1, beardGrowthStage: 1, hairStageIndex: 9, beardStageIndex: 6,
+      _playerHairPhysics: phys,
+    };
+    const parts = [{ part: 'head', mesh: 'head', matrix: new Float32Array(16) }];
+    R.appendPlayerDetailParts({
+      c: actor,
+      p: { chest: { x: 0, y: 0, z: 26 }, pelvis: { x: 0, y: 0, z: 16 }, head: { x: 0, y: 0, z: 37 }, jetpack: { center: { x: -7.6, y: 0, z: 26 }, scale: 17 }, arms: [], legs: [], stance: 'STAND' },
+      parts, sockets: { jetpackCenter: { x: -7.6, y: 0, z: 26 } },
+      palette: { shirt: [190, 35, 35], pants: [45, 78, 150], skin: [235, 180, 140], boot: [34, 38, 44] },
+      basis, hipBasis: basis, headBasis: basis,
+      headRadius: 5.5, R: { upper: 10.6, fore: 9.6, upperW: 10.5, foreW: 8.4, thighW: 12, shinW: 9.2, foot: 10.5, hand: 9.2 },
+      widthScale: 1, options: {}, selected: () => true, hitFlash: false,
+      armored: false, chemist: false, ninja: false, cowboy: false,
+      assetMeshes: meshes, hudFaceState: 0,
+    });
+    return parts;
+  };
+  const restParts = makePartsForPhys(R.createPlayerHairPhysicsState());
+  const spinParts = makePartsForPhys(spinSt);
+  const restTipM = restParts.find((q) => q.part === 'player_hair_drape_tip').matrix;
+  const spinTipM = spinParts.find((q) => q.part === 'player_hair_drape_tip').matrix;
+  const tipDeltaY = Math.abs(spinTipM[13] - restTipM[13]);
+  assert.ok(tipDeltaY > 1.5, `rotational whip visibly displaces articulated mane tip in 3D space (deltaY=${tipDeltaY.toFixed(2)})`);
+});

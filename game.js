@@ -1236,7 +1236,9 @@ function controllerClick(x, y) { return handleTouchStartActions(x, y, 'GAMEPAD')
 function controllerMainLayout() {
   const w = Math.min(410, width - 24), gap = 6, cell = (w - gap * 6) / 7;
   return { x: (width - w) / 2, y: height / 2 - 50, cell, step: cell + gap,
-    chip: { x: width / 2 - 70, y: height / 2 - 88, w: 140, h: 26 } };
+    chip: { x: width / 2 - 146, y: height / 2 - 88, w: 140, h: 26 },
+    // DEBUG: straight into downtown Joliet (startCityDistrictDebug).
+    joliet: { x: width / 2 + 6, y: height / 2 - 88, w: 140, h: 26 } };
 }
 function controllerMainScreen() {
   if (started) return null;
@@ -1250,6 +1252,7 @@ function controllerMainScreen() {
   }
   const m = controllerMainLayout(), c = m.chip;
   add('MODE', levelSelectStory ? 'STORY LEVEL SHORTCUTS' : 'ARCADE LEVEL SHORTCUTS', c.x, c.y, c.w, c.h);
+  add('JOLIET', 'DOWNTOWN JOLIET (DEBUG)', m.joliet.x, m.joliet.y, m.joliet.w, m.joliet.h);
   for (let i = 1; i <= 7; i++) add('LEVEL_' + i, 'LEVEL ' + i, m.x + (i - 1) * m.step, m.y, m.cell, 50);
   add('ARCADE', 'ARCADE MODE', width / 2 - 100, height / 2 + 20, 200, 50);
   add('STORY', 'STORY MODE', width / 2 - 100, height / 2 + 80, 200, 50);
@@ -1554,10 +1557,16 @@ function controllerPauseScreen() {
     });
     add('BACK', 'BACK', center - 125, height - 70, 250, 50, screen.back);
   } else if (pauseMenuState === 'TABLET') {
-    const sections = [['AUGMENTS', 'SUIT AUGMENTS'], ['WEAPONS', 'WEAPONS'], ['INVENTORY', 'INVENTORY'], ['JOURNAL', 'JOURNAL']];
-    sections.forEach(([id, label], i) => row(id, label, height / 2 - 100 + i * 50,
-      () => { if (id === 'JOURNAL') journalRead = true; pauseMenuState = id; }));
-    back(height / 2 + 100);
+    const sections = [['AUGMENTS', 'SUIT AUGMENTS'], ['WEAPONS', 'WEAPONS'], ['INVENTORY', 'INVENTORY'], ['GROOMING', 'GROOMING & HAIR'], ['JOURNAL', 'JOURNAL']];
+    sections.forEach(([id, label], i) => row(id, label, height / 2 - 125 + i * 50,
+      () => { if (id === 'JOURNAL') journalRead = true; if (id === 'GROOMING') playerHairGroomingReturnState = 'TABLET'; pauseMenuState = id; }));
+    back(height / 2 + 125);
+  } else if (pauseMenuState === 'GROOMING') {
+    const layout = playerGroomingLayout();
+    layout.actions.forEach(b => add(b.id, b.label, b.x, b.y, b.w, b.h, b.onClick, !!b.disabled));
+    layout.swatches.forEach(sw => add('COLOR:' + sw.id, sw.name, sw.x, sw.y, sw.w, sw.h, sw.onClick, false));
+    screen.back = layout.onBack;
+    add('BACK', layout.backBtn.label, layout.backBtn.x, layout.backBtn.y, layout.backBtn.w, layout.backBtn.h, layout.onBack);
   } else if (pauseMenuState === 'INVENTORY') {
     const perPage = Math.max(1, Math.floor((height - 300) / 53));
     const pages = Math.max(1, Math.ceil(forestHuntInventory.length / perPage));
@@ -1599,6 +1608,7 @@ function spawnNm0OpeningFlank(x, y, aerialY, standard, heavy, aerial) {
 let isHardMode = false, selectingDifficulty = false, pendingLevel = 1, pendingStoryMode = false;
 let levelSelectStory = false;   // debug: numbered level shortcuts launch story mode
 let pendingDebugStory = false;  // set when this run came from that shortcut
+let pendingCityDistrict = false; // set when this run is the Joliet debug jump
 
 
 // --- STORY MODE VARIABLES ---
@@ -2975,6 +2985,8 @@ function saveTownData(id) {
 
 
 function preload() {
+    // ?city=joliet: the baked downtown district, from this server (city-district.js).
+    if (typeof CityDistrict !== 'undefined') CityDistrict.preload();
     const portraits = ['darchon_idle.png', 'darchon_talk_1.png', 'darchon_talk_2.png', 'darchon_talk_3.png'];
     // Let the game start when the optional dialogue portraits are missing.
     portraits.forEach((path, index) => {
@@ -3085,6 +3097,7 @@ if (isStoryMode) {
     generateMap(); 
     let pS = getSafeSpawn(false); 
     player = new Character(pS.x, pS.y, true);
+    syncPlayerHairToActor(player);
   
     if (smgUnlocked) { player.mags["MACHINE GUN"] = 3; player.weaponAmmo["MACHINE GUN"] = playerMagazineCapacity(WEAPONS.SMG); }
     if (dualSmgUnlocked) { player.mags["DUAL SMGS"] = 3; player.weaponAmmo["DUAL SMGS"] = playerMagazineCapacity(WEAPONS.DUAL_SMG); }
@@ -3146,7 +3159,7 @@ if (isStoryMode) {
         // of this block rather than placed inline -- see below.
         let seedPopLevel = 0;
 
-        if (lvl === 1 && scripted) {
+        if (lvl === 1 && scripted && !cityDistrictOn(lvl)) {
             player.x = 600;
             player.y = 710;
 
@@ -3165,6 +3178,14 @@ if (isStoryMode) {
             player.x = 600;
             player.y = 2800;
             player.aimAngle = -HALF_PI;
+        }
+
+        // ?city=joliet: arrive on the street in front of the Rialto.
+        if (cityDistrictOn(lvl)) {
+            const sp = CityDistrict.spawn();
+            player.x = sp.x; player.y = sp.y; player.aimAngle = player.moveAngle = sp.aim;
+            streakMsgText = "DOWNTOWN JOLIET — RIALTO SQUARE";
+            streakMsgTimer = 240;
         }
 
         if (lvl === 3 && scripted) {
@@ -3258,7 +3279,7 @@ if (isStoryMode) {
             lvl4Phase = 1;
             lvl4Timer = 90; // Wait 1.5 seconds before walking
 
-        } else if (isStoryMode && (lvl === 1 || lvl === 2) && !storyArcCleared(lvl)) {
+        } else if (isStoryMode && (lvl === 1 || lvl === 2) && !storyArcCleared(lvl) && !cityDistrictOn(lvl)) {
             // Stick City and the Undercity open with their own population
             // standing around the blocks, not with wanderers. See
             // seedSectorPopulation() for why this cannot go through
@@ -3276,8 +3297,11 @@ if (isStoryMode) {
             
 
 
+        // Stick City's random barrels and packs know its blocks, not the district's.
+        if (!cityDistrictOn(lvl)) {
         for (let i = 0; i < 12; i++) { let bS = getSafeSpawn(false); barrels.push({ x: bS.x, y: bS.y, hp: 20 }); }
         for (let i = 0; i < floor(random(2, 5)); i++) { let hS = getSafeSpawn(false); healthPacks.push({ x: hS.x, y: hS.y }); }
+        }
         
         if (isStoryMode) {
             for (let i = 0; i < 8; i++) { let gS = getSafeSpawn(false); grenadePickups.push({ x: gS.x, y: gS.y }); }
@@ -3351,6 +3375,8 @@ const FRONTIER_TOWN_LANDMARKS = {
   sheriff: { x: 1602, y: -2000, w: 225, h: 170 },
   board: { x: 1450, y: -2110 },
   duel: { x: 1300, y: -1140 },
+  // The barber's door, on the boardwalk below its south front.
+  barber: { x: 740, y: -1350, w: 185, h: 130, door: { x: 740, y: -1252 } },
   bounds: { x0: -450, y0: -4800, x1: 3600, y1: 300 }
 };
 function frontierTownLandmarks() { return FRONTIER_TOWN_LANDMARKS; }
@@ -4094,7 +4120,7 @@ function legacyGenerateMap() {
     let startBy = (currentLevel === 1) ? -3 : -1;
     let endBy = (currentLevel === 1) ? 3 : 1;
 
-    if (currentLevel === 1) {
+    if (currentLevel === 1 && !cityDistrictOn()) {
         // The two Great Gates. NORTH leads to the NM-0 HQ; SOUTH is the one the
         // opening objective sends you at. Both are shootable walls whose collapse
         // fires triggerGateAmbush(), so each needs its own slab -- the southern
@@ -4140,7 +4166,16 @@ function legacyGenerateMap() {
         sealedSector = { x0: -4200, x1: 5400, y0: -3800, y1: 5000 };
     }
 
-    if (currentLevel === 2) {
+    if (currentLevel === 2 && level2Forest()) {
+        // THE FOREST LEVEL keeps one piece of the Undercity: the south gate the
+        // player arrives at, with its two guard walls. It is the landmark the
+        // sector opens on and still the wall the gate ambush is fought at.
+        // Everything that stood north of it -- the blocks, the curtain walls,
+        // the north gate -- is woodland now. See LEVEL 2 IS THE FOREST.
+        buildings.push({ x: 600, y: 3000, w: 3600, h: 800, isGovFortress: true, details: [], hp: 3000, maxHp: 3000, hitFlash: 0 });
+        buildings.push({ x: 400, y: 2500, w: 150, h: 40, isWall: true });
+        buildings.push({ x: 800, y: 2500, w: 150, h: 40, isWall: true });
+    } else if (currentLevel === 2) {
         // The Undercity gets the same treatment Stick City has: two breachable
         // gates on the north and south approaches and a curtain wall down each
         // flank joining them, so the blocks are genuinely enclosed and the only
@@ -4173,7 +4208,10 @@ function legacyGenerateMap() {
         sealedSector = { x0: -1200, x1: 2400, y0: -1400, y1: 2600 };
     }
 
-    for (let bX = startBx; bX <= endBx; bX++) {
+    // The forest level lays no blocks: no buildings, alleys, dumpsters or
+    // street lights. The towers below still go up, in the trees.
+    const blockGrid = !(currentLevel === 2 && level2Forest()) && !cityDistrictOn();
+    for (let bX = startBx; blockGrid && bX <= endBx; bX++) {
       for (let bY = startBy; bY <= endBy; bY++) {
         let blockStartX = bX * 1200 + 120, blockStartY = bY * 1200 + 120;
         let bldStartX = blockStartX + sidewalkW, bldStartY = blockStartY + sidewalkW;
@@ -4303,7 +4341,7 @@ function legacyGenerateMap() {
       }
     }
 
-    if ((currentLevel === 1 || currentLevel === 2) && isStoryMode) {
+    if ((currentLevel === 1 || currentLevel === 2) && isStoryMode && !cityDistrictOn()) {
         let cDist = (currentLevel === 1) ? 3 : 1;
         let corners = [ 
             { x: -cDist * 1200 + 600, y: -cDist * 1200 + 600 }, 
@@ -4311,6 +4349,8 @@ function legacyGenerateMap() {
             { x: -cDist * 1200 + 600, y:  cDist * 1200 + 600 }, 
             { x:  cDist * 1200 + 600, y:  cDist * 1200 + 600 } 
         ];
+        // In the forest the same four corners, each stepped off the tracks.
+        if (currentLevel === 2 && level2Forest()) corners = level2TowerSites();
         let chosenCorners = [];
         while (chosenCorners.length < 2) { 
             let randCorner = corners[Math.floor(Math.random() * corners.length)]; 
@@ -6014,6 +6054,9 @@ function _elevProtectedFlatFactor(bm, wx, wy) {
   if (factor > 0 && typeof nearAnchor === 'function' && nearAnchor(bm, wx, wy, 260)) {
     return 0;
   }
+  // The forest grades its tracks and rivers (woodlandGradeAt) and keeps only
+  // its sites level. See LEVEL 2 TERRAIN: GRADED ROADS, NOT TRENCHES.
+  if (bm === 2 && LEVEL2_TERRAIN_V2) return factor > 0 ? Math.min(factor, level2SiteFlatFactor(wx, wy)) : factor;
   if (bm === 2 && factor > 0 && typeof woodHasTrunk === 'function') {
     const cx = Math.floor(wx / CHUNK_W), cy = Math.floor(wy / CHUNK_W);
     for (let col = cx - 1; col <= cx + 1; col++) {
@@ -6063,6 +6106,11 @@ function _elevTerrainEnvCtxForBiome(bm) {
       cacheKey: 'live_b' + b,
       useCachedGrid: true,
       isProtectedFlat: _elevProtectedFlatFactor,
+      // The forest grades its roads and keeps its own sites level, so the
+      // Undercity's old flat square goes. See LEVEL 2 TERRAIN.
+      noOriginCore: b === 2 && LEVEL2_TERRAIN_V2,
+      gradeAt: b === 2 && LEVEL2_TERRAIN_V2 ? woodlandGradeAt : undefined,
+      landformScale: b === 2 && LEVEL2_TERRAIN_V2 ? woodlandLandformScale : undefined,
       legacyElevFn: (bId, wx, wy) => {
         if (BIOME_ACTIVE && bId === currentBiome) return _legacyGroundElev(wx, wy);
         if (bId === 3 && typeof frontierCanyonHeight === 'function') return frontierCanyonHeight(wx, wy);
@@ -6113,7 +6161,12 @@ function _legacyGroundElev(x, y, hint) {
 
 // Render scale for a figure standing at (x, y). Height reads as proximity.
 function elevRenderScale(x, y, hint) {
-  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && currentBiome >= 1 && currentBiome <= 7) return ElevatedTerrain.computeRenderScale(groundElev(x, y, hint));
+  if (BIOME_ACTIVE && typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && currentBiome >= 1 && currentBiome <= 7) {
+    const s = ElevatedTerrain.computeRenderScale(groundElev(x, y, hint));
+    // With the relief light the ground carries the height (TERRAIN RELIEF
+    // LIGHT); the figure keeps a little of the growth as nearness.
+    return reliefActive() ? 1 + (s - 1) * RELIEF_FIGURE_SCALE : s;
+  }
   if (!elevZones() && (!BIOME_ACTIVE || (currentBiome !== 1 && currentBiome !== 2 && currentBiome !== 3))) return 1;
   const s = 1 + groundElev(x, y, hint) * ELEV_SCALE;
   return s < ELEV_SCALE_LO ? ELEV_SCALE_LO : s > ELEV_SCALE_HI ? ELEV_SCALE_HI : s;
@@ -6593,6 +6646,7 @@ function drawDepthSorted() {
   for (let i = 0; i < activeBuildings.length; i++) {
     const b = activeBuildings[i];
     if (b.isForestTimber) continue; // Collision companion; live decor owns the entire visible volume.
+    if (b.cityPiece) continue;      // Collision only: the district's shells are drawn instead.
     // The same cull both draw functions apply. Doing it once here keeps the
     // sort down to what is actually on screen, which is a fraction of the
     // 1500-unit ring activeBuildings holds. A biome prop paints its own shadow
@@ -6625,6 +6679,9 @@ function drawDepthSorted() {
     if (splitMass && b._splitMass === true && b.isBlockBuilding) { roofs.push(b); continue; }
     masses.push(b);
   }
+  // The Joliet district's building shells: walls first, roofs last, like the
+  // city kit's blocks (city-district.js).
+  if (cityDistrictOn()) CityDistrict.collectMasses(masses, roofs, splitMass);
   // The walk and the stair treads stay in the ground pass. These two posts
   // stand beside the route; the beam and sign bridge over the route entirely.
   if (frontierTownEntranceVisible()) for (const post of _frontierEntrancePosts) {
@@ -6648,7 +6705,7 @@ function drawDepthSorted() {
         cel: split,
         lightDx: LIGHT_DX,
         lightDy: LIGHT_DY,
-        webgl3dActive: typeof ElevatedTerrain.isTerrain3DActive === 'function' && ElevatedTerrain.isTerrain3DActive(),
+        webgl3dActive: (typeof ElevatedTerrain.isTerrain3DActive === 'function' && ElevatedTerrain.isTerrain3DActive()) || reliefActive(),
       },
       _elevTerrainEnvCtx()
     );
@@ -6716,6 +6773,7 @@ function drawDepthSorted() {
   }
   actors.sort((p, q) => p._depthKey - q._depthKey);
   if (PLAYER3D_ATLAS_ON) { player3DPrepareAtlas(actors); profLap('dds.atlasPrepare'); }
+  if (BIOME_ACTIVE && currentBiome === 2) { wildlifePrepareAtlas(actors); profLap('dds.wildAtlas'); }
   const previousBoxingPass = boxingBeginFigurePass(actors);
   try {
     profLap('dds.actorDepth');
@@ -6782,9 +6840,12 @@ function drawDepthSorted() {
   for (let i = 0; i < _forestCrowns.length; i++) {
     paintForestClutter(window, _forestCrowns[i], frameCount, 'wood');
   }
-  for (let i = 0; i < _forestCrowns.length; i++) {
-    paintForestClutter(window, _forestCrowns[i], frameCount, 'foliage');
-  }
+  forestCrownSpritesBegin();
+  try {
+    for (let i = 0; i < _forestCrowns.length; i++) {
+      paintForestClutter(window, _forestCrowns[i], frameCount, 'foliage');
+    }
+  } finally { forestCrownSpritesEnd(); }
   _forestCrowns.length = 0;
   for(const b of activeBuildings)if(b.isUBarrier&&b.hp>0&&inView(b.x,b.y,Math.max(b.w||0,b.h||0)+150)) {
     drawSandbagBarrierHealth(b);
@@ -7680,6 +7741,8 @@ function drawBuildings(list, i0, i1) {
   let _bk = null, _bt = 0;
   for (let _i = _lo; _i < _hi; _i++) { let b = _arr[_i];
     _lgClose();
+    if (b.cityShell) { CityDistrict.draw(b, _massPart, b._roofEdge === true); continue; }
+    if (b.cityPiece) continue;
     if (_bp && _bk) { const t = _profNow(); profSub(_bk, t - _bt); _bk = null; }
     if (!inView(b.x, b.y, Math.max(b.w || 0, b.h || 0) + 150)) continue;
     if (_bp) { _bk = 'bld.' + (_massPart === 1 ? 'walls.' : _massPart === 2 ? 'roofs.' : 'whole.') + buildingProfKind(b); _bt = _profNow(); }
@@ -10020,6 +10083,7 @@ function resetRunState() {
   weather = null; isRaining = false; lastWeatherRollHour = -1;
   worldTimeMs = DAY_MS * (8 / 24); clockLastMs = null; worldClockDtMs = 0;
   window.worldClockSeeded = false;
+  resetPlayerHairState();
   extraction = null; travelDirection = null;
   window.travelArrival = null; window.__biomeAnchorPending = null;
   militaryToBring = 0; window.escortHome = null; window.escortWasF = 0;
@@ -10067,7 +10131,7 @@ function resetRunState() {
   squadCommandMode = false; squadCommand = null;
   killcamMode = false; killcamTarget = { x: 0, y: 0 }; killcamTimer = 0;
   doTick = true; winTimer = 0; playerRespawnTimer = 0;
-  screenShake = 0; camX = 0; camY = 0; zoom = 0.66;
+  screenShake = 0; camX = 0; camY = 0; zoom = 0.66; cameraLeanReset();
   hpGhost = 100; hpGhostHold = 0; hpPrev = 100;
   shGhost = 100; shGhostHold = 0; shPrev = 100;
   meleeInputHeld = false; cannonInputHeld = false; grenadeInputHeld = false;
@@ -10660,6 +10724,155 @@ function profEndFrame() {
   P.frames = 0; P.dtAcc = 0; P.worst = 0;
 }
 
+// HOLD THE AIM ONE WAY AND THE CAMERA MOVES ROUND BEHIND IT.
+//
+// Aim up for a moment and the camera eases lower behind the player: the 3D
+// figures show more of the side that faces the bottom of the screen -- his
+// back -- and the view breathes out a little, so there is more of it ahead.
+// Aim left or right and it slides round behind him the same way: his back
+// turns toward you, and the view widens. Aim down and it eases lower in front
+// of him instead: more chest and face, and the view closes in a touch as the
+// camera comes down toward him.
+//
+// Letting go does not snap it back. It waits RELEASE ms first, and so does the
+// look-ahead toward the aim (cameraAimPan): a thumb moving between the HEAD,
+// BODY and LEGS pads lifts the stick and lands it again at zero, and every
+// switch used to swing the camera in and out. Then it eases home.
+//
+// Only the figures take the extra tilt (Player3DRefinement.setObliqueTilt), and
+// all of them do, because it is one camera. Buildings, props and the terrain
+// keep MASS_TILT: terrain chunks are baked with it and cannot follow a camera
+// that moves every few seconds. Horses are flat 2D art, so while the player
+// rides, the lean stays level rather than slide him off the saddle.
+//
+// ?camlean=0 turns the lean off and leaves the figures at OBLIQUE_TILT exactly;
+// ?camlean=1.5 makes it half again as strong. Neither changes the look-ahead.
+const CAM_LEAN = {
+  gain: (() => {
+    const m = typeof location !== 'undefined' && /[?&]camlean=([0-9.]+)/.exec(location.search || '');
+    const v = m ? parseFloat(m[1]) : 1;
+    return Number.isFinite(v) ? Math.max(0, Math.min(3, v)) : 1;
+  })(),
+  DWELL: 600,     // ms the aim must stay one way before the camera moves
+  RELEASE: 700,   // ms the camera holds after the aim lets go or swings away
+  EASE_IN: 1100,  // ms from level to fully moved
+  EASE_OUT: 800,  // ms back to level
+  TURN: 900,      // ms to swing round to the opposite side (half that to the next)
+  PAN_EASE: 260,  // ms: the look-ahead's glide home once RELEASE is up (time constant)
+  CONE: 0.80,     // to start: within ~37 degrees of straight up, down, left or right
+  KEEP: 0.62,     // ...and to stay, once moved: within ~52 degrees
+  TILT: 0.16,     // how far the figures' camera moves (OBLIQUE_TILT, at rest, is 0.20)
+  WIDEN: 0.035,   // aiming up, left or right, the zoom eases out this much
+  CLOSE: 0.025,   // aiming down, it eases in this much
+  sign: 0, hold: 0, away: 0, held: false, toward: 0, ramp: 0, amt: 0,
+  x: 0, y: 0, z: 0,                 // where the lean points: figure tops (screen x, y), zoom
+  pan: 0, panAway: 0, panAngle: 0,  // the held look-ahead (cameraAimPan)
+  frame: -1,
+};
+// Up, down, left, right: the aim's axis; which way the figures' tops move on
+// screen (x right, y down, in units of TILT); and the zoom (-1 out, 1 in).
+const CAM_LEAN_DIRS = [null,
+  { ax: 0, ay: -1, x: 0, y: -1, z: -1 },  // 1 up: the camera drops behind him, to the south
+  { ax: 0, ay: 1, x: 0, y: -1, z: 1 },    // 2 down: it drops in front of him, still south
+  { ax: -1, ay: 0, x: -1, y: 0, z: -1 },  // 3 left: it slides round behind him, to the east
+  { ax: 1, ay: 0, x: 1, y: 0, z: -1 },    // 4 right: and to the west
+];
+function cameraLeanApply() {
+  const L = CAM_LEAN;
+  if (!(L.gain > 0)) return;
+  const R = typeof Player3DRefinement === 'object' && Player3DRefinement;
+  if (!R || typeof R.setObliqueTilt !== 'function') return;
+  const k = L.TILT * L.gain * L.amt;
+  R.setObliqueTilt(R.OBLIQUE_TILT - k * L.y, k * L.x);
+}
+function cameraLeanReset() {
+  const L = CAM_LEAN;
+  L.sign = 0; L.hold = 0; L.away = 0; L.held = false; L.toward = 0; L.ramp = 0; L.amt = 0;
+  L.x = 0; L.y = 0; L.z = 0; L.pan = 0; L.panAway = 0; L.panAngle = 0;
+  cameraLeanApply();
+}
+// Which way the player is holding the aim: 1-4 as CAM_LEAN_DIRS, 0 none.
+// Aiming means the stick pushed past the same 15% the touch controls count as
+// aiming (a mouse counts while its button is down), and the direction is the
+// way the figure actually faces, so a bow drawn back reads the way it points.
+// The direction already held (`keep`) holds out to KEEP; any other must come
+// within CONE of its axis.
+function cameraLeanAim(keep) {
+  if (isDead || !player || player.dead || !(player.hp > 0) || player.mounted ||
+      !rightStick || !rightStick.active) return 0;
+  const travel = Number.isFinite(rightStick.dist) ? rightStick.dist : Math.hypot(rightStick.dx || 0, rightStick.dy || 0);
+  if (!(travel > .15)) return 0;
+  const a = player.aimAngle || 0, ax = Math.cos(a), ay = Math.sin(a);
+  if (keep) {
+    const d = CAM_LEAN_DIRS[keep];
+    if (ax * d.ax + ay * d.ay >= CAM_LEAN.KEEP) return keep;
+  }
+  for (let i = 1; i < CAM_LEAN_DIRS.length; i++) {
+    const d = CAM_LEAN_DIRS[i];
+    if (ax * d.ax + ay * d.ay >= CAM_LEAN.CONE) return i;
+  }
+  return 0;
+}
+function cameraLeanToward(v, to, step) {
+  return v < to ? Math.min(to, v + step) : Math.max(to, v - step);
+}
+// Once a frame, from the camera. `live` when the ordinary walking camera is in
+// charge; any other camera (killcam, cutscenes, build placement) eases it out.
+function cameraLeanStep(live) {
+  const L = CAM_LEAN;
+  if (L.frame === frameCount) return;
+  L.frame = frameCount;
+  // Under another camera the look-ahead keeps nothing back for later.
+  if (!live) L.panAway = Math.max(L.panAway, L.RELEASE);
+  if (!(L.gain > 0)) return;
+  const dt = Math.min(100, Math.max(0, Number(deltaTime) || 0));
+  const aim = live ? cameraLeanAim(L.held ? L.toward : 0) : 0;
+  if (aim) {
+    L.away = 0;
+    if (aim !== L.sign) { L.sign = aim; L.hold = 0; }
+    L.hold += dt;
+    // A swing to another direction keeps the camera where it is; it only turns
+    // to the new side once that has been held as long as the first.
+    if (L.hold >= L.DWELL) {
+      if (!L.held && L.ramp <= 0) { const d = CAM_LEAN_DIRS[aim]; L.x = d.x; L.y = d.y; L.z = d.z; }
+      L.held = true; L.toward = aim;
+    }
+  } else if (!live || (L.away += dt) > L.RELEASE) {
+    L.sign = 0; L.hold = 0; L.held = false;
+  }
+  L.ramp = L.held ? Math.min(1, L.ramp + dt / L.EASE_IN) : Math.max(0, L.ramp - dt / L.EASE_OUT);
+  if (L.held) {
+    const d = CAM_LEAN_DIRS[L.toward], step = 2 * dt / L.TURN;
+    L.x = cameraLeanToward(L.x, d.x, step);
+    L.y = cameraLeanToward(L.y, d.y, step);
+    L.z = cameraLeanToward(L.z, d.z, step);
+  }
+  L.amt = L.ramp * L.ramp * (3 - 2 * L.ramp);
+  cameraLeanApply();
+}
+// The walking camera's zoom, as a multiple of its usual target.
+function cameraLeanZoom() {
+  const L = CAM_LEAN, k = L.amt * L.gain;
+  if (!(k > 0)) return 1;
+  return 1 + k * (L.z < 0 ? L.WIDEN * L.z : L.CLOSE * L.z);
+}
+// The walking camera's look-ahead toward the aim, in world units: 150 at full
+// stick. It rises with the stick at once; when the aim lets go or eases off it
+// holds for RELEASE ms and only then glides back. It points where the aim
+// points while the stick is held, and stays put while it is not -- a figure
+// that is not aiming turns to face where it walks, and the camera should not
+// swing round with it in the moment a thumb moves between the aim pads.
+function cameraAimPan() {
+  const L = CAM_LEAN;
+  const dt = Math.min(100, Math.max(0, Number(deltaTime) || 0));
+  const travel = rightStick && rightStick.active && Number.isFinite(rightStick.dist) ? Math.max(0, rightStick.dist) : 0;
+  const want = 150 * travel;
+  if ((want >= L.pan || travel > .15) && player) L.panAngle = player.aimAngle || 0;
+  if (want >= L.pan) { L.pan = want; L.panAway = 0; }
+  else if ((L.panAway += dt) > L.RELEASE) L.pan = want + (L.pan - want) * Math.exp(-dt / L.PAN_EASE);
+  return L.pan;
+}
+
 function draw() {
   handleControllerUIInput();
   drawGameFrame();
@@ -10700,6 +10913,13 @@ function drawGameFrame() {
         rect(mChipX, mChipY, 140, menuLayout.chip.h, 6);
         fill(levelSelectStory ? color(255, 200, 0) : color(140)); noStroke(); textSize(12);
         text(levelSelectStory ? "STORY (DEBUG)" : "ARCADE", mChipX + 70, mChipY + menuLayout.chip.h / 2);
+
+        // --- DEBUG: straight into downtown Joliet ---------------------------
+        const jChip = menuLayout.joliet;
+        fill(18, 46, 52); stroke(70, 210, 220); strokeWeight(2);
+        rect(jChip.x, jChip.y, jChip.w, jChip.h, 6);
+        fill(130, 232, 240); noStroke(); textSize(12);
+        text(cityDistrictMenuLabel(), jChip.x + jChip.w / 2, jChip.y + jChip.h / 2);
 
         for (let i = 1; i <= 7; i++) {
             fill(levelSelectStory ? color(48, 40, 20) : color(40));
@@ -11002,7 +11222,8 @@ function drawGameFrame() {
             // a wall breach must not run the Directive early (which is what put
             // the player out in the woodland with the towers still standing) and
             // must not replay the liberation cutscene once the arc is over.
-            streakMsgText = window.undercityNorthBreached && window.undercitySouthBreached
+            streakMsgText = level2Forest() ? "SOUTH GATE BREACHED"
+                : window.undercityNorthBreached && window.undercitySouthBreached
                 ? "WALL BREACHED — THE UNDERCITY IS OPEN"
                 : (window.undercityNorthBreached ? "NORTH WALL BREACHED" : "SOUTH WALL BREACHED");
             streakMsgTimer = 180;
@@ -11089,20 +11310,24 @@ function drawGameFrame() {
         // enough to show the whole outline, because a ghost whose edges are off
         // screen is one the player cannot line up.
         const _bz = (typeof buildPlacementZoom === 'function') ? buildPlacementZoom() : null;
-        zoom = lerp(zoom, _bz !== null ? _bz : (inOverworldView ? 0.45 : targetZoom), _bz !== null ? 0.14 : 0.1);
+        cameraLeanStep(_bz === null && !inOverworldView);
+        zoom = lerp(zoom, _bz !== null ? _bz : (inOverworldView ? 0.45 : targetZoom * cameraLeanZoom()), _bz !== null ? 0.14 : 0.1);
         if (window.currentPan === undefined) window.currentPan = 0;
 
-        let targetPan = rightStick.active ? (150 * rightStick.dist) : 0; 
+        // The look-ahead toward the aim holds a moment when the aim lets go --
+        // a thumb moving between the aim pads -- before it eases home.
+        let targetPan = cameraAimPan();
         window.currentPan = lerp(window.currentPan, targetPan, 0.1);
+
+        let targetCamX = player.x + cos(CAM_LEAN.panAngle) * window.currentPan;
+        let targetCamY = player.y + sin(CAM_LEAN.panAngle) * window.currentPan;
         
-        let targetCamX = player.x + cos(player.aimAngle) * window.currentPan;
-        let targetCamY = player.y + sin(player.aimAngle) * window.currentPan;
-        
-        camX = lerp(camX, targetCamX - (width / 2) / zoom, 0.08); 
+        camX = lerp(camX, targetCamX - (width / 2) / zoom, 0.08);
         camY = lerp(camY, targetCamY - (height / 2) / zoom, 0.08);
     }
 }
-
+// Killcam and cutscene cameras: the lean eases back to level under them.
+cameraLeanStep(false);
 }
 doTick = (!killcamMode || (frameCount % 4 === 0)) && !isPaused && !inDarchonCall && !inTownCutscene && !inFarmCutscene && !inFarmPostCutscene && !inPostAmbushCutscene && !inFortCutscene && !undergroundRouteBusy();
 updateSwordHitFeedback();
@@ -12418,13 +12643,17 @@ if (swordPickedUp || window.pickaxeOwned || window.shovelOwned) {
           drawUpgradeMenu();
       } 
       else if (pauseMenuState === "TABLET") {
-          fill(0, 150, 255); textSize(40); text("DAD'S TABLET", width/2, height/2 - 150);
-          drawBtn(height/2 - 100, "SUIT AUGMENTS");
-          drawBtn(height/2 - 50, "WEAPONS");
-          drawBtn(height/2, "INVENTORY");
-          drawBtn(height/2 + 50, "JOURNAL");
-          drawBtn(height/2 + 100, "BACK");
+          fill(0, 150, 255); textSize(40); text("DAD'S TABLET", width/2, height/2 - 175);
+          drawBtn(height/2 - 125, "SUIT AUGMENTS");
+          drawBtn(height/2 - 75, "WEAPONS");
+          drawBtn(height/2 - 25, "INVENTORY");
+          drawBtn(height/2 + 25, "GROOMING & HAIR");
+          drawBtn(height/2 + 75, "JOURNAL");
+          drawBtn(height/2 + 125, "BACK");
       } 
+      else if (pauseMenuState === "GROOMING") {
+          drawPlayerGroomingMenu();
+      }
       else if (pauseMenuState === "INVENTORY") {
           drawForestHuntInventory();
       } 
@@ -13482,6 +13711,9 @@ function updateHealthPacks() {
 //  RUN START
 // ###########################################################################
 function beginSelectedRun() {
+    // Level 1 is Joliet only for the debug jump, or for a ?city=joliet session.
+    if (typeof CityDistrict !== 'undefined') CityDistrict.setEnabled(pendingCityDistrict || CityDistrict.flag);
+    pendingCityDistrict = false;
     resetRunState();
     started = true;
     isStoryMode = pendingStoryMode;
@@ -13504,6 +13736,28 @@ function beginSelectedRun() {
 
     if (sfx.bgm && sfx.bgm.paused) sfx.bgm.play().catch(e => console.log(e));
     if (sfx.ctx && sfx.ctx.state === 'suspended') sfx.ctx.resume();
+}
+
+// DEBUG: the main menu's straight line into downtown Joliet. The district is
+// fetched from this server the first time it is asked for (no ?city=joliet
+// needed); then the run starts like the STORY (DEBUG) level 1 shortcut, at
+// normal difficulty, on Chicago Street in front of the Rialto.
+let cityDistrictMenuFailedAt = -1;
+function startCityDistrictDebug() {
+  if (typeof CityDistrict === 'undefined' || CityDistrict.loading || started) return;
+  CityDistrict.request((err) => {
+    if (err) { cityDistrictMenuFailedAt = frameCount; return; }
+    if (started) return;
+    pendingLevel = 1; pendingStoryMode = true; pendingDebugStory = true; pendingCityDistrict = true;
+    isHardMode = false; selectingDifficulty = false;
+    beginSelectedRun();
+  });
+}
+function cityDistrictMenuLabel() {
+  if (typeof CityDistrict === 'undefined') return 'JOLIET N/A';
+  if (CityDistrict.loading) return 'LOADING JOLIET...';
+  if (cityDistrictMenuFailedAt >= 0 && frameCount - cityDistrictMenuFailedAt < 240) return 'JOLIET UNAVAILABLE';
+  return 'JOLIET (DEBUG)';
 }
 
 // ---------------------------------------------------------------------------
@@ -14942,9 +15196,35 @@ function queueLevel2RobotRespawn(e) {
   level2RobotRespawnTimes.push(millis()+LEVEL2_OVERWORLD_ROBOT_RESPAWN_MS);
 }
 
+// THE WOODS STAY QUIET UNTIL THE TOWERS FALL.
+// The forest level's open road takes no wanderers at first: no roaming robot,
+// no rookie top-up and none of the four exterior patrol posts. That holds until
+// the sector's towers are down, or until the player has been 2000 m (the HUD
+// reads ten units to the metre) from the south gate where they arrived. Either
+// event opens the woods for the rest of the visit. A fresh entry asks again; the
+// towers' state is saved and the distance is re-measured.
+// None of the story's own rosters are wanderers. The gate and tower ambushes,
+// NM-0's posts and fort, and the eighty residents are not touched.
+const L2_SPAWN_POINT = { x: 600, y: 2800 };   // legacyStartAtLevel's arrival
+const L2_QUIET_RADIUS = 20000;                 // 2000 m
+let _l2WoodsOpen = false;
+function level2WoodsQuiet() {
+  if (_l2WoodsOpen || currentLevel !== 2 || !level2Forest()) return false;
+  // A sector with no standing tower (dropped, or never built) has no leash left.
+  let open = !!window.towersDefeated || sectorTowersAreDown(2) ||
+    !sectorTowers().some(b => b.hp > 0);
+  if (!open && player) {
+    const dx = player.x - L2_SPAWN_POINT.x, dy = player.y - L2_SPAWN_POINT.y;
+    open = dx * dx + dy * dy >= L2_QUIET_RADIUS * L2_QUIET_RADIUS;
+  }
+  if (open) _l2WoodsOpen = true;
+  return !open;
+}
+
 function ensureCityRookiePatrols() {
   if (gateAmbushIsolated()) return;
   if(!isStoryMode || !player || (currentLevel!==1 && currentLevel!==2))return;
+  if (level2WoodsQuiet()) return;
   const type=currentLevel===1?'NM0_ROOKIE':'NM0_ROOKIE_F';
   let slots=CITY_ROOKIE_PATROL_COUNT;
   if(currentLevel===2) {
@@ -15117,6 +15397,7 @@ function spawnSingleEnemy(seed = false) {
   // conversion. Never fall through to the old NORMAL/FEMALE_PISTOL ladder.
   if(currentLevel===1 || currentLevel===2) {
     if(!player || !inOuterRegion(player.x,player.y))return;
+    if(level2WoodsQuiet())return;
     const roamers=enemiesList.filter(e=>cityOverworldRoamer(e));
     if(roamers.length>=overworldEnemyCap())return;
     let type=null;
@@ -15389,9 +15670,22 @@ function seedSectorPopulation(level, count) {
   // The blocks they live around. Anything that is a mass with a footprint big
   // enough to stand beside -- not a lot, not a kerbside fitting, and not one of
   // the kilometre-long slabs the Great Gates are made of.
+  //
+  // The forest level has no blocks. Its residents keep to cover instead --
+  // beside a trunk, a boulder, a log pile, a cabin or a tower -- on the story
+  // ground where the Undercity stood, and none of them closer than a short
+  // walk from the gate, so the arrival is quiet.
+  const forest = level2Forest(level);
+  const S = L2_FOREST_SECTOR;
+  const onStoryGround = (x, y) => x > S.x0 + 60 && x < S.x1 - 60 && y > S.y0 + 60 && y < S.y1 - 900;
+  const FOREST_COVER = { BOULDER: 1, LOGPILE: 1, CABIN: 1, MONOLITH: 1 };
   const blocks = [];
   for (const b of buildings) {
     if (!b || !b.w || !b.h) continue;
+    if (forest) {
+      if ((b.isTreeTrunk || b.isTower || FOREST_COVER[b.propType]) && onStoryGround(b.x, b.y)) blocks.push(b);
+      continue;
+    }
     if (b.isGrassLot && !b.isPond) continue;
     if (b.isPond || b.isCropField || b.isParkingLot) continue;
     if (b.isStreetLight || b.isTreeTrunk || b.isDumpster || b.isBiomeProp) continue;
@@ -15410,10 +15704,37 @@ function seedSectorPopulation(level, count) {
     const db = (b.x - player.x) * (b.x - player.x) + (b.y - player.y) * (b.y - player.y);
     return da - db;
   });
-  const pool = blocks.slice(0, Math.min(blocks.length, 150));
+  // A forest has hundreds of trunks where a city had a few dozen blocks, so
+  // the woods draw on far more of them to spread the roster through the trees.
+  const pool = blocks.slice(0, Math.min(blocks.length, forest ? 700 : 150));
+
+  // The woods are streamed, and the story ground is wider than the ring that
+  // is resident when the roster goes down. A resident tested only against
+  // buildings[] can come up inside a trunk of a chunk that loads a moment
+  // later, so the forest asks each chunk's own content, resident or not.
+  const chunkSolids = new Map();
+  const streamedClear = (x, y) => {
+    for (let j = Math.floor((y - 34) / CHUNK_W); j <= Math.floor((y + 34) / CHUNK_W); j++)
+      for (let i = Math.floor((x - 34) / CHUNK_W); i <= Math.floor((x + 34) / CHUNK_W); i++) {
+        const k = i + ',' + j;
+        let list = chunkSolids.get(k);
+        if (!list) {
+          const ch = chunkMgr && chunkMgr.chunks.get(k);
+          list = ch ? ch.solid : generateChunkContent(currentBiome, i, j).solid;
+          chunkSolids.set(k, list);
+        }
+        for (const b of list) {
+          if (b.noClip || (b.isGrassLot && !b.isPond) || !(b.w > 0) || !(b.h > 0)) continue;
+          if (x + 34 > b.x - b.w / 2 && x - 34 < b.x + b.w / 2 &&
+              y + 34 > b.y - b.h / 2 && y - 34 < b.y + b.h / 2) return false;
+        }
+      }
+    return true;
+  };
 
   const clearAt = (x, y) => {
     if (typeof insideSector === 'function' && !insideSector(x, y)) return false;
+    if (forest && (!onStoryGround(x, y) || !streamedClear(x, y))) return false;
     for (const b of buildings) {
       if (b.noClip) continue;
       if (b.isGrassLot && !b.isPond) continue;
@@ -15455,7 +15776,8 @@ function seedSectorPopulation(level, count) {
     else if (side === 2) { x = b.x - b.w / 2 - gap;   y = b.y + t * b.h; }
     else                 { x = b.x + b.w / 2 + gap;   y = b.y + t * b.h; }
     const dx = x - player.x, dy = y - player.y;
-    if (dx * dx + dy * dy < 260 * 260) continue;       // not on the player's head
+    const keep = forest ? 520 : 260;
+    if (dx * dx + dy * dy < keep * keep) continue;     // not on the player's head
     if (!clearAt(x, y)) continue;
     const e = new Character(x, y, false, sectorPopType(level, random()));
     e.isPopulation = true;
@@ -20597,7 +20919,15 @@ function figureIdentity(c) {
            ninjaSuit:!!(c.isPlayer&&ninjaSuitUnlocked),chemistSuit:!!(c.isPlayer&&chemistSuitUnlocked),
            cowboySuit:!!(c.isPlayer&&cowboySuitEquipped),
            explosiveArmor:!!((c.isPlayer||c.isMilitary)&&explosiveArmorUnlocked),
-           jetpack:!!((c.isPlayer&&jetpackUnlocked)||c.eType==='AERIAL'||c.eType==='AERIAL_BOMBER'||c.eType==='AERIAL_TANK') };
+           jetpack:!!((c.isPlayer&&jetpackUnlocked)||c.eType==='AERIAL'||c.eType==='AERIAL_BOMBER'||c.eType==='AERIAL_TANK'),
+           hairGrowthStage:c.isPlayer?(Number(c.hairGrowthStage)||0):0,
+           beardGrowthStage:c.isPlayer?(Number(c.beardGrowthStage)||0):0,
+           hairStageIndex:c.isPlayer&&Number.isInteger(c.hairStageIndex)?c.hairStageIndex:0,
+           beardStageIndex:c.isPlayer&&Number.isInteger(c.beardStageIndex)?c.beardStageIndex:0,
+           hairStageFrac:c.isPlayer&&Number.isFinite(c.hairStageFrac)?c.hairStageFrac:0,
+           beardStageFrac:c.isPlayer&&Number.isFinite(c.beardStageFrac)?c.beardStageFrac:0,
+           hairBaseCol:c.isPlayer&&Array.isArray(c.hairBaseCol)?c.hairBaseCol.slice():null,
+           hairHiCol:c.isPlayer&&Array.isArray(c.hairHiCol)?c.hairHiCol.slice():null };
 }
 
 // Street residents use the same joints, soft cel surfaces and world light as
@@ -30707,6 +31037,7 @@ this.skeletonTimer = 0;
       updateCrouchFacing(this,typeof deltaTime==='number'?deltaTime:1000/60);
       updateStandingFacing(this,typeof deltaTime==='number'?deltaTime:1000/60);
       rememberFigureMotion(this,this.x-motionX,this.y-motionY);
+      updateCurrentPlayerHairPhysics(this,this.x-motionX,this.y-motionY);
     }
   }
 
@@ -38923,6 +39254,12 @@ function drawUI() {
     text('render fault (' + ff.where + ' x' + ff.n + '): ' + ff.msg, 12, height - 23);
     pop();
   }
+  // ?city=joliet draws OpenStreetMap data, whose licence asks for a credit in view.
+  if (typeof cityDistrictOn === 'function' && cityDistrictOn()) {
+    push(); noStroke(); textAlign(CENTER, BOTTOM); textSize(9); fill(255, 150);
+    text('© OpenStreetMap contributors', width / 2, height - 3);
+    pop();
+  }
   const hpNow = player ? max(0, player.hp) : 0;
   const hpMax = player ? Math.max(1, player.maxHp || 100) : 100;
   // Healing overtakes the trail rather than dragging it along behind.
@@ -41074,12 +41411,15 @@ else if (mx > width/2 - 120 && mx < width/2 + 120 && my > height/2 - 110 && my <
       else if (pauseMenuState === "TABLET") {
 
           if (mx > btnX && mx < btnX + btnW) {
-              if (my > height/2 - 100 && my < height/2 - 60) { pauseMenuState = "AUGMENTS"; return false; }
-              if (my > height/2 - 50 && my < height/2 - 10) { pauseMenuState = "WEAPONS"; return false; }
-              if (my > height/2 && my < height/2 + 40) { pauseMenuState = "INVENTORY"; return false; }
-              if (my > height/2 + 50 && my < height/2 + 90) { journalRead = true; pauseMenuState = "JOURNAL"; return false; }
-              if (my > height/2 + 100 && my < height/2 + 140) { pauseMenuState = "MAIN"; return false; } 
+              if (my > height/2 - 125 && my < height/2 - 85) { pauseMenuState = "AUGMENTS"; return false; }
+              if (my > height/2 - 75 && my < height/2 - 35) { pauseMenuState = "WEAPONS"; return false; }
+              if (my > height/2 - 25 && my < height/2 + 15) { pauseMenuState = "INVENTORY"; return false; }
+              if (my > height/2 + 25 && my < height/2 + 65) { playerHairGroomingReturnState = "TABLET"; pauseMenuState = "GROOMING"; return false; }
+              if (my > height/2 + 75 && my < height/2 + 115) { journalRead = true; pauseMenuState = "JOURNAL"; return false; }
+              if (my > height/2 + 125 && my < height/2 + 165) { pauseMenuState = "MAIN"; return false; } 
           }
+      } else if (pauseMenuState === "GROOMING") {
+          return handlePlayerGroomingClicks(mx, my);
       } else if (pauseMenuState === "INVENTORY") {
           return handleForestHuntInventoryTap(mx, my);
       } else { 
@@ -41449,6 +41789,10 @@ if (inTravelMenu) {
           if (mx > chip.x && mx < chip.x + chip.w && my > chip.y && my < chip.y + chip.h) {
               levelSelectStory = !levelSelectStory; sfx.charge(); return false;
           }
+          const jChip = menuLayout.joliet;
+          if (mx > jChip.x && mx < jChip.x + jChip.w && my > jChip.y && my < jChip.y + jChip.h) {
+              sfx.charge(); startCityDistrictDebug(); return false;
+          }
 
           for (let i = 1; i <= 7; i++) {
             let bx = menuLayout.x + (i - 1) * menuLayout.step, by = menuLayout.y;
@@ -41461,6 +41805,7 @@ if (inTravelMenu) {
               
               if (localStorage.getItem('urbanTwinStickSave') !== null && my > height / 2 + 140 && my < height / 2 + 190) {
                   started = true;
+                  if (typeof CityDistrict !== 'undefined') CityDistrict.setEnabled(CityDistrict.flag);
                   loadGame();
                   if (sfx.bgm && sfx.bgm.paused) sfx.bgm.play().catch(e => console.log(e));
                   if (sfx.ctx && sfx.ctx.state === 'suspended') sfx.ctx.resume();
@@ -41934,6 +42279,8 @@ function saveGame() {
         // The time of year rides with the time of day, lock included.
         seasonProgress: typeof seasonProgress !== 'undefined' ? seasonProgress : 0,
         seasonLocked: typeof seasonLocked !== 'undefined' ? !!seasonLocked : false,
+        // The player's hair: how long, what colour, when last cut.
+        playerHair: serializeCurrentPlayerHair(),
         // The sky, and where it is in its own cycle. isRaining alone is not the
         // weather: lastWeatherRollHour is what says whether this hour's roll has
         // already happened, and without it a reload either re-rolls immediately
@@ -41983,6 +42330,7 @@ function loadGame() {
         if (typeof state.seasonProgress === 'number' && Number.isFinite(state.seasonProgress))
           seasonProgress = _wrapSeason(state.seasonProgress);
         if (typeof state.seasonLocked === 'boolean') seasonLocked = state.seasonLocked;
+        restoreCurrentPlayerHair(state.playerHair);
         window.nm0AmbushClearedStatus = state.nm0AmbushClearedStatus || false;
         window.northGateBreached = state.northGateBreached || false;
         window.northGateBreachedStatus = state.northGateBreachedStatus || false;
@@ -42137,6 +42485,7 @@ function loadGame() {
         if (typeof state.seasonProgress === 'number' && Number.isFinite(state.seasonProgress))
           seasonProgress = _wrapSeason(state.seasonProgress);
         if (typeof state.seasonLocked === 'boolean') seasonLocked = state.seasonLocked;
+        restoreCurrentPlayerHair(state.playerHair);
         // Put the sky back where it was, rather than rolling a new one.
         //
         // Loading used to force isRaining false and set lastWeatherRollHour to
@@ -42406,7 +42755,7 @@ function loadGame() {
           if(actorStance(player)==='PRONE'&&!stanceProneSpotClear(player))resetActorStance(player,'CROUCH');
           // A chamber save must reopen on its player, rather than easing from
           // the lift entry across several screens of unlit rock.
-          window.currentPan=0;camX=player.x-width/(2*zoom);camY=player.y-height/(2*zoom);
+          window.currentPan=0;cameraLeanReset();camX=player.x-width/(2*zoom);camY=player.y-height/(2*zoom);
           viewLeft=camX;viewRight=camX+width/zoom;viewTop=camY;viewBottom=camY+height/zoom;
         }
     }
@@ -43743,6 +44092,310 @@ function isBiomeLevel(l) {
 // Streams chunks at all, either way.
 function isStreamedLevel(l) { return hasAuthoredCore(l) || isBiomeLevel(l); }
 
+// ###########################################################################
+//  LEVEL 2 IS THE FOREST
+//  The Undercity was a second walled city of 1200-pitch blocks in the same
+//  architecture as Stick City's. It is gone. Sector 02 opens at the south gate
+//  the player arrives at, and from there it is woodland in every direction:
+//  the streamed WOODLAND layout runs straight through the ground the blocks
+//  stood on. What stays authored is the gate itself -- the arrival landmark
+//  and still the wall the gate ambush is fought at -- and the two
+//  transmission towers the story asks you to drop, which stand in the trees.
+//
+//  The story still runs inside the old footprint (L2_FOREST_SECTOR): the
+//  eighty residents are placed there, and it is the "story ground" the
+//  curtain walls used to mark. The open-world roamers stay out of the whole
+//  wood, not just that ground, until the towers fall or the player is 2000 m
+//  out (level2WoodsQuiet). But no chunk is authored any more, so the streamer builds
+//  forest everywhere and only the gate and the towers carve their own ground
+//  out of it (level2ForestClearings).
+//
+//  The woods outside lose their city-style remnants too: the "ruins" and
+//  hamlet shells were the same block buildings the city used, and the car
+//  wrecks were city junk (stripWoodlandCityRemnants). NM-0's posts -- any
+//  checkpoint or watchtower, and the Timber Watch fort -- stay.
+//
+//  ?undercity=1 builds the old walled city and its woodland for comparison.
+// ###########################################################################
+// ###########################################################################
+//  ?city=joliet: LEVEL 1 IS DOWNTOWN JOLIET
+//  city-district.js streams a baked OpenStreetMap downtown (Joliet, IL; see
+//  tools/city/bake-joliet.js) in place of Stick City's authored blocks. No
+//  gate, curtain wall, tower or sector roster is built: the district is free
+//  roam for now, and it is the story ground, so the open road's wanderers
+//  keep out of it. Every chunk over it is the district's own, ground and all.
+// ###########################################################################
+function cityDistrictOn(level) {
+  return (level === undefined ? currentLevel : level) === 1 &&
+    typeof CityDistrict !== 'undefined' && CityDistrict.ready();
+}
+function cityDistrictCore() {
+  const b = CityDistrict.bounds();
+  return { x0: Math.floor(b[0] / CHUNK_W) * CHUNK_W, y0: Math.floor(b[1] / CHUNK_W) * CHUNK_W,
+           x1: Math.ceil(b[2] / CHUNK_W) * CHUNK_W, y1: Math.ceil(b[3] / CHUNK_W) * CHUNK_W,
+           rx0: b[0], ry0: b[1], rx1: b[2], ry1: b[3] };
+}
+
+const LEVEL2_UNDERCITY = typeof location !== 'undefined' && /[?&]undercity=1\b/.test(location.search || '');
+function level2Forest(level) { return (level === undefined ? currentLevel : level) === 2 && !LEVEL2_UNDERCITY; }
+// The old sealed sector plus the gate, which is the ground the story is set on.
+const L2_FOREST_SECTOR = { x0: -1200, x1: 2400, y0: -1400, y1: 3400 };
+// The gate slab (x -1200..2400, y 2600..3400) with both its aprons: the ground
+// the hills keep off, so the wall and the arrival stand level.
+const L2_ARRIVAL_GROUND = { x: 600, y: 2890, hw: 1860, hh: 980 };
+// The four corners legacyGenerateMap() picks two transmission towers from --
+// the middles of the Undercity's corner blocks. In the woods two of them fall
+// on a track, so each tower steps off to the nearest ground that is clear of
+// the trails, the river and any spur road (level2TowerSites). The test reads
+// only the network's own geometry, never the heights or the pools, because
+// the heights read these sites back through the ground mask; marsh, where the
+// pools are, is simply avoided.
+const L2_TOWER_CORNERS = [{ x: -600, y: -600 }, { x: 1800, y: -600 }, { x: -600, y: 1800 }, { x: 1800, y: 1800 }];
+let _l2TowerSites = null;
+function level2TowerSiteClear(x, y, r) {
+  const cx = Math.floor(x / CHUNK_W), cy = Math.floor(y / CHUNK_W), RH = ROAD_HALF.WOODLAND;
+  for (let col = cx - 1; col <= cx + 1; col++) {
+    if (woodHasTrunk(2, col) && crossesNS((sy) => woodTrailX(2, col, sy), x, y, r, r, RH)) return false;
+  }
+  for (let row = cy - 1; row <= cy + 1; row++) {
+    if (woodHasLink(2, row) && crossesEW((sx) => woodLinkY(2, row, sx), () => RH, x, y, r, r)) return false;
+    if (woodHasRiver(2, row) &&
+        crossesEW((sx) => woodRiverY(2, row, sx), (sx) => woodRiverHalf(2, row, sx) * 1.35, x, y, r, r)) return false;
+  }
+  for (const [dx, dy] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) {
+    if (woodLegacyRegion(2, x + dx, y + dy) === RG_MARSH) return false;
+  }
+  for (let row = cy - 1; row <= cy + 1; row++) for (let col = cx - 1; col <= cx + 1; col++) {
+    const ox = col * CHUNK_W, oy = row * CHUNK_W;
+    const near = x + r > ox && x - r < ox + CHUNK_W && y + r > oy && y - r < oy + CHUNK_W;
+    if (!near) continue;
+    // A marsh chunk's spur depends on its pools; keep out of such a chunk.
+    if (woodLegacyRegion(2, ox + 600, oy + 600) === RG_MARSH) return false;
+    const sp = woodSpur(2, col, row);
+    if (sp && segHitsRect(sp.x0, sp.y0, sp.x1, sp.y1, x, y, r + SPUR_HALF, r + SPUR_HALF)) return false;
+  }
+  return true;
+}
+function level2TowerSites() {
+  if (_l2TowerSites) return _l2TowerSites;
+  _l2TowerSites = L2_TOWER_CORNERS.map((c) => {
+    for (let d = 0; d <= 720; d += 60) {
+      const n = d === 0 ? 1 : 16;
+      for (let k = 0; k < n; k++) {
+        const a = k * Math.PI * 2 / n, x = Math.round(c.x + Math.cos(a) * d), y = Math.round(c.y + Math.sin(a) * d);
+        if (level2TowerSiteClear(x, y, 230)) return { x, y };
+      }
+    }
+    return { x: c.x, y: c.y };
+  });
+  return _l2TowerSites;
+}
+function level2ForestCore() {
+  const s = L2_FOREST_SECTOR;
+  return { x0: Math.floor(s.x0 / CHUNK_W) * CHUNK_W, y0: Math.floor(s.y0 / CHUNK_W) * CHUNK_W,
+           x1: Math.ceil(s.x1 / CHUNK_W) * CHUNK_W,  y1: Math.ceil(s.y1 / CHUNK_W) * CHUNK_W,
+           rx0: s.x0, ry0: s.y0, rx1: s.x1, ry1: s.y1 };
+}
+// Open ground the authored pieces keep for themselves, as extra boxes in the
+// authored mask: the streamer drops any tree, rock or prop that would land in
+// one. The arrival is a clearing on both faces of the door rather than a wall
+// of trunks a step from the spawn, and each tower stands in its own glade.
+function level2ForestClearings(solids) {
+  const out = [];
+  for (const b of solids) {
+    if (b.isGovFortress && !b.isOutpost) {
+      out.push({ x: b.x, y: b.y - b.h / 2 - 210, w: 760, h: 420 });
+      out.push({ x: b.x, y: b.y + b.h / 2 + 170, w: 600, h: 340 });
+    } else if (b.isTower && !b.isOutpost) {
+      out.push({ x: b.x, y: b.y, w: 440, h: 440 });
+    }
+  }
+  return out;
+}
+// ###########################################################################
+//  LEVEL 2 TERRAIN: GRADED ROADS, NOT TRENCHES
+//  The woods used to keep every track, link road and river level by flattening
+//  the hills to zero along a band over six hundred wide either side of it.
+//  Tracks run every chunk or two, so the relief came out chopped into boxes:
+//  a granite bluff with a road through it was two blocks with a flat street
+//  between them, and the rolling ground between the roads stood in squares.
+//
+//  A road follows the ground instead. Along each line the level it runs at is
+//  the ground under the line, smoothed over twelve hundred units of its run
+//  (woodGradeFloor), so it climbs a hill on a gentle grade; the road and its
+//  verge take that level, and a long shoulder eases back up to the natural
+//  slope either side (woodlandGradeAt, through the height field's gradeAt).
+//  A river sits a little below its own smoothed bed. The ridges cross the
+//  tracks the same way; only the river still turns them.
+//
+//  The old sector no longer needs its flat square either: the forest keeps
+//  level ground only under the gate and its aprons, the tower sites, the fort,
+//  and the Directive anchors once the sector's story is over.
+//
+//  ?l2terrain=0 keeps the old flattening (as does ?undercity=1).
+// ###########################################################################
+const LEVEL2_TERRAIN_V2 = !LEVEL2_UNDERCITY &&
+  !(typeof location !== 'undefined' && /[?&]l2terrain=0\b/.test(location.search || ''));
+const WOOD_GRADE = { road: 140, roadShoulder: 300, riverPad: 40, riverShoulder: 320, riverSink: 8, step: 100, reach: 6 };
+// Ground under a line at each step, and the smoothed level at each node, both
+// keyed by number: line kind (0 track, 1 link, 2 river), its column or row,
+// and the step index along it.
+const _woodGradeSamples = new Map(), _woodGradeFloors = new Map();
+function woodGradeKey(kind, id, k) { return ((kind * 4096 + (id + 2048)) * 65536) + (k + 32768); }
+// The level a line runs at, at s along it (y for a track, x for a link road or
+// a river): the ungraded ground under the line, a triangular average over
+// +/- reach steps, kept at nodes `step` apart and joined by a Catmull-Rom
+// spline so the grade has no kinks. Nodes are shared by every chunk the line
+// crosses, so the level meets itself across a seam; neighbouring nodes share
+// their ground samples, so a new node costs one probe of the ground, not 13.
+function woodGradeFloor(kind, id, s, centre, probe) {
+  const G = WOOD_GRADE, S = G.step, n = Math.floor(s / S), t = s / S - n;
+  const sample = (m) => {
+    const key = woodGradeKey(kind, id, m);
+    let v = _woodGradeSamples.get(key);
+    if (v === undefined) {
+      const p = centre(m * S);
+      v = probe(p[0], p[1]);
+      if (_woodGradeSamples.size > 60000) _woodGradeSamples.clear();
+      _woodGradeSamples.set(key, v);
+    }
+    return v;
+  };
+  const node = (k) => {
+    const key = woodGradeKey(kind, id, k);
+    let v = _woodGradeFloors.get(key);
+    if (v === undefined) {
+      let sum = 0, wsum = 0;
+      for (let i = -G.reach; i <= G.reach; i++) {
+        const w = G.reach + 1 - Math.abs(i);
+        sum += w * sample(k + i); wsum += w;
+      }
+      v = sum / wsum;
+      if (_woodGradeFloors.size > 60000) _woodGradeFloors.clear();
+      _woodGradeFloors.set(key, v);
+    }
+    return v;
+  };
+  const p0 = node(n - 1), p1 = node(n), p2 = node(n + 1), p3 = node(n + 2);
+  const t2 = t * t, t3 = t2 * t;
+  return 0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (3 * p1 - p0 - 3 * p2 + p3) * t3);
+}
+function woodlandGradeAt(b, x, y, probe) {
+  if (b !== 2) return null;
+  const G = WOOD_GRADE, cx = Math.floor(x / CHUNK_W), cy = Math.floor(y / CHUNK_W);
+  let W = 0, zs = 0, ws = 0;
+  const add = (w, z) => { if (w <= 0) return; if (w > W) W = w; zs += w * z; ws += w; };
+  for (let col = cx - 1; col <= cx + 1; col++) {
+    if (!woodHasTrunk(2, col)) continue;
+    const d = Math.abs(x - woodTrailX(2, col, y));
+    if (d < G.road + G.roadShoulder)
+      add(1 - smooth01((d - G.road) / G.roadShoulder), woodGradeFloor(0, col, y, (s) => [woodTrailX(2, col, s), s], probe));
+  }
+  for (let row = cy - 1; row <= cy + 1; row++) {
+    if (woodHasLink(2, row)) {
+      const d = Math.abs(y - woodLinkY(2, row, x));
+      if (d < G.road + G.roadShoulder)
+        add(1 - smooth01((d - G.road) / G.roadShoulder), woodGradeFloor(1, row, x, (s) => [s, woodLinkY(2, row, s)], probe));
+    }
+    if (woodHasRiver(2, row)) {
+      const half = woodRiverHalf(2, row, x) * 1.35 + G.riverPad, d = Math.abs(y - woodRiverY(2, row, x));
+      if (d < half + G.riverShoulder)
+        add(1 - smooth01((d - half) / G.riverShoulder),
+            woodGradeFloor(2, row, x, (s) => [s, woodRiverY(2, row, s)], probe) - G.riverSink);
+    }
+  }
+  return W > 0 ? { w: W, z: zs / ws } : null;
+}
+// What the forest keeps level in place of the old flat square: boxes
+// [x, y, half-width, half-height, feather], built once per authored core.
+let _l2SiteBoxes = null, _l2SiteCore;
+function level2SiteBoxes() {
+  if (_l2SiteBoxes && _l2SiteCore === authoredCore) return _l2SiteBoxes;
+  const out = [];
+  // Long feathers: the rolling ground eases down to the level over hundreds
+  // of units rather than meeting it along the straight edge of a box.
+  if (authoredCore && level2Forest()) {
+    const g = L2_ARRIVAL_GROUND;
+    out.push([g.x, g.y, g.hw, g.hh, 650]);
+    for (const t of level2TowerSites()) out.push([t.x, t.y, 300, 300, 500]);
+  } else if (!authoredCore) {
+    for (const id of [ANCHOR_HELIPAD, ANCHOR_CHECKPOINT, ANCHOR_OUTPOST]) {
+      const a = getAnchorPos(2, id);
+      out.push([a.x, a.y, 650, 650, 600]);
+    }
+  }
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const b of out) {
+    x0 = Math.min(x0, b[0] - b[2] - b[4]); x1 = Math.max(x1, b[0] + b[2] + b[4]);
+    y0 = Math.min(y0, b[1] - b[3] - b[4]); y1 = Math.max(y1, b[1] + b[3] + b[4]);
+  }
+  out.bounds = [x0, y0, x1, y1];
+  _l2SiteCore = authoredCore;
+  return (_l2SiteBoxes = out);
+}
+// A bluff or a gorge near a site the forest keeps level -- or near the fort --
+// stands lower as a whole, or not at all, instead of being cut off where the
+// level ground begins (the height field's landformScale). Its steep footprint
+// has to clear the box by 450 to stand at full height.
+let _l2KeepOut = null, _l2KeepOutFor = null;
+const _l2LandformK = new WeakMap();
+function woodlandLandformScale(b, f) {
+  if (b !== 2) return 1;
+  const sites = level2SiteBoxes();
+  if (_l2KeepOutFor !== sites) {
+    _l2KeepOut = sites.slice();
+    for (const fd of outpostFortDefs(2, true)) _l2KeepOut.push([fd.x, fd.y, FORT_HALF_W + 240, FORT_HALF_H + 240, 0]);
+    _l2KeepOutFor = sites;
+  }
+  const e = _l2LandformK.get(f);
+  if (e && e.boxes === _l2KeepOut) return e.k;
+  const reach = f.kind === 'gorge_bridge' ? f.outerRadius * 0.75 : Math.min(f.outerRadius, f.plateauRadius + 155);
+  let k = 1;
+  for (const bx of _l2KeepOut) {
+    const dx = Math.max(0, Math.abs(f.cx - bx[0]) - bx[2]), dy = Math.max(0, Math.abs(f.cy - bx[1]) - bx[3]);
+    k = Math.min(k, smooth01((Math.hypot(dx, dy) - reach) / 450));
+  }
+  _l2LandformK.set(f, { boxes: _l2KeepOut, k });
+  return k;
+}
+// The same for a ridge: one standing near the gate or a tower site comes down
+// as a whole, so its edge never runs along the straight side of the level
+// ground. Within 0.45 of its reach of the box it is gone; past 1.2, untouched.
+function level2RidgeKeep(site) {
+  if (!LEVEL2_TERRAIN_V2) return 1;
+  const R = Math.max(site.rx || 0, site.ry || 0);
+  if (!(R > 0)) return 1;
+  let k = 1;
+  for (const b of level2SiteBoxes()) {
+    const d = Math.hypot(Math.max(0, Math.abs(site.x - b[0]) - b[2]), Math.max(0, Math.abs(site.y - b[1]) - b[3]));
+    k = Math.min(k, smooth01((d - 0.45 * R) / (0.75 * R)));
+  }
+  return k;
+}
+function level2SiteFlatFactor(wx, wy) {
+  const boxes = level2SiteBoxes(), bb = boxes.bounds;
+  if (!boxes.length || wx < bb[0] || wx > bb[2] || wy < bb[1] || wy > bb[3]) return 1;
+  let f = 1;
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i], dx = Math.max(0, Math.abs(wx - b[0]) - b[2]), dy = Math.max(0, Math.abs(wy - b[1]) - b[3]);
+    if (dx >= b[4] || dy >= b[4]) continue;
+    f = Math.min(f, smooth01(Math.hypot(dx, dy) / b[4]));
+  }
+  return f;
+}
+
+// City-style pieces the woodland generator scatters: the ruin and hamlet
+// shells (isBlockBuilding, city roofs and walls) and the car wrecks. Removed
+// after the chunk's destruction keys are assigned, so every other piece keeps
+// the key a save remembers it by, and before the forest pass, so the trees
+// grow back over the ground they took.
+function stripWoodlandCityRemnants(solid) {
+  for (let i = solid.length - 1; i >= 0; i--) {
+    const s = solid[i];
+    if ((s.isBlockBuilding && !s.isLandmark) || s.propType === "WRECK") solid.splice(i, 1);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // AUTHORED CORE BOOKKEEPING
 // The authored map is lifted out of buildings[] once at level start and
@@ -43760,6 +44413,10 @@ let authoredMask   = null;   // per-solid index, for pieces that overhang it
 // a kilometre past the city in both directions and blank out the streamed
 // world there. Their overhang is handled by the per-solid mask instead.
 function computeAuthoredCore(solids) {
+  // The forest level's story ground is the old sector, not the few pieces
+  // still standing on it.
+  if (level2Forest()) return level2ForestCore();
+  if (cityDistrictOn()) return cityDistrictCore();
   const SPAN_LIMIT = 3000;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
 
@@ -43788,6 +44445,7 @@ function computeAuthoredCore(solids) {
 // outside the core, so it stays cheap.
 function buildAuthoredMask(solids) {
   const cells = new Map();
+  if (level2Forest()) solids = solids.concat(level2ForestClearings(solids));
   for (const b of solids) {
     const w = b.w || 0, h = b.h || 0;
     const box = { x0: b.x - w / 2, y0: b.y - h / 2, x1: b.x + w / 2, y1: b.y + h / 2 };
@@ -43825,6 +44483,11 @@ function buildAuthoredMask(solids) {
 // inside the extents of the authored map" but "does the authored map put
 // anything here".
 function buildAuthoredChunkSet(solids) {
+  // No chunk of the forest level is authored: the woods run under and around
+  // the gate and the towers, which keep clear of them through the mask.
+  if (level2Forest()) return new Set();
+  // Nor of the Joliet district: every chunk over it is the district's own.
+  if (cityDistrictOn()) return new Set();
   const SPAN_LIMIT = 3000;
   const occ = new Set();
   let i0 = Infinity, i1 = -Infinity, j0 = Infinity, j1 = -Infinity;
@@ -44391,22 +45054,35 @@ function forestLandscapeGroundPlan(biome, cx, cy) {
   forestLandscapeGroundPlans.set(key, plan);
   return plan;
 }
-function forestLandscapeGroundMask(wx, wy, biome = 2) {
+function forestLandscapeGroundMask(wx, wy, biome = 2, heights = false) {
   if (biome !== 2) return 0;
+  // For the ridges' own heights the graded tracks no longer turn them: a
+  // ridge runs across a track and the track climbs it (LEVEL 2 TERRAIN).
+  const tracks = !(heights && LEVEL2_TERRAIN_V2);
   const cx = Math.floor(wx / CHUNK_W), cy = Math.floor(wy / CHUNK_W), plan = forestLandscapeGroundPlan(biome, cx, cy);
   let mask = 1;
   const avoid = (distance, feather) => { mask = Math.min(mask, smooth01(distance / feather)); };
   const rect = (x, y, hw, hh, feather) => avoid(Math.hypot(Math.max(0, Math.abs(wx-x)-hw), Math.max(0, Math.abs(wy-y)-hh)), feather);
-  if (authoredCore) rect((authoredCore.x0 + authoredCore.x1) / 2, (authoredCore.y0 + authoredCore.y1) / 2,
+  if (authoredCore && level2Forest()) {
+    // The forest level keeps level ground only where something stands on it:
+    // the gate with both its aprons, and every site a tower can go up on.
+    // All four sites, not the two towers actually standing, so the hills
+    // cannot change between one load and the next.
+    // For the ridges' heights the feather is long: a ridge near these comes
+    // down as a whole (level2RidgeKeep), and this only settles what is left.
+    const g = L2_ARRIVAL_GROUND, long = heights && LEVEL2_TERRAIN_V2;
+    rect(g.x, g.y, g.hw, g.hh, long ? 900 : 500);
+    for (const t of level2TowerSites()) rect(t.x, t.y, 300, 300, long ? 640 : 420);
+  } else if (authoredCore) rect((authoredCore.x0 + authoredCore.x1) / 2, (authoredCore.y0 + authoredCore.y1) / 2,
     (authoredCore.x1 - authoredCore.x0) / 2 + 50, (authoredCore.y1 - authoredCore.y0) / 2 + 50, 300);
   for (const a of plan.anchors) rect(a.x, a.y, 650, 650, 240);
   for (const f of plan.forts) rect(f.x, f.y, FORT_HALF_W + 460, FORT_HALF_H + 460, 300);
   for (const p of plan.posts) rect(p.x, p.y, 500, 500, 200);
   for (const f of plan.farms) rect(f.x, f.y, CHUNK_W / 2, CHUNK_W / 2, 200);
-  for (let col = cx - 1; col <= cx + 1; col++) if (woodHasTrunk(biome, col))
+  if (tracks) for (let col = cx - 1; col <= cx + 1; col++) if (woodHasTrunk(biome, col))
     avoid(Math.abs(wx - woodTrailX(biome, col, wy)) - ROAD_HALF.WOODLAND - 45, 170);
   for (let row = cy - 1; row <= cy + 1; row++) {
-    if (woodHasLink(biome, row)) avoid(Math.abs(wy - woodLinkY(biome, row, wx)) - ROAD_HALF.WOODLAND - 45, 170);
+    if (tracks && woodHasLink(biome, row)) avoid(Math.abs(wy - woodLinkY(biome, row, wx)) - ROAD_HALF.WOODLAND - 45, 170);
     if (woodHasRiver(biome, row)) avoid(Math.abs(wy - woodRiverY(biome, row, wx)) - woodRiverHalf(biome, row, wx) * 1.35 - 95, 190);
   }
   for (const p of plan.pools) rect(p.x, p.y, p.w / 2 + 60, p.h / 2 + 60, 170);
@@ -44952,6 +45628,10 @@ function cityDowntownParkHeight(x,y) {
   return 28*smooth01(Math.min((410-dx)/110,(350-dy)/110));
 }
 function cityDowntownGroundHeight(x,y) {
+  // ?city=joliet is flat ground. Stick City's ridge and park mounds lie under
+  // the district (under its river, at the 2.0 bake), and must not lift anyone
+  // there, nor light phantom hills in the GL rig.
+  if (cityDistrictOn()) return 0;
   // Compact C1 envelope: no steps at chunk seams, gate approaches, the canal
   // or the edge of downtown. This field is independent of streaming residency.
   const r=CITY_DOWNTOWN_RELIEF;
@@ -46110,7 +46790,7 @@ function civicLocalHeight(x, y) {
   return h;
 }
 function civicGroundHeight(x, y) {
-  if (!BIOME_ACTIVE || currentBiome !== 1) return 0;
+  if (!BIOME_ACTIVE || currentBiome !== 1 || cityDistrictOn()) return 0;
   const cx = Math.floor(x / CHUNK_W), cy = Math.floor(y / CHUNK_W);
   const dx = x - cx * CHUNK_W - 600, dy = y - cy * CHUNK_W - 600;
   if (Math.abs(dx) >= 410 || Math.abs(dy) >= 350 || !hasCivicTerrace(1, cx, cy)) return 0;
@@ -49028,6 +49708,9 @@ function outpostFortDef(biome, id = 'OUTPOST') {
   return OUTPOST_FORT[b] || null;
 }
 function outpostFortDefs(biome = currentBiome, includeLocked = false) {
+  // ?city=joliet is free roam, and at the district's scale it covers the
+  // ground NM-0's relay forts stand on: no fort, garrison, muster or marker.
+  if (biome === 1 && typeof cityDistrictOn === 'function' && cityDistrictOn()) return [];
   const primary = window.outpostForts && window.outpostForts[1];
   if (biome === 1 && (includeLocked || (primary && primary.captured))) return CITY_RELAY_CHAIN;
   return OUTPOST_FORT_LISTS[biome] || [];
@@ -50871,6 +51554,8 @@ function generateChunkContent(biome, cx, cy, forestBaseOnly = false, forestStand
   // bakes its terrain there — that is what makes the streets and textures run
   // continuously under and past the authored buildings — but it contributes no
   // structures, cars or clutter of its own.
+  // ?city=joliet: the baked district builds its own chunks (city-district.js).
+  if (biome === 1 && cityDistrictOn() && CityDistrict.ownsChunk(cx, cy)) return CityDistrict.chunkContent(cx, cy);
   if (chunkInAuthoredCore(cx, cy)) {
     return { solid: [], decor: [], decorBake: [], cars: [] };
   }
@@ -52570,6 +53255,9 @@ function generateChunkContent(biome, cx, cy, forestBaseOnly = false, forestStand
     cityLeisureJunction(cx,cy)&&bnoise(1,cx*4096+7717,cy*4096+3131,.31)>.62;
   for (let i = 0; i < solid.length; i++) solid[i].chunkKey = cx + "," + cy + "," + (biome===3&&frontierArchitectureEligible(solid[i]) ? "frontier:v1:" : downtownBlock ? "downtown:v1:" : leisureBlock ? "leisure:v1:" : downtownEdge ? "downtown-edge:v1:" : leisureEdge ? "leisure-edge:v1:" : districtBlock ? "district:v3:" : solid[i].isCivic ? "civic:" : "") + i;
 
+  // The forest level's woods keep no city-style remnants. See LEVEL 2 IS THE FOREST.
+  if (biome === 2 && clutLay === "WOODLAND" && !LEVEL2_UNDERCITY) stripWoodlandCityRemnants(solid);
+
   appendWoodlandForest(biome, cx, cy, solid, decor, decorBake, nearAnchor, forestBaseOnly, forestStandBaseOnly);
   if (!forestBaseOnly && !forestStandBaseOnly) {
     removeDestroyedTreeDecor(biome, solid, decor);
@@ -52778,9 +53466,12 @@ function forestRidgeProfile(site, x, y) {
 }
 function forestRidgeRawHeight(x, y, sites) {
   let height = 0;
-  for (let i=0;i<sites.length;i++) height=Math.max(height,forestRidgeProfile(sites[i],x,y));
+  for (let i=0;i<sites.length;i++) {
+    const s=sites[i];
+    height=Math.max(height,forestRidgeProfile(s,x,y)*(s.keep===undefined?1:s.keep));
+  }
   if (height <= 0) return 0;
-  return height * (typeof forestLandscapeGroundMask === 'function' ? forestLandscapeGroundMask(x,y,2) : 1);
+  return height * (typeof forestLandscapeGroundMask === 'function' ? forestLandscapeGroundMask(x,y,2,true) : 1);
 }
 function forestRidgeGrid(cx, cy) {
   // Authored ground can be released after the story. Its old, flattened hills
@@ -52794,7 +53485,7 @@ function forestRidgeGrid(cx, cy) {
   const sites=typeof forestLandscapeSites === 'function'
     ?forestLandscapeSites(2,cx,cy,FOREST_RIDGE_STEP).filter(s=>s.kind==='RIDGE')
       .map(s=>Object.assign({},s,{co:Math.cos(s.r||0),si:Math.sin(s.r||0),
-        rockScale:(s.rx+s.ry)*.5,rockShift:((s.seed>>>16)%71)-35})):[];
+        rockScale:(s.rx+s.ry)*.5,rockShift:((s.seed>>>16)%71)-35,keep:level2RidgeKeep(s)})):[];
   const cells=CHUNK_W/FOREST_RIDGE_STEP, stride=cells+1;
   const heights=new Float32Array(stride*stride), ox=cx*CHUNK_W,oy=cy*CHUNK_W;
   let maximum=0;
@@ -53411,7 +54102,9 @@ function finishChunkBake(job, staticDecor, surfaceSolids) {
   g.push();
   g.scale(S);
   g.translate(-ox, -oy);
-  bakeBiomeDetail(g, def, biome, cx, cy, ox, oy, rng, sample, latA, p, lay);
+  const cityDistrictChunk = biome === 1 && cityDistrictOn() && CityDistrict.ownsChunk(cx, cy);
+  if (cityDistrictChunk) CityDistrict.paintGround(g, cx, cy);
+  else bakeBiomeDetail(g, def, biome, cx, cy, ox, oy, rng, sample, latA, p, lay);
   g._frontierRoadNetwork=false;
 
   // Static clutter is stamped into the buffer here, so pebbles, trash, vines,
@@ -53429,10 +54122,13 @@ function finishChunkBake(job, staticDecor, surfaceSolids) {
   bakeFrontierCanyons(g, biome, ox, oy);
   // Hardstanding belongs to every fortress, including those over wet biomes.
   // Last in the bake: neither river paint nor tree litter can cover the yard.
-  bakeCivicTerrace(g, biome, cx, cy);
-  bakeCityDowntownRelief(g,biome,ox,oy);
+  if (!cityDistrictChunk) {
+    bakeCivicTerrace(g, biome, cx, cy);
+    bakeCityDowntownRelief(g,biome,ox,oy);
+  }
   g.pop();
-  if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain) {
+  // Not where the relief light draws the relief live (see TERRAIN RELIEF LIGHT).
+  if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && !reliefActiveForBiome(biome)) {
     withBakedSun(() => {
       ElevatedTerrain.bakeChunkRelief(g, biome, cx, cy, ox, oy, p, {
         texSize: CHUNK_TEX,
@@ -53445,7 +54141,7 @@ function finishChunkBake(job, staticDecor, surfaceSolids) {
   g.push();
   g.scale(S);
   g.translate(-ox, -oy);
-  bakeFortHardstanding(g, biome, ox, oy);
+  if (!cityDistrictChunk) bakeFortHardstanding(g, biome, ox, oy);
   g.pop();
   } finally { _bakeJob = outerJob; }
 
@@ -56227,11 +56923,17 @@ class ChunkManager {
     // noise (-8%, +7%, -4%) -- Skia already discards the off-screen texels
     // before it pays to sample them, so the extra arithmetic bought nothing and
     // this stays the simpler path.
+    // ?city=joliet: the district's live ground (city-district.js) paints over
+    // every district chunk in view right after this, so their blits would never
+    // be seen. The bakes stay: the far zoom and ?cityground=0 still show them.
+    const liveCity = currentBiome === 1 && typeof cityDistrictOn === 'function' && cityDistrictOn() &&
+      CityDistrict.groundLiveCovers(viewLeft, viewTop, viewRight, viewBottom);
     for (const ch of this.chunks.values()) {
       if (!ch.tex) continue;
       const wx = ch.cx * CHUNK_W, wy = ch.cy * CHUNK_W;
       if (wx > viewRight + 80 || wx + CHUNK_W < viewLeft - 80)  continue;
       if (wy > viewBottom + 80 || wy + CHUNK_W < viewTop - 80)  continue;
+      if (liveCity && CityDistrict.ownsChunk(ch.cx, ch.cy)) continue;
       // Half-texel overdraw on the far edges. Filtered sampling reads past the
       // buffer at its border, and two adjacent chunks each fading to their own
       // edge texel leaves a hairline seam that flickers as the camera moves.
@@ -61876,6 +62578,7 @@ function drawBiomeShadows() {
   if (celOn && currentBiome === 3) frontierCanyonCelShadows(SL);
   for (const b of activeBuildings) {
     if (b.isBiomeProp) continue;          // drawn with their own shadows later
+    if (b.cityPiece) continue;            // the district's shells cast instead, below
     if (b.isTreeTrunk) continue;          // the canopy casts it, not the trunk
     // activeBuildings is a 1500-unit ring rebuilt every ten frames, so most of
     // it is off screen. Every other pass culls; this one was painting a shadow
@@ -62121,6 +62824,7 @@ function drawBiomeShadows() {
       endShape(CLOSE);
     }
   }
+  if (cityDistrictOn()) CityDistrict.castShadows(celOn, celK, SD, SL, sr, sg, sb);
 }
 
 // ###########################################################################
@@ -62320,6 +63024,15 @@ function forestTreeStaticPolygon(g, painter, points) {
   // A proxy painter records the actual vertices during moving-camera QA.
   // Retain that route, along with all the version/renderer/accessibility guards.
   if (!renderer || painter !== _forestPolygonPainters.get(renderer)) return false;
+  const polygon = forestTreePath2D(points);
+  const context = renderer.drawingContext;
+  if (renderer._doFill) context.fill(polygon);
+  if (renderer._doStroke) context.stroke(polygon);
+  return true;
+}
+// The one Path2D for a static polygon, shared by the live painter and the
+// crown sprites so both rasterize the same edges.
+function forestTreePath2D(points) {
   let polygon = _forestTreePaths.get(points);
   if (!polygon) {
     polygon = new Path2D(); polygon.moveTo(points[0], points[1]);
@@ -62327,10 +63040,7 @@ function forestTreeStaticPolygon(g, painter, points) {
     polygon.lineTo(points[0], points[1]); polygon.lineTo(points[0], points[1]);
     polygon.closePath(); _forestTreePaths.set(points, polygon);
   }
-  const context = renderer.drawingContext;
-  if (renderer._doFill) context.fill(polygon);
-  if (renderer._doStroke) context.stroke(polygon);
-  return true;
+  return polygon;
 }
 
 function forestTreePlan(d, rx, ry, seed, species, rot) {
@@ -63382,7 +64092,378 @@ function paintForestTreeBole(g, d, path, lx, ly, tw, ink, phase) {
   g.pop();
 }
 
+// ###########################################################################
+//  FOREST CROWN SPRITES
+//  Most of a forest frame's painting is tree crowns, and almost none of a
+//  crown changes between frames. Its body is the dark low footprint with its
+//  ink, the 24 or 32 shaded side facets and the lit top face; the camera lean
+//  only stretches the facets between the footprint and the top. Its five
+//  boughs are fixed fans that the lean only carries across the top. So the
+//  foliage pass paints each crown's body and boughs once into two small
+//  canvases of its own and lays them down with drawImage. That is six blits
+//  where the live painter makes some three hundred and seventy canvas calls.
+//
+//  The look is unchanged. The sprites are painted with the live painter's own
+//  calls (the same Path2D polygons, the same quad facets in the same order,
+//  the same colours, strokes and caps) at the screen's own scale, and laid
+//  down 1:1 on whole device pixels, never resampled.
+//   - A body is painted for the lean of the moment. While the camera moves it
+//     is kept until the lean has carried its top face CROWN_BODY_SLACK device
+//     pixels from where it was painted; once the lean is still it is painted
+//     again to within CROWN_BODY_REST, so a standing view is as exact as live.
+//   - The boughs are laid against where the body's top actually landed, so
+//     they sit on it exactly as they do live.
+//   - A sun step (forestSunLighting's key), a bough's lit side flipping or a
+//     new zoom repaints what changed. That is at most CROWN_SPRITE_BUDGET
+//     paints a frame; a crown still waiting is painted live meanwhile.
+//   - While the zoom is moving, every crown is painted live. A crown whose
+//     leaned volume lies wholly off the screen is neither painted nor laid;
+//     live, every pixel of it would be clipped.
+//  Only the depth pass's foliage loop uses the sprites, only on the verified
+//  native p5 route, and only under an unrotated, opaque, unfiltered camera.
+//  ?crowncache=0 paints every crown live, for comparison.
+// ###########################################################################
+const FOREST_CROWN_SPRITES = !(typeof location !== 'undefined' && /[?&]crowncache=0\b/.test(location.search || ''));
+const CROWN_BODY_SLACK = 1.5;         // device px the top may drift from its painted lean, moving
+const CROWN_BODY_REST = 0.35;         // ...and once the lean has come to rest
+const CROWN_BODY_STALE = 3;           // ...and how far a waiting repaint may still be laid
+const CROWN_SPRITE_BUDGET = 32;       // sprite paints a frame (one body, or one set of boughs)
+const CROWN_SPRITE_PX_CAP = 7e6;      // device pixels held across every crown's canvases
+const CROWN_SPRITE_IDLE = 90;         // frames a crown may go unseen before its canvases go back
+const _crownSprites = { on: false, failed: false, device: false, smooth: true, S: 0,
+  Ta: 1, Tb: 0, Tc: 0, Td: 1, Te: 0, Tf: 0, cw: 0, ch: 0, lastS: 0, settled: 0, budget: 0,
+  cap: '', join: '', miter: 10, sweep: 0, px: 0, entries: new Map(), pool: [] };
+
+function crownSpriteRelease(c) {
+  if (!c) return;
+  const K = _crownSprites;
+  K.px -= c.width * c.height;
+  // Pooled canvases keep their element and context, not their pixels.
+  if (K.pool.length < 24) { c.width = 1; c.height = 1; K.pool.push(c); }
+}
+function crownSpriteDrop(d, e) {
+  crownSpriteRelease(e.body); crownSpriteRelease(e.boughs);
+  e.body = e.boughs = null;
+  _crownSprites.entries.delete(d);
+}
+// Room for px more device pixels: release the crowns seen longest ago (never
+// one already laid this frame).
+function crownSpriteRoom(px) {
+  const K = _crownSprites;
+  if (K.px + px <= CROWN_SPRITE_PX_CAP) return true;
+  const old = [];
+  for (const [d, e] of K.entries) if (e.used < frameCount) old.push(e.used, d);
+  const order = [];
+  for (let i = 0; i < old.length; i += 2) order.push(i);
+  order.sort((a, b) => old[a] - old[b]);
+  for (let i = 0; i < order.length && K.px + px > CROWN_SPRITE_PX_CAP; i++) {
+    const d = old[order[i] + 1], e = K.entries.get(d);
+    if (e) crownSpriteDrop(d, e);
+  }
+  return K.px + px <= CROWN_SPRITE_PX_CAP;
+}
+// A w x h canvas in place of old (kept when it is already big enough and not
+// wastefully so), or null when the cap leaves no room.
+function crownSpriteCanvasFor(old, w, h) {
+  const K = _crownSprites;
+  if (old && old.width >= w && old.height >= h && old.width * old.height <= w * h * 2) return old;
+  const add = w * h - (old ? old.width * old.height : 0);
+  if (add > 0 && !crownSpriteRoom(add)) return null;
+  crownSpriteRelease(old);
+  let c = K.pool.pop();
+  if (!c) {
+    if (typeof document === 'undefined' || !document.createElement) return null;
+    c = document.createElement('canvas');
+    if (!c || typeof c.getContext !== 'function') return null;
+  }
+  c.width = w; c.height = h;
+  const q = c.getContext('2d');
+  if (!q || typeof q.fill !== 'function' || typeof q.drawImage !== 'function') return null;
+  K.px += w * h;
+  return c;
+}
+
+// Before the foliage loop: can this frame's crowns be laid as sprites?
+function forestCrownSpritesBegin() {
+  const K = _crownSprites;
+  K.on = false; K.device = false;
+  if (!FOREST_CROWN_SPRITES || typeof drawingContext === 'undefined' || !drawingContext ||
+      typeof drawingContext.getTransform !== 'function' || typeof drawingContext.drawImage !== 'function' ||
+      typeof Path2D !== 'function' || typeof document === 'undefined' || !document.createElement) return false;
+  if (K.failed) return false;
+  const ctx = drawingContext, T = ctx.getTransform();
+  if (!T || typeof T.a !== 'number' || !(T.a > 0) || T.b !== 0 || T.c !== 0 || T.d !== T.a) return false;
+  // Group compositing equals the live strokes only when they land opaque.
+  if (ctx.globalAlpha !== 1 || ctx.globalCompositeOperation !== 'source-over' ||
+      (ctx.filter && ctx.filter !== 'none')) return false;
+  // The zoom eases in by a lerp; sprites repaint only once it has settled.
+  if (Math.abs(T.a / K.lastS - 1) > 1e-4) K.settled = 0; else K.settled++;
+  K.lastS = T.a;
+  K.S = T.a; K.Ta = T.a; K.Tb = T.b; K.Tc = T.c; K.Td = T.d; K.Te = T.e; K.Tf = T.f;
+  K.cw = ctx.canvas ? ctx.canvas.width : Infinity; K.ch = ctx.canvas ? ctx.canvas.height : Infinity;
+  K.budget = CROWN_SPRITE_BUDGET;
+  K.cap = ctx.lineCap; K.join = ctx.lineJoin; K.miter = ctx.miterLimit;
+  K.on = true;
+  return true;
+}
+// Into device pixels for the blits (unfiltered, so a 1:1 blit is a copy) and
+// back to the world transform before anything is painted live.
+function crownSpritesDevice() {
+  const K = _crownSprites;
+  if (K.device) return;
+  const ctx = drawingContext;
+  K.smooth = ctx.imageSmoothingEnabled;
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.imageSmoothingEnabled = false;
+  K.device = true;
+}
+function crownSpritesWorld() {
+  const K = _crownSprites;
+  if (!K.device) return;
+  const ctx = drawingContext;
+  ctx.setTransform(K.Ta, K.Tb, K.Tc, K.Td, K.Te, K.Tf); ctx.imageSmoothingEnabled = K.smooth;
+  K.device = false;
+}
+// A new map: every crown's canvases go back (their trees are gone).
+function forestCrownSpritesReset() {
+  const K = _crownSprites;
+  for (const [d, e] of K.entries) crownSpriteDrop(d, e);
+  K.lastS = 0; K.settled = 0;
+}
+function forestCrownSpritesEnd() {
+  const K = _crownSprites;
+  if (!K.on) return;
+  crownSpritesWorld();
+  K.on = false;
+  if (++K.sweep < 30) return;
+  K.sweep = 0;
+  for (const [d, e] of K.entries) if (frameCount - e.used > CROWN_SPRITE_IDLE) crownSpriteDrop(d, e);
+}
+
+// Paint the body: the footprint with its origin on a whole pixel, the facets
+// out to the top face thrown (tx, ty) device px, and the top. These are the
+// live painter's calls, in its order (see the native branch of
+// paintForestClutter).
+function crownBodyPaint(e, plan, side, ink, n, S, tx, ty) {
+  const K = _crownSprites, crown = plan.crown;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < crown.length; i += 2) {
+    const x = crown[i], y = crown[i + 1];
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  const m = ink * S * .5 + 2;
+  const bx0 = Math.floor(Math.min(x0 * S, x0 * S + tx) - m), bx1 = Math.ceil(Math.max(x1 * S, x1 * S + tx) + m);
+  const by0 = Math.floor(Math.min(y0 * S, y0 * S + ty) - m), by1 = Math.ceil(Math.max(y1 * S, y1 * S + ty) + m);
+  const w = bx1 - bx0, h = by1 - by0;
+  let c = e.body;
+  // Twelve pixels of room each way, so a wandering lean rarely regrows it.
+  if (!c || c.width < w || c.height < h) {
+    c = crownSpriteCanvasFor(c, w + 24, h + 24);
+    if (!c) return false;
+    e.body = c;
+  }
+  const px = (c.width - w) >> 1, py = (c.height - h) >> 1;
+  const ox = px - bx0, oy = py - by0;
+  const q = c.getContext('2d');
+  q.setTransform(1, 0, 0, 1, 0, 0);
+  q.clearRect(0, 0, c.width, c.height);
+  q.lineCap = K.cap; q.lineJoin = K.join; q.miterLimit = K.miter;
+  q.setTransform(S, 0, 0, S, ox, oy);
+  const poly = forestTreePath2D(crown), bx = tx / S, by = ty / S;
+  q.strokeStyle = '#1b3123'; q.lineWidth = ink; q.fillStyle = side.low;
+  q.fill(poly); q.stroke(poly);
+  let ux = 0, uy = 0;
+  for (let i = 0; i <= n; i++) {
+    const j = (i % n) * 2;
+    const x = crown[j], y = crown[j + 1];
+    if (i) {
+      q.fillStyle = side.colours[i - 1];
+      q.beginPath(); q.moveTo(ux, uy); q.lineTo(x, y); q.lineTo(x + bx, y + by); q.lineTo(ux + bx, uy + by);
+      q.closePath(); q.fill();
+    }
+    ux = x; uy = y;
+  }
+  q.translate(bx, by); q.fillStyle = side.top; q.fill(poly);
+  e.ox = ox; e.oy = oy; e.bx = px; e.by = py; e.bw = w; e.bh = h;
+  e.tx = tx; e.ty = ty; e.bodyS = S; e.bodyRamp = side.colours; e.plan = plan; e.ink = ink; e.n = n;
+  e.bodyCap = K.cap; e.bodyJoin = K.join;
+  return true;
+}
+
+// Paint the five boughs side by side, each about its own origin.
+function crownBoughsPaint(e, plan, side, S, sun, sides, alder, veins, s, palette, boughLight) {
+  const K = _crownSprites, br = plan.branches;
+  if (!e.slots || e.boughPlan !== plan || e.boughS !== S || e.veins !== veins) {
+    const m = 2 + (veins ? .3 * s * S : 0), slots = [];
+    let x = 0, H = 0;
+    for (const b of br) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      const add = (a) => {
+        for (let i = 0; i < a.length; i += 2) {
+          const u = a[i], v = a[i + 1];
+          if (u < x0) x0 = u; if (u > x1) x1 = u; if (v < y0) y0 = v; if (v > y1) y1 = v;
+        }
+      };
+      add(b.points); add(b.faces[0]); add(b.faces[1]); if (veins) add(b.lines);
+      const sx0 = Math.floor(x0 * S - m), sx1 = Math.ceil(x1 * S + m);
+      const sy0 = Math.floor(y0 * S - m), sy1 = Math.ceil(y1 * S + m);
+      slots.push({ x, w: sx1 - sx0, h: sy1 - sy0, ox: x - sx0, oy: -sy0 });
+      x += sx1 - sx0 + 1; if (sy1 - sy0 > H) H = sy1 - sy0;
+    }
+    const c = crownSpriteCanvasFor(e.boughs, x, H);
+    if (!c) return false;
+    e.boughs = c; e.slots = slots; e.boughPlan = plan; e.boughS = S; e.veins = veins;
+  }
+  const c = e.boughs, q = c.getContext('2d');
+  q.setTransform(1, 0, 0, 1, 0, 0);
+  q.clearRect(0, 0, c.width, c.height);
+  q.lineCap = K.cap; q.lineJoin = K.join; q.miterLimit = K.miter;
+  const cr = palette[0], cg = palette[1], cb = palette[2], hr = palette[3], hg = palette[4], hb = palette[5];
+  for (let k = 0; k < br.length; k++) {
+    const b = br[k], slot = e.slots[k];
+    const facet = forestTreeFacetShade(b, sun);
+    const fr = cr * boughLight + (hr * .76 * facet - cr * boughLight) * sun.direct;
+    const fg = cg * boughLight + (hg * .86 * facet - cg * boughLight) * sun.direct;
+    const fb = cb * boughLight + (hb * .84 * facet - cb * boughLight) * sun.direct;
+    q.setTransform(S, 0, 0, S, slot.ox, slot.oy);
+    q.fillStyle = side.bough; q.fill(forestTreePath2D(b.points));
+    q.fillStyle = forestFloorOpaqueStyle(fr, fg, fb);
+    q.fill(forestTreePath2D((sides >> k) & 1 ? b.faces[1] : b.faces[0]));
+    if (veins) {
+      q.strokeStyle = side.vein; q.lineWidth = .6 * s;
+      for (let j = 0; j < b.lines.length; j += 4) {
+        q.beginPath(); q.moveTo(b.lines[j], b.lines[j + 1]);
+        q.lineTo(b.lines[j + 2], b.lines[j + 3]); q.stroke();
+      }
+    }
+  }
+  e.boughRamp = side.colours; e.sides = sides; e.boughCap = K.cap; e.boughJoin = K.join;
+  return true;
+}
+
+// Does any of the crown -- footprint, top or a bough, at this lean -- reach
+// the screen? Its world extents are measured once per plan.
+function crownOnScreen(e, d, plan, lx, ly, ink) {
+  const K = _crownSprites;
+  if (e.boxPlan !== plan) {
+    const box = [Infinity, Infinity, -Infinity, -Infinity], fan = [Infinity, Infinity, -Infinity, -Infinity];
+    const add = (b, a, ox, oy) => {
+      for (let i = 0; i < a.length; i += 2) {
+        const x = a[i] + ox, y = a[i + 1] + oy;
+        if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y;
+      }
+    };
+    add(box, plan.crown, 0, 0);
+    let f0 = Infinity, f1 = -Infinity;
+    for (const b of plan.branches) {
+      add(fan, b.points, b.x, b.y); add(fan, b.faces[0], b.x, b.y); add(fan, b.faces[1], b.x, b.y);
+      add(fan, b.lines, b.x, b.y);
+      if (b.height < f0) f0 = b.height; if (b.height > f1) f1 = b.height;
+    }
+    e.box = box; e.fan = fan; e.f0 = f0; e.f1 = f1; e.boxPlan = plan;
+  }
+  const low = FOREST_CROWN_LOW, high = FOREST_CROWN_HIGH, box = e.box, fan = e.fan;
+  const lo = (a, b, c, k) => Math.min(a + k * b, a + k * c);
+  const hi = (a, b, c, k) => Math.max(a + k * b, a + k * c);
+  const wx0 = Math.min(lo(box[0], low, high, lx), lo(fan[0], e.f0, e.f1, lx));
+  const wx1 = Math.max(hi(box[2], low, high, lx), hi(fan[2], e.f0, e.f1, lx));
+  const wy0 = Math.min(lo(box[1], low, high, ly), lo(fan[1], e.f0, e.f1, ly));
+  const wy1 = Math.max(hi(box[3], low, high, ly), hi(fan[3], e.f0, e.f1, ly));
+  const m = ink * K.Ta + 4;
+  const sx0 = K.Ta * (d.x + wx0) + K.Te - m, sx1 = K.Ta * (d.x + wx1) + K.Te + m;
+  const sy0 = K.Td * (d.y + wy0) + K.Tf - m, sy1 = K.Td * (d.y + wy1) + K.Tf + m;
+  return sx1 > 0 && sy1 > 0 && sx0 < K.cw && sy0 < K.ch;
+}
+
+// One crown's foliage from its sprites. False leaves the crown to the live
+// painter, untouched.
+function forestCrownSpriteDraw(g, d) {
+  const K = _crownSprites, species = d.forestSpecies;
+  if (!species || species === "CHARRED_SNAG") return false;
+  const fp = forestPropProfile(d), cm = fp && forestCanopyMass(d);
+  if (!cm) return false;
+  const path = forestPolygonPainter(g);
+  if (path === g) return false;
+  const habitatKey = d.forestHabitat || d.forestRegion;
+  const alder = species === "RED_ALDER" || d.forestCanopyStyle === "COMIC", n = alder ? 24 : 32;
+  const palette = forestTreePalette(species, habitatKey);
+  const side = forestTreeSideStyle(g, path, species, n, palette[0], palette[1], palette[2],
+    palette[3], palette[4], palette[5]);
+  if (!side || path !== _forestPolygonPainters.get(side.renderer) ||
+      side.renderer.drawingContext !== drawingContext) return false;
+  const s = d.s || 1, seed = d.c || 0, rot = d.r || 0;
+  const crownScale = d.forestCrownScale === undefined ? 1 : d.forestCrownScale;
+  const rx = cm[1] * s * crownScale * 0.5, ry = cm[2] * s * crownScale * 0.5;
+  let lx = 0, ly = 0;
+  if (g === window && BIOME_ACTIVE) { massLean(d.x, d.y, cm[0] * s, _leanTmp); lx = _leanTmp[0]; ly = _leanTmp[1]; }
+  const ink = (fp.outline || 1.8) * s, veins = !alder && rx > 12;
+  const plan = forestTreePlan(d, rx, ry, seed, species, rot);
+  const sun = forestSunLighting(), S = K.S, low = FOREST_CROWN_LOW, high = FOREST_CROWN_HIGH;
+  const tx = lx * (high - low) * S, ty = ly * (high - low) * S;
+  let sides = 0;
+  for (let k = 0; k < plan.branches.length; k++) {
+    const a = plan.branches[k].angle;
+    if (LIGHT_DX * Math.sin(a) - LIGHT_DY * Math.cos(a) >= 0) sides |= 1 << k;
+  }
+  let e = K.entries.get(d);
+  if (!e) { e = { body: null, boughs: null, slots: null, used: frameCount }; K.entries.set(d, e); }
+  e.used = frameCount;
+  const near = (q) => q > 0 && Math.abs(q / S - 1) <= 2e-3;
+  const mayPaint = K.settled >= 2;
+  // Has the lean moved since the last frame? A still lean settles exact.
+  const still = Math.abs(tx - e.ltx) + Math.abs(ty - e.lty) < 0.02;
+  e.ltx = tx; e.lty = ty;
+  const bodyKept = e.body && e.plan === plan && near(e.bodyS) && e.ink === ink && e.n === n &&
+    e.bodyCap === K.cap && e.bodyJoin === K.join;
+  const drift = bodyKept ? Math.hypot(tx - e.tx, ty - e.ty) : Infinity;
+  const bodyDue = !bodyKept || drift > (still ? CROWN_BODY_REST : CROWN_BODY_SLACK) ||
+    e.bodyRamp !== side.colours;
+  const boughsKept = e.boughs && e.boughPlan === plan && near(e.boughS) && e.veins === veins &&
+    e.boughCap === K.cap && e.boughJoin === K.join;
+  const boughsDue = !boughsKept || e.boughRamp !== side.colours || e.sides !== sides;
+  // Nothing of it reaches the screen: live, it would all be clipped.
+  if ((bodyDue || boughsDue) && !crownOnScreen(e, d, plan, lx, ly, ink)) return true;
+  if (bodyDue) {
+    if (!(mayPaint || bodyKept) || K.budget <= 0 || !crownBodyPaint(e, plan, side, ink, n, S, tx, ty)) {
+      if (!bodyKept || drift > CROWN_BODY_STALE) return false;
+    } else K.budget--;
+  }
+  if (boughsDue) {
+    const boughLight = forestSunShade(0, 0, 1, .88, 1.02, 1.15, sun);
+    if (!(mayPaint || boughsKept) || K.budget <= 0 ||
+        !crownBoughsPaint(e, plan, side, S, sun, sides, alder, veins, s, palette, boughLight)) {
+      if (!boughsKept) return false;
+    } else K.budget--;
+  }
+  // Lay the footprint's origin on its nearest whole pixel; the top lands where
+  // the body was painted to throw it, and every bough is laid against that.
+  const ctx = drawingContext, Ta = K.Ta, Td = K.Td, Te = K.Te, Tf = K.Tf;
+  const lowX = Ta * (d.x + lx * low) + Te, lowY = Td * (d.y + ly * low) + Tf;
+  const ax = Math.round(lowX), ay = Math.round(lowY);
+  const ex = ax + e.tx - (lowX + tx), ey = ay + e.ty - (lowY + ty);
+  crownSpritesDevice();
+  ctx.drawImage(e.body, e.bx, e.by, e.bw, e.bh, ax - e.ox + e.bx, ay - e.oy + e.by, e.bw, e.bh);
+  const br = plan.branches;
+  for (let k = 0; k < br.length; k++) {
+    const b = br[k], slot = e.slots[k], f = b.height;
+    const bx = Math.round(Ta * (d.x + b.x + lx * f) + Te + ex);
+    const by = Math.round(Td * (d.y + b.y + ly * f) + Tf + ey);
+    ctx.drawImage(e.boughs, slot.x, 0, slot.w, slot.h, bx - slot.ox + slot.x, by - slot.oy, slot.w, slot.h);
+  }
+  return true;
+}
+
 function paintForestClutter(g, d, t, phase) {
+  if (phase === 'foliage' && _crownSprites.on) {
+    let laid = false;
+    try { laid = forestCrownSpriteDraw(g, d); }
+    catch (err) {
+      // Any surprise from a canvas turns the sprites off for good; live painting carries on.
+      _crownSprites.failed = true; _crownSprites.on = false;
+      if (typeof console !== 'undefined' && console.warn) console.warn('crown sprites off:', err);
+    }
+    if (laid) return true;
+    crownSpritesWorld();
+  }
   if (paintForestFlora(g, d, t, phase)) return true;
   const path = forestPolygonPainter(g);
   const fp = forestPropProfile(d);
@@ -68289,6 +69370,7 @@ function getGameGraphicsDiagnostics() {
       url:safe(()=>location.href)||null,
       androidWebViewHint:typeof userAgent==='string'&&/Android/i.test(userAgent)?/\bwv\b|\bVersion\/4\.0.*\b(?:Chrome|Chromium)\//i.test(userAgent):null,verticality:typeof ElevatedTerrain!=='undefined'&&ElevatedTerrain&&typeof ElevatedTerrain.getDiagnostics==='function'?safe(()=>ElevatedTerrain.getDiagnostics(currentBiome,BIOME_ACTIVE&&currentLevel>=1&&currentLevel<=7)):null},
     frame:FrameProf.report,
+    cityDistrict:typeof CityDistrict!=='undefined'&&CityDistrict?safe(()=>CityDistrict.diagnostics()):null,
     lighting:{enabled:!!GLRig.on,ready:!!GLRig.ok,failure:GLRig.failure||'',
       sizes:{rig:[GLRig.w|0,GLRig.h|0],light:[GLRig.lw|0,GLRig.lh|0],height:[GLRig.hcw|0,GLRig.hch|0],
         gpuTimer:_rigGpu.ext===undefined?'not tried':_rigGpu.ext?'available':'unavailable'},
@@ -68388,6 +69470,11 @@ uniform vec2 uTexel;
 uniform float uRelief;
 uniform float uAtlasMix;
 uniform vec4 uHgtXf;
+// While the relief light draws the ground's relief (TERRAIN RELIEF LIGHT), a
+// height step no bigger than the ground's own slopes make between neighbouring
+// texels is not lit here as well: only a wall, a figure, a trunk -- a step the
+// ground cannot make -- shades in this pass. 0 lights everything, as before.
+uniform float uFlat;
 out vec4 oCol;
 
 void main() {
@@ -68398,8 +69485,11 @@ void main() {
   float hd = texture(uHgt, hp - vec2(0.0, uTexel.y)).r;
   float hu = texture(uHgt, hp + vec2(0.0, uTexel.y)).r;
 
+  vec2 dh = vec2(hr - hl, hu - hd);
+  float stepMax = max(max(abs(hr - c.r), abs(c.r - hl)), max(abs(hu - c.r), abs(c.r - hd)));
+  if (stepMax < uFlat) dh = vec2(0.0);
   // z = h(x, y)  ->  n = normalize(-dh/dx, -dh/dy, 1)
-  vec3 n = normalize(vec3(-(hr - hl) * uRelief, -(hu - hd) * uRelief, 1.0));
+  vec3 n = normalize(vec3(-dh.x * uRelief, -dh.y * uRelief, 1.0));
 
   if (uAtlasMix > 0.0 && c.a > 0.5) {
     vec3 t = texture(uNrmAtlas, vUV).xyz * 2.0 - 1.0;
@@ -69147,7 +70237,7 @@ function glRigMat(g, hWorld, gloss, turns) {
 
 const _cityDowntownLightHeights = new Float32Array(2048);
 function paintCityDowntownHeightfield(g) {
-  if (!BIOME_ACTIVE || currentBiome !== 1 || typeof cityDowntownGroundHeight !== 'function') return;
+  if (!BIOME_ACTIVE || currentBiome !== 1 || typeof cityDowntownGroundHeight !== 'function' || cityDistrictOn()) return;
   const relief=CITY_DOWNTOWN_RELIEF;
   if(viewRight<=relief.x0||viewLeft>=relief.x1||viewBottom<=relief.y0||viewTop>=relief.y1)return;
   const spanX=viewRight-viewLeft,spanY=viewBottom-viewTop;
@@ -69490,6 +70580,10 @@ function glRigPaintHeightInto(g, k, wet, mL, mT) {
     }
   }
 
+  // The district's rivers go in whole, and its bridges dry over them, before
+  // anything that stands on them (city-district.js).
+  if (cityDistrictOn()) CityDistrict.paintWater(g, wet);
+
   // 2. Masses. The same cull and the same skips as the 2D shadow pass, so the
   //    two agree about what is a caster.
   for (const b of activeBuildings) {
@@ -69511,10 +70605,12 @@ function glRigPaintHeightInto(g, k, wet, mL, mT) {
     // Water is below the ground, not above it, and it is the glossiest thing in
     // the scene -- this is what puts a lamp's reflection on the canal.
     if (b.isRiver || b.isWater || b.isPond) {
+      if (b.cityPiece) continue;   // painted whole by CityDistrict.paintWater, above
       glRigMat(g, BIOME_ACTIVE && (currentBiome === 1 || currentBiome === 2 || currentBiome === 3) ? groundElev(b.x, b.y) : 0, 0.95, 0);
       g.rect(b.x - w / 2, b.y - h / 2, w, h);
       continue;
     }
+    if (b.cityPiece) continue;    // the district's shells paint their own heights
     // Surfaces: walkable, so no mass, but they still take a highlight.
     if (b.isDeck || b.isParkingLot || b.isCropField || b.isGrassLot) {
       glRigMat(g, 1.5 + (BIOME_ACTIVE && (currentBiome === 1 || currentBiome === 2 || currentBiome === 3) ? groundElev(b.x, b.y) : 0), 0.10 + 0.35 * wet, 0);
@@ -69609,6 +70705,8 @@ function glRigPaintHeightInto(g, k, wet, mL, mT) {
       else if(typeof CityQuayProps3D!=='undefined'&&CityQuayProps3D.canDraw(b))CityQuayProps3D.paintHeight(g,b,wet);
     }
   }
+
+  if (cityDistrictOn()) CityDistrict.paintHeight(g, wet);
 
   // Forest foliage paints above ground actors in both the art and the height
   // field. A person underneath cannot punch a low-height hole in a canopy.
@@ -70168,6 +71266,17 @@ function glRigFrame() {
     gl.uniform2f(p._u.uTexel, 1 / GLRig.hcw, 1 / GLRig.hch);
     gl.uniform1f(p._u.uRelief, relief);
     gl.uniform1f(p._u.uAtlasMix, GLRig.atlasMix || 0);
+    if (p._u.uFlat) {
+      // The largest step the ground itself makes between neighbouring height
+      // texels: its steepest slope (just over 1) over one texel's width, plus
+      // the height bytes' rounding. ?rigterrain=1 lets the rig shade it again.
+      let flat = 0;
+      if (typeof reliefActive === 'function' && reliefActive() && !/[?&]rigterrain=1\b/.test(location.search || '')) {
+        const texelWorld = GLRig.hw > 0 && zoom > 0 ? width / (GLRig.hw * zoom) : 1;
+        flat = texelWorld * 1.15 / Math.max(1, heightRange) + 1.6 / 255;
+      }
+      gl.uniform1f(p._u.uFlat, flat);
+    }
     glRigDraw(gl, p, GLRIG_FULL);
     rigMark('normal');
 
@@ -70872,7 +71981,11 @@ function setSeasonDay(day) {
   return setSeason((day - SEASON_EQUINOX_DAY) / 365);
 }
 function advanceSeason(days) {
-  return setSeason(seasonProgress + (Number(days) || 0) / SEASON_YEAR_DAYS);
+  const d = Number(days) || 0;
+  const res = setSeason(seasonProgress + d / SEASON_YEAR_DAYS);
+  // Days skipped are skipped for the player's hair as well.
+  if (d !== 0 && typeof advancePlayerHairByDays === 'function') advancePlayerHairByDays(d);
+  return res;
 }
 function lockSeason(on) { seasonLocked = on === undefined ? true : !!on; return seasonLocked; }
 const _worldCal = { yearDay: 1, month: 1, monthDay: 1, weekDay: 1, season: 'SPRING', seasonMonth: 1, hour: 8 };
@@ -70898,6 +72011,434 @@ if (typeof window !== 'undefined') {
   window.setSeason = setSeason; window.setSeasonDay = setSeasonDay;
   window.advanceSeason = advanceSeason; window.lockSeason = lockSeason;
   window.seasonName = seasonName; window.worldCalendar = worldCalendar; window.SUN = SUN;
+}
+
+// ############################################################################
+//  HAIR THAT GROWS (the player only)
+//
+//  Ported from the AI Studio hair build. The model lives in
+//  player3d-refinement.js (createPlayerHairState, evaluatePlayerHairGrowth,
+//  trimPlayerHairState, updatePlayerHairPhysics); this is the game's side of
+//  it. One state for the run, grown by the world clock, cut at Dad's tablet or
+//  at the frontier barber, saved with the run, and handed to the player's actor
+//  so the 3D model, the HUD portrait and -- through figureIdentity -- his
+//  corpse all wear the same hair.
+//
+//  Growth is real human growth on the game's calendar (28-day months, twelve
+//  to a year): about 12.7 mm of scalp hair and 12.2 mm of beard a month. On a
+//  48-minute day that is slow on purpose. A fresh run opens on a tactical crop
+//  and a bare chin; stubble shows after about three and a half in-game days.
+//
+//  ?hairrate=N       grows hair N times faster (for trying it out; not saved)
+//  ?hairstage=H,B    puts the hair at head stage H (0-9), beard stage B (0-6)
+// ############################################################################
+const PLAYER_HAIR_DEFAULT_START = Object.freeze({
+  calendarDays: 0,
+  headDays: 76.0,  // ~34.5 mm: a run opens on the tactical crop (stage 4)
+  beardDays: 0,    // clean shaven on day one
+  growthRate: 1.0,
+  autoGrow: true,
+});
+const PLAYER_HAIR_URL = (() => {
+  const out = { rate: 1, head: null, beard: null };
+  try {
+    const q = typeof location !== 'undefined' && location ? String(location.search || '') : '';
+    const r = /[?&]hairrate=([0-9.]+)/.exec(q);
+    if (r && Number.isFinite(+r[1])) out.rate = Math.max(0, Math.min(5000, +r[1]));
+    const s = /[?&]hairstage=(\d+)(?:[,:](\d+))?/.exec(q);
+    if (s) { out.head = Math.min(9, +s[1]); if (s[2] !== undefined) out.beard = Math.min(6, +s[2]); }
+  } catch (_) {}
+  return out;
+})();
+let playerHairState = null;
+let playerHairGroomingReturnState = 'TABLET';
+// How long the hair was when the actor was last given it. The clock re-syncs
+// only once it has grown by a twentieth of a day (a couple of real minutes),
+// so nothing is evaluated or allocated on an ordinary frame.
+const _playerHairSync = { headDays: NaN, beardDays: NaN };
+
+function _playerHairApi() {
+  return (typeof Player3DRefinement === 'object' && Player3DRefinement &&
+    typeof Player3DRefinement.createPlayerHairState === 'function') ? Player3DRefinement : null;
+}
+function _playerHairActor() {
+  return typeof player !== 'undefined' && player && player.isPlayer ? player : null;
+}
+function playerHairApplyUrlStages(s) {
+  const api = _playerHairApi();
+  if (!api || !s || (PLAYER_HAIR_URL.head === null && PLAYER_HAIR_URL.beard === null)) return;
+  api.trimPlayerHairState(s, 'set_stages', {
+    headStage: PLAYER_HAIR_URL.head === null ? undefined : PLAYER_HAIR_URL.head,
+    beardStage: PLAYER_HAIR_URL.beard === null ? undefined : PLAYER_HAIR_URL.beard,
+  });
+}
+function initPlayerHairState() {
+  if (playerHairState) return playerHairState;
+  const api = _playerHairApi();
+  if (!api) return null;
+  playerHairState = api.createPlayerHairState(PLAYER_HAIR_DEFAULT_START);
+  playerHairApplyUrlStages(playerHairState);
+  return playerHairState;
+}
+function getPlayerHairInfo() {
+  const s = initPlayerHairState(), api = _playerHairApi();
+  return s && api ? api.evaluatePlayerHairGrowth(s) : null;
+}
+
+// Hand the hair to the actor: stage, how far into the stage, colour. The 3D
+// model reads these off the actor (appendPlayerDetailParts), figureIdentity
+// freezes them into a corpse, and the HUD portrait repaints on a change.
+function syncPlayerHairToActor(actor = _playerHairActor()) {
+  const s = initPlayerHairState(), api = _playerHairApi();
+  if (!s || !api) return null;
+  const info = actor && actor.isPlayer
+    ? api.applyPlayerHairGrowthToActor(actor, s)
+    : api.evaluatePlayerHairGrowth(s);
+  _playerHairSync.headDays = s.headDays;
+  _playerHairSync.beardDays = s.beardDays;
+  if (typeof hudHeadHairChanged === 'function') hudHeadHairChanged(info);
+  return info;
+}
+function resetPlayerHairState() {
+  playerHairState = null;
+  initPlayerHairState();
+  return syncPlayerHairToActor();
+}
+// The world clock's share, every tick, in in-game days.
+function advancePlayerHairByDays(deltaDays) {
+  const d = Number(deltaDays);
+  if (!Number.isFinite(d) || d === 0) return null;
+  const s = initPlayerHairState(), api = _playerHairApi();
+  if (!s || !api) return null;
+  const cal = Number(s.calendarDays) || 0;
+  api.advancePlayerHairState(s, d * PLAYER_HAIR_URL.rate);
+  s.calendarDays = Math.max(0, cal + d);   // ?hairrate speeds the hair, not the calendar
+  if (Math.abs(s.headDays - _playerHairSync.headDays) < 0.05 &&
+      Math.abs(s.beardDays - _playerHairSync.beardDays) < 0.05) return null;
+  return syncPlayerHairToActor();
+}
+function trimPlayerHair(action, targetStage) {
+  const s = initPlayerHairState(), api = _playerHairApi();
+  if (!s || !api) return null;
+  api.trimPlayerHairState(s, action, targetStage);
+  if (typeof sfx !== 'undefined' && sfx && typeof sfx.charge === 'function') sfx.charge();
+  return syncPlayerHairToActor();
+}
+function setPlayerHairColor(presetOrRgb, hiRgb) {
+  const s = initPlayerHairState(), api = _playerHairApi();
+  if (!s || !api) return null;
+  api.setPlayerHairColorPreset(s, presetOrRgb, hiRgb);
+  if (typeof sfx !== 'undefined' && sfx && typeof sfx.charge === 'function') sfx.charge();
+  return syncPlayerHairToActor();
+}
+function serializeCurrentPlayerHair() {
+  const s = initPlayerHairState(), api = _playerHairApi();
+  return s && api ? api.serializePlayerHairState(s) : null;
+}
+// A save from before hair existed has none: the run gets the opening crop.
+function restoreCurrentPlayerHair(raw) {
+  const api = _playerHairApi();
+  if (!api) return null;
+  if (!raw || typeof raw !== 'object') return resetPlayerHairState();
+  playerHairState = api.deserializePlayerHairState(raw);
+  playerHairApplyUrlStages(playerHairState);
+  return syncPlayerHairToActor();
+}
+
+// --- The barber's chair: Dad's tablet (GROOMING & HAIR) or the frontier barber.
+// Cutting only: nothing here can make hair longer. Back returns to the tablet;
+// from the barber, DONE goes straight back to the street.
+function openPlayerGroomingMenu(returnTo = 'TABLET') {
+  playerHairGroomingReturnState = returnTo;
+  if (!isPaused) {
+    if (typeof consumePauseControlInputs === 'function') consumePauseControlInputs();
+    window.lastPauseTime = typeof millis === 'function' ? millis() : 0;
+  }
+  isPaused = true;
+  pauseMenuState = 'GROOMING';
+  syncPlayerHairToActor();
+  if (typeof sfx !== 'undefined' && sfx && typeof sfx.charge === 'function') sfx.charge();
+  return true;
+}
+function closePlayerGroomingMenu() {
+  if (playerHairGroomingReturnState) pauseMenuState = playerHairGroomingReturnState;
+  else if (typeof resumeFromPause === 'function') resumeFromPause();
+  else { isPaused = false; pauseMenuState = 'MAIN'; }
+}
+
+// Laid out on a fixed 680 x 404 card and scaled to the screen, so a phone held
+// sideways gets all of it. Rectangles come back twice: `design` in card units
+// for drawing, `actions`/`swatches`/`backBtn` in screen pixels for taps.
+const GROOMING_CARD_W = 680, GROOMING_CARD_H = 404;
+function playerGroomingLayout() {
+  const info = getPlayerHairInfo();
+  const s = Math.max(0.3, Math.min(1, (width - 24) / GROOMING_CARD_W, (height - 12) / GROOMING_CARD_H));
+  const ox = (width - GROOMING_CARD_W * s) / 2, oy = (height - GROOMING_CARD_H * s) / 2;
+  const toScreen = (r) => Object.assign({}, r, { x: ox + r.x * s, y: oy + r.y * s, w: r.w * s, h: r.h * s });
+  const pad = 22, gap = 14, innerW = GROOMING_CARD_W - pad * 2, halfW = (innerW - gap) / 2;
+  const leftX = pad, rightX = pad + halfW + gap;
+  const btnH = 34, row1Y = 200, row2Y = 242, subW = (halfW - 8) / 2;
+  const hs = info ? info.headStage : 0, bs = info ? info.beardStage : 0;
+  const design = [
+    { id: 'TRIM_HAIR',   label: 'TRIM HAIR',   x: leftX,             y: row1Y, w: subW, h: btnH, disabled: hs <= 0, onClick: () => trimPlayerHair('trim_hair') },
+    { id: 'SHORT_CROP',  label: 'SHORT CROP',  x: leftX + subW + 8,  y: row1Y, w: subW, h: btnH, disabled: hs <= 3, onClick: () => trimPlayerHair('short_crop') },
+    { id: 'BUZZ_HAIR',   label: 'BUZZ CUT',    x: leftX,             y: row2Y, w: subW, h: btnH, disabled: hs <= 2, onClick: () => trimPlayerHair('buzz_hair') },
+    { id: 'SHAVE_HEAD',  label: 'SHAVE HEAD',  x: leftX + subW + 8,  y: row2Y, w: subW, h: btnH, disabled: hs <= 0, onClick: () => trimPlayerHair('shave_head') },
+    { id: 'TRIM_BEARD',  label: 'TRIM BEARD',  x: rightX,            y: row1Y, w: subW, h: btnH, disabled: bs <= 0, onClick: () => trimPlayerHair('trim_beard') },
+    { id: 'SHAVE_BEARD', label: 'SHAVE BEARD', x: rightX + subW + 8, y: row1Y, w: subW, h: btnH, disabled: bs <= 0, onClick: () => trimPlayerHair('shave_beard') },
+    { id: 'CLEAN_SHAVE', label: 'CLEAN SHAVE ALL', x: rightX,        y: row2Y, w: halfW, h: btnH, disabled: hs <= 0 && bs <= 0, onClick: () => trimPlayerHair('clean_shave') },
+  ];
+  const api = _playerHairApi();
+  const presets = api && api.HAIR_COLOR_PRESETS ? api.HAIR_COLOR_PRESETS : [];
+  const swY = 306, swH = 34, swGap = 8;
+  const swW = presets.length ? (innerW - swGap * (presets.length - 1)) / presets.length : innerW;
+  const swDesign = presets.map((p, i) => ({
+    id: p.id, name: p.name, base: p.base, hi: p.hi, active: !!info && info.colorPresetId === p.id,
+    x: leftX + i * (swW + swGap), y: swY, w: swW, h: swH, onClick: () => setPlayerHairColor(p.id),
+  }));
+  const backDesign = { label: playerHairGroomingReturnState ? 'BACK' : 'DONE',
+    x: (GROOMING_CARD_W - 200) / 2, y: 356, w: 200, h: 36 };
+  return {
+    s, ox, oy, info, pad, leftX, rightX, halfW, innerW, swY,
+    design, swDesign, backDesign,
+    actions: design.map(toScreen), swatches: swDesign.map(toScreen), backBtn: toScreen(backDesign),
+    onBack: closePlayerGroomingMenu,
+  };
+}
+
+function drawPlayerGroomingMenu() {
+  const L = playerGroomingLayout();
+  const info = L.info;
+  const api = _playerHairApi();
+  const cfg = api && api.HAIR_GROWTH_CONFIG ? api.HAIR_GROWTH_CONFIG : null;
+  // The pointer in card units, for the hover outlines.
+  const pmx = (mouseX - L.ox) / L.s, pmy = (mouseY - L.oy) / L.s;
+  const over = (r) => pmx >= r.x && pmx <= r.x + r.w && pmy >= r.y && pmy <= r.y + r.h;
+
+  push();
+  translate(L.ox, L.oy);
+  scale(L.s);
+  fill(14, 22, 30, 242);
+  stroke(74, 152, 198, 220);
+  strokeWeight(2);
+  rect(0, 0, GROOMING_CARD_W, GROOMING_CARD_H, 12);
+
+  // Header: the HUD portrait (wearing the hair), title, date, growth rates.
+  const portSize = 64, portX = L.leftX, portY = 14;
+  if (typeof hudHeadGroomingPortrait === 'function') hudHeadGroomingPortrait(drawingContext, portX, portY, portSize);
+  const tx = portX + portSize + 14;
+  noStroke();
+  textAlign(LEFT, TOP);
+  fill(90, 210, 255);
+  textSize(22);
+  text('BARBER & GROOMING', tx, 16);
+  fill(198, 216, 230);
+  textSize(12);
+  const cal = typeof worldCalendar === 'function' ? worldCalendar() : null;
+  const clockText = typeof worldClockLabel === 'function' ? worldClockLabel() : '';
+  text((cal ? 'MONTH ' + cal.month + '  ·  DAY ' + cal.monthDay + '  ·  ' + cal.season : '') +
+    (clockText ? '  ·  ' + clockText : ''), tx, 44);
+  fill(138, 172, 194);
+  textSize(11);
+  if (info) text('Natural growth: scalp ' + info.headMmPerGameMonth.toFixed(1) + ' mm a month  ·  beard ' +
+    info.beardMmPerGameMonth.toFixed(1) + ' mm a month', tx, 62);
+  stroke(52, 92, 118, 160);
+  strokeWeight(1);
+  line(L.leftX, 88, L.leftX + L.innerW, 88);
+
+  // The two growth cards.
+  const cardY = 98, cardH = 92;
+  const monthDays = cfg ? cfg.gameMonthDays : 28;
+  const nextText = (days) => days >= monthDays
+    ? 'NEXT IN ' + (days / monthDays).toFixed(1) + ' MO' : 'NEXT IN ' + days.toFixed(1) + ' D';
+  const card = (cx, title, stage, maxStage, label, mm, inches, nextDays, pct, accent) => {
+    fill(20, 32, 44, 230);
+    stroke(62, 102, 128, 180);
+    strokeWeight(1.4);
+    rect(cx, cardY, L.halfW, cardH, 8);
+    noStroke();
+    textAlign(LEFT, TOP);
+    fill(144, 182, 206);
+    textSize(11);
+    text(title, cx + 12, cardY + 10);
+    textAlign(RIGHT, TOP);
+    fill(accent[0], accent[1], accent[2]);
+    text('STAGE ' + stage + ' / ' + maxStage, cx + L.halfW - 12, cardY + 10);
+    textAlign(LEFT, TOP);
+    fill(244, 248, 252);
+    textSize(16);
+    text(label, cx + 12, cardY + 26);
+    const barX = cx + 12, barY = cardY + 52, barW = L.halfW - 24, barH = 10;
+    fill(10, 16, 22);
+    stroke(54, 82, 104);
+    strokeWeight(1);
+    rect(barX, barY, barW, barH, 4);
+    noStroke();
+    fill(accent[0], accent[1], accent[2]);
+    if (pct > 0.005) rect(barX + 1, barY + 1, Math.max(4, (barW - 2) * Math.min(1, pct)), barH - 2, 3);
+    fill(168, 192, 208);
+    textSize(11);
+    text(mm < 0.05 ? '0.0 mm' : mm.toFixed(1) + ' mm (' + inches.toFixed(2) + '")', cx + 12, cardY + 70);
+    textAlign(RIGHT, TOP);
+    text(stage >= maxStage ? 'MAX LENGTH' : nextText(nextDays), cx + L.halfW - 12, cardY + 70);
+  };
+  if (info) {
+    const headMax = cfg ? cfg.headMaxDays : 926, beardMax = cfg ? cfg.beardMaxDays : 356.5;
+    card(L.leftX, 'HEAD HAIR', info.headStage, info.headMaxStage, info.headLabel, info.headLengthMm,
+      info.headLengthInches, info.headNextDays, info.headDays / headMax, [82, 212, 255]);
+    card(L.rightX, 'FACIAL HAIR', info.beardStage, info.beardMaxStage, info.beardLabel, info.beardLengthMm,
+      info.beardLengthInches, info.beardNextDays, info.beardDays / beardMax, [242, 190, 96]);
+  }
+
+  // Cuts and shaves.
+  for (const b of L.design) {
+    const hover = !b.disabled && over(b);
+    if (b.disabled) { fill(24, 30, 38, 180); stroke(56, 68, 80, 140); }
+    else { fill(hover ? 42 : 26, hover ? 74 : 46, hover ? 98 : 64); stroke(hover ? 120 : 76, hover ? 220 : 138, hover ? 255 : 178); }
+    strokeWeight(1.5);
+    rect(b.x, b.y, b.w, b.h, 6);
+    noStroke();
+    textAlign(CENTER, CENTER);
+    fill(b.disabled ? 110 : 242);
+    textSize(12);
+    text(b.label, b.x + b.w * 0.5, b.y + b.h * 0.5 + 1);
+  }
+
+  // Tones.
+  noStroke();
+  textAlign(LEFT, TOP);
+  fill(144, 182, 206);
+  textSize(11);
+  text('HAIR & BEARD TONE', L.leftX, L.swY - 16);
+  for (const sw of L.swDesign) {
+    const hover = over(sw);
+    fill(sw.base[0], sw.base[1], sw.base[2]);
+    if (sw.active) stroke(104, 232, 255); else if (hover) stroke(210, 228, 240); else stroke(64, 86, 102);
+    strokeWeight(sw.active ? 2.6 : 1.4);
+    rect(sw.x, sw.y, sw.w, sw.h, 6);
+    noStroke();
+    fill(sw.hi[0], sw.hi[1], sw.hi[2]);
+    rect(sw.x + 3, sw.y + 3, sw.w - 6, 7, 3);
+    textAlign(CENTER, CENTER);
+    const luma = sw.base[0] * 0.299 + sw.base[1] * 0.587 + sw.base[2] * 0.114;
+    fill(luma > 125 ? 18 : 242);
+    textSize(9);
+    text(sw.name, sw.x + sw.w * 0.5, sw.y + sw.h * 0.62);
+  }
+
+  const bk = L.backDesign, bkHover = over(bk);
+  fill(bkHover ? 48 : 30, bkHover ? 86 : 50, bkHover ? 112 : 68);
+  stroke(bkHover ? 132 : 98, bkHover ? 226 : 168, bkHover ? 255 : 208);
+  strokeWeight(1.8);
+  rect(bk.x, bk.y, bk.w, bk.h, 7);
+  noStroke();
+  textAlign(CENTER, CENTER);
+  fill(248);
+  textSize(14);
+  text(bk.label, bk.x + bk.w * 0.5, bk.y + bk.h * 0.5 + 1);
+  pop();
+}
+
+function handlePlayerGroomingClicks(mx, my) {
+  const L = playerGroomingLayout();
+  const hit = (r) => mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
+  for (const b of L.actions) if (!b.disabled && hit(b)) { b.onClick(); return false; }
+  for (const sw of L.swatches) if (hit(sw)) { sw.onClick(); return false; }
+  if (hit(L.backBtn)) { L.onBack(); return false; }
+  return false;
+}
+
+// --- Hair physics, once a frame from the player's update. Wind and weather,
+// running, turning, recoil, the jetpack and rain all move it; on a buzz cut
+// and a bare chin there is nothing that can move, so nothing is run.
+const playerHairPhysicsDebug = { wind: null, wetness: NaN };
+function updateCurrentPlayerHairPhysics(actor, dx = 0, dy = 0) {
+  if (!actor || !actor.isPlayer) return null;
+  const api = _playerHairApi();
+  if (!api || typeof api.updatePlayerHairPhysics !== 'function') return null;
+  // An actor made by any route (a new run, a level, a load) picks the hair up here.
+  if (actor.hairStageIndex === undefined) syncPlayerHairToActor(actor);
+  if (isPaused) return actor._playerHairPhysics || null;
+  if (!(actor.hairStageIndex >= 4) && !(actor.beardStageIndex >= 3)) {
+    actor._playerHairPhysics = null;
+    return null;
+  }
+  const elapsedMs = typeof deltaTime === 'number' && Number.isFinite(deltaTime) ? deltaTime : 1000 / 60;
+  const dt = Math.max(1 / 240, Math.min(0.05, elapsedMs / 1000));
+  const stancePose = typeof actorStancePose === 'function' ? actorStancePose(actor) : null;
+  const hasFrameDelta = Number.isFinite(dx) && Number.isFinite(dy) && Math.hypot(dx, dy) < 120;
+  const wKind = typeof weather === 'object' && weather && weather.kind ? String(weather.kind) : '';
+  const indoors = typeof frontierSaloonIsInside === 'function' && !!frontierSaloonIsInside();
+  const rainingNow = !indoors && (!!(typeof isRaining === 'boolean' && isRaining) || wKind === 'ACID_RAIN');
+  const recoil = Math.max((Number(actor.weaponKick) || 0) * 0.45, (actor.muzzleFlash || 0) > 0 ? 0.85 : 0);
+  actor._playerHairPhysics = api.updatePlayerHairPhysics(actor._playerHairPhysics, {
+    elapsedMs,
+    frame: typeof frameCount === 'number' ? frameCount : -1,
+    x: Number(actor.x) || 0,
+    y: Number(actor.y) || 0,
+    vx: hasFrameDelta ? dx / dt : undefined,
+    vy: hasFrameDelta ? dy / dt : undefined,
+    headYaw: Number.isFinite(actor.aimAngle) ? actor.aimAngle : (Number(actor.angle) || 0),
+    isMoving: !!actor.isMoving,
+    gait: Number(actor.gait) || 0,
+    walkCycle: Number(actor.walkCycle) || 0,
+    dashActive: (actor.dashTimer || 0) > 0,
+    meleeActive: (actor.meleeTimer || 0) > 0,
+    recoil,
+    crouch: stancePose ? (Number(stancePose.crouch) || 0) : 0,
+    prone: stancePose ? (Number(stancePose.prone) || 0) : 0,
+    headStage: actor.hairStageIndex | 0,
+    beardStage: actor.beardStageIndex | 0,
+    hasJetpack: typeof jetpackUnlocked === 'boolean' ? jetpackUnlocked : true,
+    weatherKind: indoors ? '' : wKind,
+    weatherGust: 0,
+    isRaining: rainingNow,
+    windScale: indoors ? 0 : 1,
+    debugWind: playerHairPhysicsDebug.wind,
+    debugWetness: Number.isFinite(playerHairPhysicsDebug.wetness) ? playerHairPhysicsDebug.wetness : undefined,
+  });
+  return actor._playerHairPhysics;
+}
+
+// Console: PLAYER_HAIR.advanceMonths(6), .setStages(8, 5), .setColor('AUBURN'),
+// .setWind(0, 180), .openMenu(). Days skipped here move the season as well.
+if (typeof window !== 'undefined') {
+  window.PLAYER_HAIR = {
+    get config() { const api = _playerHairApi(); return api ? api.HAIR_GROWTH_CONFIG : null; },
+    getState() { return getPlayerHairInfo(); },
+    advanceDays(days) {
+      const d = Number(days) || 0;
+      if (typeof advanceSeason === 'function') advanceSeason(d); else advancePlayerHairByDays(d);
+      return getPlayerHairInfo();
+    },
+    advanceMonths(months) { return this.advanceDays((Number(months) || 0) * SEASON_MONTH_DAYS); },
+    advanceYears(years) { return this.advanceDays((Number(years) || 0) * SEASON_YEAR_DAYS); },
+    setStages(headStage, beardStage) { return trimPlayerHair('set_stages', { headStage, beardStage }); },
+    trim(action, stage) { return trimPlayerHair(action, stage); },
+    setColor(presetOrRgb, hiRgb) { return setPlayerHairColor(presetOrRgb, hiRgb); },
+    setAutoGrow(on) { const s = initPlayerHairState(); if (s) s.autoGrow = !!on; return getPlayerHairInfo(); },
+    setGrowthRate(rate) {
+      const s = initPlayerHairState();
+      if (s && Number.isFinite(rate)) s.growthRate = Math.max(0, Math.min(100, rate));
+      return getPlayerHairInfo();
+    },
+    getPhysics() {
+      const a = _playerHairActor(), p = a && a._playerHairPhysics;
+      return p ? { wind: [p.windWx, p.windWy], wetness: p.wetness, jetpackBillow: p.jetpackBillow,
+        crown: { ...p.crown }, leftCurtain: { ...p.leftCurtain }, rightCurtain: { ...p.rightCurtain },
+        backMid: { ...p.backMid }, backTip: { ...p.backTip }, beardMid: { ...p.beardMid }, beardTip: { ...p.beardTip } } : null;
+    },
+    setWind(vx, vy, gust) {
+      playerHairPhysicsDebug.wind = vx === null || vx === undefined ? null
+        : { vx: Number(vx) || 0, vy: Number(vy) || 0, gust: Number.isFinite(gust) ? gust : 0.75 };
+      return playerHairPhysicsDebug.wind;
+    },
+    setWetness(v) {
+      playerHairPhysicsDebug.wetness = v === null || v === undefined ? NaN : Math.max(0, Math.min(1, Number(v) || 0));
+      return Number.isFinite(playerHairPhysicsDebug.wetness) ? playerHairPhysicsDebug.wetness : null;
+    },
+    openMenu(returnTo) { return openPlayerGroomingMenu(returnTo === undefined ? 'TABLET' : returnTo); },
+  };
 }
 
 let worldTimeMs   = DAY_MS * (8 / 24);   // replaced by seedWorldClock() on run start
@@ -71239,6 +72780,8 @@ function updateWorldClock() {
   worldTimeMs = (worldTimeMs + dt) % DAY_MS;
   // The year turns with the day: SEASON_YEAR_DAYS of them to a full cycle.
   if (!seasonLocked) seasonProgress = _wrapSeason(seasonProgress + dt / (DAY_MS * SEASON_YEAR_DAYS));
+  // The player's hair grows on the same clock, while he is alive to grow it.
+  if (player && player.isPlayer && player.hp > 0 && !isDead) advancePlayerHairByDays(dt / DAY_MS);
   tickForestHuntingSupply(dt);
 
   // One weather roll per in-game hour — 24 chances a day, which is what makes
@@ -71914,7 +73457,8 @@ function stealthSurfaceAt(x,y){
     if(solid.propType==='BOARDWALK'||solid.propType==='BRIDGE')return 'TIMBER';
     if(solid.isGrassLot||solid.isCropField)return 'EARTH';
   }
-  return currentLevel===1||currentLevel===8||currentLevel===2&&inAuthoredSector(x,y,0)?'STONE':'EARTH';
+  // The forest level's story ground is woodland floor, not paving.
+  return currentLevel===1||currentLevel===8||currentLevel===2&&!level2Forest()&&inAuthoredSector(x,y,0)?'STONE':'EARTH';
 }
 function stealthRunningRadius(a=player){
   if(!stealthPerceptionContext()||!a||!a.isMoving||actorStance(a)!=='STAND'||
@@ -73222,9 +74766,33 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   const headRx = headR;
   const headRy = headR;
 
+  // The player's hair as it is now (see HAIR THAT GROWS).
+  const _hair = hudHeadHairPaint();
+  const _hStage = _hair.head, _bStage = _hair.beard, _hRgb = _hair.rgb;
+  const _hBase = _hair.base, _hDark = _hair.dark, _hHi = _hair.hi;
+
   g.save();
   g.translate(headX, headY);
   g.rotate(roll);
+
+  // Back flowing hair silhouette for Shoulder Length (7), Jetpack Drape (8), and Over-Jetpack Mane (9)
+  if (_hStage >= 7) {
+    const bw = _hStage >= 9 ? 46 : _hStage === 8 ? 42 : 37;
+    const bh = _hStage >= 9 ? 54 : _hStage === 8 ? 46 : 38;
+    g.fillStyle = _hDark;
+    g.strokeStyle = '#0d1218';
+    g.lineWidth = 2.6;
+    g.beginPath();
+    g.moveTo(-bw * 0.88, -10);
+    g.quadraticCurveTo(-bw * 1.04, 18, -bw * 0.84, bh);
+    g.quadraticCurveTo(-bw * 0.42, bh - (_hStage >= 8 ? 5 : 2), -14, bh - 4);
+    g.lineTo(14, bh - 4);
+    g.quadraticCurveTo(bw * 0.42, bh - (_hStage >= 8 ? 5 : 2), bw * 0.84, bh);
+    g.quadraticCurveTo(bw * 1.04, 18, bw * 0.88, -10);
+    g.closePath();
+    g.fill();
+    g.stroke();
+  }
 
   // Circular Stick City cranium silhouette path helper
   const traceCranium = () => {
@@ -73522,6 +75090,66 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   // Expressive Mouth
   const mx = fx * 0.96;
   const my = fy + 16.5;
+  // Facial hair inside the cranium clip, under the mouth (stages 1-6).
+  if (_bStage >= 1) {
+    if (_bStage <= 2) {
+      // Stage 1: Shadow Stubble (faint) / Stage 2: Heavy Stubble (denser)
+      const stAlpha = _bStage === 1 ? 0.24 : 0.48;
+      const lipAlpha = _bStage === 1 ? 0.20 : 0.42;
+      g.fillStyle = 'rgba(' + _hRgb[0] + ',' + _hRgb[1] + ',' + _hRgb[2] + ',' + stAlpha + ')';
+      g.beginPath();
+      g.moveTo(-headR + 3, fy + (_bStage === 1 ? 11 : 8));
+      g.quadraticCurveTo(mx, fy + (_bStage === 1 ? 16 : 14), headR - 3, fy + (_bStage === 1 ? 11 : 8));
+      g.lineTo(headR + 2, headR + 4);
+      g.lineTo(-headR - 2, headR + 4);
+      g.closePath();
+      g.fill();
+      g.fillStyle = 'rgba(' + _hRgb[0] + ',' + _hRgb[1] + ',' + _hRgb[2] + ',' + lipAlpha + ')';
+      g.beginPath();
+      g.ellipse(mx, my - 3.6, (_bStage === 1 ? 7.4 : 8.6) * faceScaleX, _bStage === 1 ? 1.9 : 2.5, 0, 0, Math.PI * 2);
+      g.fill();
+    } else {
+      // Stages 3-6: Short / Medium / Full / Long Frontier cheek & jaw coverage
+      const cheekTop = _bStage >= 6 ? (fy + 4.0) : _bStage === 5 ? (fy + 5.8) : _bStage === 4 ? (fy + 7.6) : (fy + 9.6);
+      const lipDip = _bStage >= 5 ? (my - 1.6) : _bStage === 4 ? (my + 0.6) : (my + 2.6);
+      g.fillStyle = _hBase;
+      g.beginPath();
+      g.moveTo(-headR - 2, cheekTop - 4);
+      g.quadraticCurveTo(mx - 15 * faceScaleX, cheekTop + 5, mx - 8 * faceScaleX, lipDip);
+      g.quadraticCurveTo(mx, lipDip + 2.5, mx + 8 * faceScaleX, lipDip);
+      g.quadraticCurveTo(mx + 15 * faceScaleX, cheekTop + 5, headR + 2, cheekTop - 4);
+      g.lineTo(headR + 4, headR + 6);
+      g.lineTo(-headR - 4, headR + 6);
+      g.closePath();
+      g.fill();
+      // Right-side beard cel shadow
+      g.fillStyle = _hDark;
+      g.beginPath();
+      g.ellipse(mx + 13, headR - 4, 18, 16, -0.2, 0, Math.PI * 2);
+      g.fill();
+      // Mustache hugging upper lip
+      const mwSt = (_bStage >= 6 ? 12.6 : _bStage === 5 ? 11.2 : _bStage === 4 ? 9.8 : 8.8) * faceScaleX;
+      const mhSt = _bStage >= 6 ? 4.2 : _bStage === 5 ? 3.4 : _bStage === 4 ? 2.9 : 2.3;
+      g.fillStyle = _hBase;
+      g.strokeStyle = '#0d1218';
+      g.lineWidth = 1.4;
+      g.beginPath();
+      g.moveTo(mx - mwSt, my - 1.8);
+      g.quadraticCurveTo(mx - mwSt * 0.45, my - 2.6 - mhSt, mx, my - 2.2 - mhSt * 0.65);
+      g.quadraticCurveTo(mx + mwSt * 0.45, my - 2.6 - mhSt, mx + mwSt, my - 1.8);
+      g.quadraticCurveTo(mx + mwSt * 0.4, my - 1.5, mx, my - 2.6);
+      g.quadraticCurveTo(mx - mwSt * 0.4, my - 1.5, mx - mwSt, my - 1.8);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      // Subtle lower-lip parting so mouth expressions stay readable through dark beards
+      g.fillStyle = skinMid;
+      g.beginPath();
+      g.ellipse(mx, my + 0.8, 7.2 * faceScaleX, 2.6, 0, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
   g.strokeStyle = '#0d1218';
   g.lineWidth = 2.4;
   g.lineCap = 'round';
@@ -73634,6 +75262,29 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     g.fillRect(mx - mw * 0.65, my + 1.2 - mh + 0.8, mw * 1.3, 2.0);
   }
 
+  // Stage 1 Scalp Stubble & Stage 2 Buzz Cut sit clipped flush to the spherical scalp
+  if (_hStage === 1 || _hStage === 2) {
+    const hlY = (_hStage === 1 ? -19.0 : -17.5) + fy * 0.32;
+    g.fillStyle = _hStage === 1
+      ? ('rgba(' + _hRgb[0] + ',' + _hRgb[1] + ',' + _hRgb[2] + ',0.38)')
+      : _hBase;
+    g.beginPath();
+    g.moveTo(-headR - 2, -5);
+    g.quadraticCurveTo(-24 + yaw * 4, hlY + 4, -14 + yaw * 6, hlY);
+    g.quadraticCurveTo(yaw * 6, hlY - 3, 14 + yaw * 6, hlY);
+    g.quadraticCurveTo(24 + yaw * 4, hlY + 4, headR + 2, -5);
+    g.lineTo(headR + 2, -headR - 4);
+    g.lineTo(-headR - 2, -headR - 4);
+    g.closePath();
+    g.fill();
+    if (_hStage === 2) {
+      g.fillStyle = _hHi;
+      g.beginPath();
+      g.ellipse(-10 - yaw * 4, -25, 13, 5.5, -0.25, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
   g.restore(); // end cranium clip
 
   // Bold Stick City ink outline around cranium
@@ -73641,6 +75292,127 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   g.strokeStyle = '#0d1218';
   g.lineWidth = 3.2;
   g.stroke();
+
+  // Hair and beard over the outline, under every hat, headband and effect below.
+  // Stage 4-6 cascading chin beard extending past lower jaw outline
+  if (_bStage >= 4) {
+    const bDrop = _bStage >= 6 ? 50 : _bStage === 5 ? 42 : 36;
+    const bWide = _bStage >= 6 ? 27 : _bStage === 5 ? 24 : 20;
+    const isLong = _bStage >= 6;
+    const traceBeard = () => {
+      g.beginPath();
+      g.moveTo(-bWide, 19);
+      g.quadraticCurveTo(-bWide * 0.92, bDrop - 7, mx - (isLong ? 8 : 5), bDrop);
+      g.quadraticCurveTo(mx, bDrop + (isLong ? 4 : 2), mx + (isLong ? 8 : 5), bDrop);
+      g.quadraticCurveTo(bWide * 0.92, bDrop - 7, bWide, 19);
+      g.quadraticCurveTo(mx, 28, -bWide, 19);
+      g.closePath();
+    };
+    traceBeard();
+    g.fillStyle = _hBase;
+    g.fill();
+    g.save();
+    traceBeard();
+    g.clip();
+    g.fillStyle = _hHi;
+    g.beginPath();
+    g.ellipse(mx - 7, 30, 6.5, isLong ? 7.5 : 4.5, -0.3, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = _hDark;
+    g.beginPath();
+    g.ellipse(mx + 8, isLong ? 38 : 33, 8.5, isLong ? 9 : 5.5, 0.25, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+    g.strokeStyle = '#0d1218';
+    g.lineWidth = 2.6;
+    g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(-bWide, 19);
+    g.quadraticCurveTo(-bWide * 0.92, bDrop - 7, mx - (isLong ? 8 : 5), bDrop);
+    g.quadraticCurveTo(mx, bDrop + (isLong ? 4 : 2), mx + (isLong ? 8 : 5), bDrop);
+    g.quadraticCurveTo(bWide * 0.92, bDrop - 7, bWide, 19);
+    g.stroke();
+  }
+
+  // Sculpted 3D Head Hair Cap (Stages 3-9) rendered above cranium outline
+  // Stages 3-5: short -> tactical -> shaggy overgrown; Stages 6-9: naturally parted center/brow curtains growing past shoulders!
+  if (_hStage >= 3) {
+    const isParted = _hStage >= 6;
+    const crownLift = _hStage === 3 ? 35.0 : _hStage === 4 ? 36.8 : _hStage === 5 ? 39.2 : _hStage === 6 ? 40.0 : _hStage === 7 ? 41.2 : _hStage === 8 ? 42.4 : 43.8;
+    const sideDrop = _hStage === 3 ? -1 : _hStage === 4 ? 3 : _hStage === 5 ? 11 : _hStage === 6 ? 18 : _hStage === 7 ? 26 : _hStage === 8 ? 34 : 42;
+    const sideOut = _hStage === 3 ? 33.4 : _hStage === 4 ? 34.0 : _hStage === 5 ? 35.6 : _hStage === 6 ? 36.8 : _hStage === 7 ? 38.0 : _hStage === 8 ? 39.4 : 41.0;
+    const fringeY = (_hStage === 3 ? -16.8 : _hStage === 4 ? -15.2 : _hStage === 5 ? -12.6 : _hStage === 6 ? -11.5 : -10.5) + fy * 0.28;
+    const partX = yaw * 6 + (isParted ? 0 : -8);
+    const traceHair = () => {
+      g.beginPath();
+      g.moveTo(-sideOut, sideDrop);
+      g.quadraticCurveTo(-sideOut - (_hStage >= 8 ? 2.5 : 0.8), -16, -24, -crownLift + 6);
+      if (isParted) {
+        // Natural center-parted crown silhouette dipping subtly at the part
+        g.quadraticCurveTo(-11, -crownLift - 1.5, partX, -crownLift + 3.5);
+        g.quadraticCurveTo(11, -crownLift - 1.5, 24, -crownLift + 6);
+      } else {
+        g.quadraticCurveTo(-6, -crownLift - (_hStage >= 5 ? 2 : 0), 8, -crownLift + 1);
+        g.quadraticCurveTo(25, -crownLift + 6, sideOut + 0.8, -15);
+      }
+      if (isParted) {
+        g.quadraticCurveTo(sideOut + (_hStage >= 8 ? 2.5 : 0.8), -15, sideOut, 2);
+      }
+      g.quadraticCurveTo(sideOut, Math.min(10, sideDrop), sideOut - 1, sideDrop);
+      if (isParted) {
+        // Clear center/brow parting V exposing forehead cleanly between left & right curtains
+        g.quadraticCurveTo(29, sideDrop * 0.25, 24 + yaw * 3, fringeY + 6);
+        g.quadraticCurveTo(13 + yaw * 4, fringeY - 1.5, partX + 2.5, fringeY - 9.5);
+        g.quadraticCurveTo(partX, fringeY - 12.0, partX - 2.5, fringeY - 9.5);
+        g.quadraticCurveTo(-13 + yaw * 4, fringeY - 1.5, -24 + yaw * 3, fringeY + 6);
+        g.quadraticCurveTo(-29, sideDrop * 0.25, -sideOut, sideDrop);
+      } else {
+        g.quadraticCurveTo(28, -5, 23 + yaw * 3, fringeY + 2);
+        g.quadraticCurveTo(10 + yaw * 4, fringeY - (_hStage >= 5 ? 3.5 : 1.5), partX + 8, fringeY + (_hStage >= 5 ? 2.5 : 0.8));
+        g.quadraticCurveTo(partX, fringeY - 4.2, partX - 10, fringeY + 1.6);
+        g.quadraticCurveTo(-24 + yaw * 3, fringeY + 3, -28, -4);
+      }
+      g.closePath();
+    };
+    traceHair();
+    g.fillStyle = _hBase;
+    g.fill();
+    g.save();
+    traceHair();
+    g.clip();
+    g.fillStyle = _hHi;
+    if (isParted) {
+      g.beginPath();
+      g.ellipse(-14 - yaw * 2, -crownLift + 12, 10.5, 4.4, -0.35, 0, Math.PI * 2);
+      g.fill();
+      g.beginPath();
+      g.ellipse(14 - yaw * 2, -crownLift + 13, 9.5, 4.0, 0.35, 0, Math.PI * 2);
+      g.fill();
+    } else {
+      g.beginPath();
+      g.ellipse(-10 - yaw * 3, -crownLift + 11, _hStage >= 5 ? 14 : 11, 4.6, -0.26, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.fillStyle = _hDark;
+    g.beginPath();
+    g.ellipse(18 - yaw * 3, -crownLift + 15, 11, 6.2, 0.42, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+    traceHair();
+    g.strokeStyle = '#0d1218';
+    g.lineWidth = 2.6;
+    g.lineJoin = 'round';
+    g.stroke();
+    if (isParted) {
+      // Crisp center parting line crease along upper crown
+      g.strokeStyle = '#0d1218';
+      g.lineWidth = 1.9;
+      g.beginPath();
+      g.moveTo(partX, fringeY - 11.5);
+      g.lineTo(partX * 0.6, -crownLift + 4);
+      g.stroke();
+    }
+  }
 
   // Orbiting golden stun stars above head in STUNNED state
   if (stateIdx === 10) {
@@ -79238,10 +81010,83 @@ function updatePlayerHudHead() {
   updateHudHeadAnimation(ms, headState);
 }
 
+// The HUD portrait wears the player's hair (see HAIR THAT GROWS). Its sheet is
+// 380 frames painted once. When the hair changes -- a stage of growth, a cut,
+// a new tone -- every frame is marked stale and each is painted again just
+// before it is shown, with one more a frame in the background (all of them
+// within about six seconds), so a haircut never stalls a frame repainting the
+// whole sheet.
+const _hudHeadHair = { key: '', paint: null, stale: null, pending: 0, cursor: 0 };
+function hudHeadHairKey(info) {
+  return info ? info.headStage + '|' + info.beardStage + '|' + info.hairColor.join(',') : '';
+}
+// What paintHudHeadFallbackFrame draws with: the stages and three tones.
+function hudHeadHairPaint() {
+  if (_hudHeadHair.paint) return _hudHeadHair.paint;
+  const info = typeof getPlayerHairInfo === 'function' ? getPlayerHairInfo() : null;
+  const rgb = info ? info.hairColor : [34, 28, 26], hi = info ? info.hairHighlight : [58, 48, 44];
+  _hudHeadHair.key = hudHeadHairKey(info);
+  _hudHeadHair.paint = {
+    head: info ? info.headStage : 0,
+    beard: info ? info.beardStage : 0,
+    rgb: rgb.slice(),
+    base: 'rgb(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ')',
+    dark: 'rgb(' + Math.round(rgb[0] * 0.58) + ',' + Math.round(rgb[1] * 0.56) + ',' + Math.round(rgb[2] * 0.58) + ')',
+    hi: 'rgb(' + hi[0] + ',' + hi[1] + ',' + hi[2] + ')',
+  };
+  return _hudHeadHair.paint;
+}
+function hudHeadHairChanged(info) {
+  const key = hudHeadHairKey(info);
+  if (!key || key === _hudHeadHair.key) return;
+  _hudHeadHair.key = key;
+  _hudHeadHair.paint = null;
+  if (!_hudHead.fallbackCanvas) return;   // not built yet: it will be built with this hair
+  const n = HUD_HEAD_STATE_COUNT * HUD_HEAD_DEFAULT_VARIANTS * HUD_HEAD_DEFAULT_FRAMES;
+  if (!_hudHeadHair.stale || _hudHeadHair.stale.length !== n) _hudHeadHair.stale = new Uint8Array(n);
+  _hudHeadHair.stale.fill(1);
+  _hudHeadHair.pending = n;
+}
+function hudHeadRepaintCell(i) {
+  const st = _hudHeadHair.stale;
+  if (!st || !st[i]) return;
+  st[i] = 0;
+  _hudHeadHair.pending--;
+  const sheet = _hudHead.fallbackCanvas, g = sheet && sheet.getContext && sheet.getContext('2d');
+  if (!g) return;
+  const cols = HUD_HEAD_DEFAULT_VARIANTS * HUD_HEAD_DEFAULT_FRAMES, S = HUD_HEAD_FRAME_SIZE;
+  const row = (i / cols) | 0, col = i % cols;
+  const ox = col * S, oy = row * S;
+  g.clearRect(ox, oy, S, S);
+  paintHudHeadFallbackFrame(g, ox, oy, row, (col / HUD_HEAD_DEFAULT_FRAMES) | 0, col % HUD_HEAD_DEFAULT_FRAMES);
+}
+function hudHeadHairCatchUp(srcX, srcY) {
+  const st = _hudHeadHair.stale;
+  if (!st || !(_hudHeadHair.pending > 0)) return;
+  const cols = HUD_HEAD_DEFAULT_VARIANTS * HUD_HEAD_DEFAULT_FRAMES, S = HUD_HEAD_FRAME_SIZE;
+  const shown = ((srcY / S) | 0) * cols + ((srcX / S) | 0);
+  if (shown >= 0 && shown < st.length) hudHeadRepaintCell(shown);
+  for (let k = 0, done = 0; k < st.length && done < 1 && _hudHeadHair.pending > 0; k++) {
+    const i = _hudHeadHair.cursor;
+    _hudHeadHair.cursor = (i + 1) % st.length;
+    if (st[i]) { hudHeadRepaintCell(i); done++; }
+  }
+}
+// The grooming panel's portrait: the resting face, freshly painted.
+function hudHeadGroomingPortrait(ctx, x, y, size) {
+  if (!ctx) return;
+  if (!_hudHead.initialized && typeof initHudHeadWidget === 'function') initHudHeadWidget();
+  const sheet = _hudHead.sheet;
+  if (!sheet) return;
+  if (sheet === _hudHead.fallbackCanvas) hudHeadRepaintCell(0);
+  ctx.drawImage(sheet, 0, 0, HUD_HEAD_FRAME_SIZE, HUD_HEAD_FRAME_SIZE, x, y, size, size);
+}
+
 // Single ctx.drawImage() call, zero per-frame allocations.
 function drawHudHeadWidget(ctx, dx, dy, size) {
   const sheet = _hudHead.sheet;
   if (!sheet || !ctx) return;
+  if (_hudHeadHair.pending > 0 && sheet === _hudHead.fallbackCanvas) hudHeadHairCatchUp(_hudHead.srcX, _hudHead.srcY);
   ctx.drawImage(
     sheet,
     _hudHead.srcX, _hudHead.srcY,
@@ -80106,6 +81951,9 @@ function drawCityBoxingClubMarker() {
 }
 function cityBoxingClubContext() {
   if (gateAmbushIsolated()) return false;
+  // Eight Count stands in an authored Stick City chunk, and ?city=joliet has
+  // none: a save with the relay taken must not point at a gym that is not there.
+  if (typeof cityDistrictOn === 'function' && cityDistrictOn()) return false;
   // Overworld view is live, zoomed-out city exploration after liberation.
   // Keep the unlocked doorway available there as well as at normal zoom.
   return !!player && started && player.hp > 0 && !isDead && !isWin && currentLevel === 1 && BIOME_ACTIVE &&
@@ -80355,7 +82203,8 @@ function frontierSaloonContext() {
 function frontierSaloonSites() {
   const t = typeof frontierTownLandmarks === 'function' ? frontierTownLandmarks() : null;
   return { door: t && t.saloon ? { x: t.saloon.doorX, y: t.saloon.doorY } : { x: 1156, y: -1730 },
-    duel: t && t.duel ? t.duel : { x: 1300, y: -1140 } };
+    duel: t && t.duel ? t.duel : { x: 1300, y: -1140 },
+    barber: t && t.barber ? t.barber.door : { x: 740, y: -1252 } };
 }
 function frontierSaloonNotify(message) {
   _frontierSaloonToast = message;
@@ -81020,6 +82869,7 @@ function interactFrontierSaloonActivity() {
     }
     return enterCityBoxingClub(_frontierSaloonPrompt.building);
   }
+  if (_frontierSaloonPrompt.kind === 'BARBER') return openPlayerGroomingMenu(null);
   return enterFrontierSaloon(_frontierSaloonPrompt.kind === 'DUEL' ? 'DUEL' : 'SALOON');
 }
 function frontierSaloonInput(advanceTime) {
@@ -81110,6 +82960,7 @@ function updateFrontierSaloonActivity(advanceTime = true) {
     const sites = frontierSaloonSites();
     if (Math.hypot(player.x - sites.door.x, player.y - sites.door.y) < 90) _frontierSaloonPrompt = { kind: 'SALOON' };
     else if (Math.hypot(player.x - sites.duel.x, player.y - sites.duel.y) < 105) _frontierSaloonPrompt = { kind: 'DUEL' };
+    else if (Math.hypot(player.x - sites.barber.x, player.y - sites.barber.y) < 95) _frontierSaloonPrompt = { kind: 'BARBER' };
     return;
   }
   frontierSaloonInput(advanceTime);
@@ -81167,7 +83018,8 @@ function frontierSaloonButtons() {
       label: _frontierSaloonPrompt.unlocked ? 'ENTER EIGHT COUNT BOXING' : 'BOXING CLUB · LOCKED' }];
   }
   if (!s) return _frontierSaloonPrompt ? [{ action: 'INTERACT', x: width / 2 - 100, y: height - 125, w: 200, h: 50,
-    label: _frontierSaloonPrompt.kind === 'SALOON' ? 'ENTER COPPER SPUR' : 'CHALLENGE QUICKHAND' }] : [];
+    label: _frontierSaloonPrompt.kind === 'SALOON' ? 'ENTER COPPER SPUR' :
+      _frontierSaloonPrompt.kind === 'BARBER' ? 'VISIT THE BARBER' : 'CHALLENGE QUICKHAND' }] : [];
   if (isPaused && pauseSettingsOpen()) return pauseSettingsButtons();
   if (isPaused) return [
     { action: 'RESUME', label: 'RESUME', x: width / 2 - 115, y: height / 2 - 97, w: 230, h: 46 },
@@ -82462,6 +84314,14 @@ function generateMap() {
     authoredMask   = buildAuthoredMask(authoredSolids);
   }
 
+  // The height lattice reads the authored footprint (through the forest's
+  // ground mask), and the footprint is rebuilt above. A lattice cached from a
+  // previous visit -- the walled Undercity, the story forest, or the sector
+  // after its arc -- would put hills where this build has none.
+  if (typeof TerrainHeightfield !== 'undefined' && TerrainHeightfield && TerrainHeightfield.clearCache) TerrainHeightfield.clearCache();
+  _woodGradeFloors.clear(); _woodGradeSamples.clear(); _l2SiteBoxes = null; _l2KeepOutFor = null;
+  _l2WoodsOpen = false;   // each entry asks the towers and the distance again
+  forestCrownSpritesReset();
   if (chunkMgr) chunkMgr.dispose();
   chunkMgr = new ChunkManager(currentBiome);
   initBiomeWeather();
@@ -82501,15 +84361,91 @@ function generateMap() {
   getBiomeState(currentBiome).visited = true;
 }
 
+// ###########################################################################
+//  TERRAIN RELIEF LIGHT
+//  How a hill reads from overhead: the face turned to the sun brighter than
+//  flat ground, the far face darker, a bluff's shadow lying over the ground
+//  beside it, a little shade in valleys and at the foot of a slope, bare rock
+//  where it is steep. terrain-relief.js draws exactly that, one world-locked
+//  tile per chunk over the baked ground, from the height lattice movement
+//  reads. Nothing is displaced: ground, props and figures stay put and only
+//  the light on the ground changes, so a hill cannot swim with the camera or
+//  show a shifted second copy of the ground.
+//
+//  While it is on it is the one thing lighting the relief: the displaced
+//  Terrain3D overlay, the 2D sun shading, the forest ridge light, the valley
+//  mist, the stacked 2D scarp rings and the baked contour pass all stand down,
+//  and the lighting rig no longer shades terrain-scale slopes a second time
+//  (see uFlat in GLRIG_FS_NORMAL). Figures still grow a little with height,
+//  at RELIEF_FIGURE_SCALE of the old amount, now that the ground shows it.
+//
+//  Level 2's forest by default. ?relief=all lights every streamed biome this
+//  way; ?relief=0 restores the old ground for comparison.
+// ###########################################################################
+const RELIEF_MODE = (() => {
+  const m = typeof location !== 'undefined' && /[?&]relief=(\w+)/.exec(location.search || '');
+  return m ? m[1] : '';
+})();
+const RELIEF_FIGURE_SCALE = (() => {
+  const m = typeof location !== 'undefined' && /[?&]elevscale=([0-9.]+)/.exec(location.search || '');
+  const v = m ? parseFloat(m[1]) : 0.35;
+  return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.35;
+})();
+function reliefActiveForBiome(b) {
+  if (RELIEF_MODE === '0' || typeof TerrainRelief === 'undefined' || !TerrainRelief) return false;
+  if (typeof TerrainHeightfield === 'undefined' || !TerrainHeightfield ||
+      typeof TerrainHeightfield.peekChunkLandforms !== 'function') return false;
+  return RELIEF_MODE === 'all' ? b >= 1 && b <= 7 : b === 2;
+}
+function reliefActive() {
+  if (!BIOME_ACTIVE || currentLevel === 0 || currentLevel === 8 || currentLevel === 9) return false;
+  return reliefActiveForBiome(currentBiome);
+}
+let _reliefLayer = null, _reliefBiome = 0;
+function drawTerrainRelief() {
+  if (!_reliefLayer) {
+    _reliefLayer = TerrainRelief.createLayer({ makeCanvas: (w, h) => {
+      const c = document.createElement('canvas'); c.width = w; c.height = h; return c; } });
+  }
+  const b = currentBiome;
+  if (b !== _reliefBiome) { _reliefLayer.clear(); _reliefBiome = b; }
+  const ec = _elevTerrainEnvCtx();
+  // The sky terms first: they are what bring LIGHT_DX/DY up to the clock.
+  const day = typeof daylight === 'function' ? daylight() : 1;
+  const shLen = typeof shadowLengthScale === 'function' ? shadowLengthScale() : 1;
+  // Toward the sun is against the shadow direction; its slope is the one every
+  // drawn shadow in the game is built on (see the rig's march), so a bluff's
+  // shadow is as long as a building of its height would throw.
+  const dx = -LIGHT_DX, dy = -LIGHT_DY, l = Math.hypot(dx, dy) || 1;
+  const t0 = FrameProf.live ? _profNow() : 0;
+  _reliefLayer.draw(drawingContext, {
+    biome: b, left: viewLeft, top: viewTop, right: viewRight, bottom: viewBottom,
+    sun: { dx: dx / l, dy: dy / l, slope: 1 / Math.max(0.35, shLen * 1.35) },
+    // Hills stay legible after dark, under a fainter light.
+    alpha: 0.4 + 0.6 * Math.max(0, Math.min(1, day)),
+    landforms: (cx, cy) => TerrainHeightfield.peekChunkLandforms(b, cx, cy, ec),
+    now: _profNow, budgetMs: 2,
+  });
+  if (t0) profSub('relief', _profNow() - t0);
+}
+
 // -- Ground rendering -------------------------------------------------------
 function drawGround() {
   if (!BIOME_ACTIVE || !chunkMgr) { legacyDrawGround(); return; }
   // Before any chunk bakes: whether the 3D gulch runs decides if decks bake.
   if (currentBiome === 3) canyon3dInit();
   chunkMgr.drawTerrain();
+  // ?city=joliet: the district's ground again, live and textured, at screen
+  // resolution over a bake the phone magnifies about four times.
+  if (currentBiome === 1 && typeof cityDistrictOn === 'function' && cityDistrictOn())
+    CityDistrict.drawGroundLive(viewLeft, viewTop, viewRight, viewBottom);
   if (currentBiome === 3) drawCanyon3D();
   let terrain3dDrawn = false;
-  if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && typeof ElevatedTerrain.drawTerrain3D === 'function') {
+  const relief = reliefActive();
+  // The relief light owns the ground's relief: the 2D sun shading and the
+  // valley mist below stand down as they do for Terrain3D.
+  if (relief) { drawTerrainRelief(); terrain3dDrawn = true; }
+  else if (typeof ElevatedTerrain !== 'undefined' && ElevatedTerrain && typeof ElevatedTerrain.drawTerrain3D === 'function') {
     const vb = { left: viewLeft, right: viewRight, top: viewTop, bottom: viewBottom };
     const cs = { camX, camY, width, height, zoom };
     const ls = {
@@ -82532,7 +84468,7 @@ function drawGround() {
       _elevTerrainEnvCtx()
     );
   }
-  drawForestRidgeSunlight();
+  if (!relief) drawForestRidgeSunlight();
   drawShovelGrassPatches();
   drawAuthoredGroundOverlay();
   chunkMgr.drawDecor();
@@ -82703,6 +84639,7 @@ function startAtLevel(lvl, isLoading = false) {
   resetFrontierAmbient();
   level2RobotRespawnTimes.length = 0;
   legacyStartAtLevel(lvl, isLoading);
+  if (player) syncPlayerHairToActor(player);
   ensureShovelPickup();
   spawnFrontierTownWorkers();
   applyForestHuntingBow();
@@ -83392,9 +85329,39 @@ function drawForestWildlifeAnimals() {
       _wildlifeBirdDrawQueue.push(animal);continue;
     }
     let actor=_wildlifeArtActors.get(animal);
-    if(!actor){actor={x:animal.x,y:animal.y,show(){paintWildlifeAnimal(animal);}};_wildlifeArtActors.set(animal,actor);}
+    if(!actor){actor={x:animal.x,y:animal.y,_wildlifeAnimal:animal,show(){paintWildlifeAnimal(animal);}};_wildlifeArtActors.set(animal,actor);}
     actor.x=animal.x;actor.y=animal.y;actorShow(actor);
   }
+}
+// THE ANIMALS THROUGH AN ATLAS. Each animal's 3D draw used to be copied out of
+// WebGL on its own, and every such copy makes the CPU wait for the GPU: a herd
+// on screen was a wait per deer, every frame. Here, once the depth pass has
+// its actors, every animal about to be drawn (and every bird queued for the
+// airborne pass) renders ahead into one atlas, in the frame its real draw will
+// use, and the atlas is copied out once (ForestWildlife3D.begin/prepare/end).
+// The real draw finds its slot when nothing about it changed, and otherwise
+// renders as it always did. ?wildatlas=0 turns it off.
+function wildlifePrepareOne(R, ctx, animal) {
+  if (!animal || animal.harvested) return;
+  const spec = WILDLIFE_SPECIES[animal.species];
+  if (!spec) return;
+  // paintWildlifeAnimal's own frame: the painter saves and translates.
+  const p = wildlifeArtPainter(ctx, animal, spec);
+  try { R.prepare(ctx, animal, spec, p); } finally { ctx.restore(); }
+}
+function wildlifePrepareAtlas(actors) {
+  const R = typeof ForestWildlife3D !== 'undefined' ? ForestWildlife3D : null;
+  if (!R || typeof R.begin !== 'function' || currentLevel !== 2 || typeof forestWildlife === 'undefined' || !forestWildlife.length) return;
+  const ctx = typeof drawingContext !== 'undefined' ? drawingContext : null;
+  // The canyon pushes its own frame around each actor; there, draw as before.
+  if (!ctx || (typeof canyon3dLive === 'function' && canyon3dLive())) return;
+  const t0 = FrameProf.live ? _profNow() : 0;
+  if (!R.begin()) return;
+  try {
+    for (let i = 0; i < actors.length; i++) if (actors[i]._wildlifeAnimal) wildlifePrepareOne(R, ctx, actors[i]._wildlifeAnimal);
+    for (let i = 0; i < _wildlifeBirdDrawQueue.length; i++) wildlifePrepareOne(R, ctx, _wildlifeBirdDrawQueue[i]);
+  } finally { R.end(); }
+  if (t0) profSub('wild.atlasPrepare', _profNow() - t0);
 }
 function drawForestWildlifeAirborne() {
   _wildlifeBirdDrawQueue.sort((a,b)=>a.y-b.y);
@@ -85415,8 +87382,10 @@ function standing3DLegs(c,p,motion,cycle,air,coverStance=null) {
       }
     }
     const lift=foot?foot.lift:step.lift*motion;
-    feet.push({side,x,y,lift,bootHeading,pitch:foot?foot.pitch:step.pitch*motion});
+    feet.push({side,x,y,lift,bootHeading,pitch:foot?foot.pitch:step.pitch*motion,ground:0});
   }
+  // Pass 1b: the ground under each boot (TERRAIN IK).
+  if(!coverStance&&air<.5)standing3DGround(c,feet,size,track);
   if(!coverStance) {
     // The hips ride over the planted leg: as a boot falls behind or reaches
     // ahead, they come down just enough to keep that leg nearly straight. This
@@ -85427,7 +87396,7 @@ function standing3DLegs(c,p,motion,cycle,air,coverStance=null) {
     for(const f of feet) {
       if(f.lift>.35*size)continue;
       const hx=p.pelvis.x+axes.y.x*f.side*hipWidth, hy=p.pelvis.y+axes.y.y*f.side*hipWidth;
-      const d=Math.hypot(f.x-hx,f.y-hy), ankleZ=air+1.5*size+f.lift;
+      const d=Math.hypot(f.x-hx,f.y-hy), ankleZ=air+1.5*size+f.lift+f.ground;
       const z=ankleZ+Math.sqrt(Math.max(0,L*L-d*d));
       if(z<p.pelvis.z)p.pelvis=M.point(p.pelvis.x,p.pelvis.y,Math.max(floor,z));
     }
@@ -85436,7 +87405,7 @@ function standing3DLegs(c,p,motion,cycle,air,coverStance=null) {
   for(const f of feet){
     const side=f.side;
     const hip=M.add(p.pelvis,M.mul(axes.y,side*hipWidth));
-    const ankle=M.point(f.x,f.y,air+1.5*size+f.lift);
+    const ankle=M.point(f.x,f.y,air+1.5*size+f.lift+f.ground);
     // Avoid crossing the other foot on a lateral reversal, and limit the reach
     // along the floor so the sole stays down and neither bone stretches.
     const offset=M.sub(ankle,hip);
@@ -85450,7 +87419,7 @@ function standing3DLegs(c,p,motion,cycle,air,coverStance=null) {
     ankle.y=hip.y+k*(axes.x.y*fore+axes.y.y*lateral);
     const pole=M.add(hip,M.add(M.mul(axes.x,thigh),M.mul(axes.y,side*.07*thigh)));
     const knee=M.elbow(hip,ankle,thigh,shin,pole);
-    p.legs.push({hip,knee,ankle,heading:f.bootHeading+side*.075,pitch:f.pitch});
+    p.legs.push({hip,knee,ankle,heading:f.bootHeading+side*.075,pitch:f.pitch+(f.groundPitch||0)});
   }
   if(npc) {
     // The torso stands on the hips: from just below the sockets up to the
@@ -85459,6 +87428,32 @@ function standing3DLegs(c,p,motion,cycle,air,coverStance=null) {
     p.chest=M.point(p.chest.x,p.chest.y,(top+bottom)/2);
     p.torsoLength=(top-bottom)/2;
   }
+}
+
+// TERRAIN IK. The ground under each boot against the lower boot's: that leg
+// stands as it would on flat ground and the higher one folds up to its own
+// step, its sole along the slope. A uniform drop of the whole body would move
+// it a fifth of that on screen (the figure camera's tilt) and nothing else, so
+// the body keeps its height and only the legs answer the ground. Figure units
+// are world units over the render scale. Zero on flat ground.
+const TERRAIN_IK_SPREAD=8;
+function standing3DGround(c,feet,size,track) {
+  if(!BIOME_ACTIVE||typeof groundElev!=='function'||currentLevel===0||currentLevel===8||currentLevel===9)return;
+  const sc=track&&track.scale>.05?track.scale:
+    (typeof elevRenderScale==='function'?elevRenderScale(c.x,c.y,c._canyonZ):1)*(typeof shovelRenderScale==='function'?shovelRenderScale(c):1);
+  if(!(sc>.05))return;
+  const hint=c._canyonZ, base=groundElev(c.x,c.y,hint);
+  let low=Infinity;
+  for(const f of feet){
+    const wx=c.x+f.x*sc, wy=c.y+f.y*sc, e=groundElev(wx,wy,hint);
+    f.groundAbs=(e-base)/sc;
+    if(f.groundAbs<low)low=f.groundAbs;
+    // Positive pitch tilts the toe down; uphill along the boot lifts it.
+    const ch=Math.cos(f.bootHeading),sh=Math.sin(f.bootHeading),st=3.5*sc;
+    const toe=groundElev(wx+ch*st,wy+sh*st,hint),heel=groundElev(wx-ch*st,wy-sh*st,hint);
+    f.groundPitch=Math.max(-.45,Math.min(.45,-Math.atan2((toe-heel)/sc,7)));
+  }
+  for(const f of feet)f.ground=Math.min(TERRAIN_IK_SPREAD*size,Math.max(0,f.groundAbs-low));
 }
 
 // Both the mesh and its leg hit regions sample this pose in actor-relative
@@ -88898,9 +90893,18 @@ function player3DCorpseSnapshot(parts, owner = null) {
 }
 
 function player3DCorpseProxy(c) {
-  return {x:0,y:0,isPlayer:!!(c.id&&c.id.isPlayer),isCorpse:true,eType:c.eT||'NORMAL',
+  const isP=!!(c.id&&c.id.isPlayer);
+  return {x:0,y:0,isPlayer:isP,isCorpse:true,eType:c.eT||'NORMAL',
     bodyW:c.bW||21,bodyH:c.bH||27,shirtCol:c.sC,pantsCol:c.pC,
-    skinCol:c.id&&c.id.skinCol,hairGrowthStage:(c.id&&c.id.hairGrowthStage)||0,
+    skinCol:c.id&&c.id.skinCol,
+    hairGrowthStage:isP?((c.id&&c.id.hairGrowthStage)||0):0,
+    beardGrowthStage:isP?((c.id&&c.id.beardGrowthStage)||0):0,
+    hairStageIndex:isP&&c.id&&Number.isInteger(c.id.hairStageIndex)?c.id.hairStageIndex:0,
+    beardStageIndex:isP&&c.id&&Number.isInteger(c.id.beardStageIndex)?c.id.beardStageIndex:0,
+    hairStageFrac:isP&&c.id&&Number.isFinite(c.id.hairStageFrac)?c.id.hairStageFrac:0,
+    beardStageFrac:isP&&c.id&&Number.isFinite(c.id.beardStageFrac)?c.id.beardStageFrac:0,
+    hairBaseCol:isP&&c.id&&Array.isArray(c.id.hairBaseCol)?c.id.hairBaseCol.slice():null,
+    hairHiCol:isP&&c.id&&Array.isArray(c.id.hairHiCol)?c.id.hairHiCol.slice():null,
     aimAngle:0,moveAngle:0,decals:[],
     currentWeapon:c.cW,isArmed:false,isMoving:false};
 }

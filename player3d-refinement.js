@@ -436,24 +436,441 @@
   function buildProceduralMeshes() {
     const out = Object.create(null);
 
-    // 1. Tactical Short Hair Crown + Swept Fringe + Sideburns + Nape
-    // Authored around unit head sphere (-1..1).
+    // 1. Calendar-Driven Multi-Stage Head Hair Meshes (Stages 1..9)
+    // Pure believable natural growth (no fancy styles):
+    //   0: Clean Shaven (null)
+    //   1: Scalp Stubble       (2.5mm, close shadow cap)
+    //   2: Buzz Cut            (7mm, uniform tight buzz)
+    //   3: Short Crop          (18mm, short everyday growth)
+    //   4: Tactical Crop       (34mm, fuller crown & brow tufts, tapered temples)
+    //   5: Shaggy Overgrown    (62mm, thick messy crown, fuller sides & collar nape)
+    //   6: Parted Medium       (105mm, heavy enough to naturally part at center/brow)
+    //   7: Shoulder Length     (165mm, natural center part + jaw curtains + shoulder back drape)
+    //   8: Jetpack Drape       (265mm, deeper parted curtains + long back drape over jetpack)
+    //   9: Over-Jetpack Mane   (420mm, full parted mane draping completely over jetpack to waist)
+
+    // Stage 1: Scalp Stubble (tight shadow over upper cranium & nape, rendered with noInk)
+    {
+      const mb = createMeshBuilder('stubble');
+      mb.addEllipsoid(-0.04, 0.0, 0.10, 1.016, 1.015, 0.99, 'stubble', 16, 8, 0.0, Math.PI * 0.48);
+      mb.addEllipsoid(-0.16, 0.0, -0.02, 0.95, 0.99, 0.88, 'stubble', 14, 6, 0.14, Math.PI * 0.68);
+      out.player_hair_stubble = mb.build();
+    }
+
+    // Stage 2: Tight Buzz Cut
     {
       const mb = createMeshBuilder('hair');
-      // Main sculpted crown dome tilted slightly back to expose forehead & eyes
+      mb.addEllipsoid(-0.06, 0.0, 0.14, 1.032, 1.028, 0.96, 'hair', 16, 8, 0.0, Math.PI * 0.50);
+      mb.addEllipsoid(-0.22, 0.0, -0.04, 0.89, 0.97, 0.84, 'hair', 14, 6, 0.14, Math.PI * 0.72);
+      mb.addEllipsoid(-0.02, 0.0, 0.93, 0.50, 0.48, 0.16, 'hair_hi', 10, 4);
+      mb.addBox(-0.10, -0.92, 0.12, 0.34, 0.14, 0.44, 'hair', 0, 0.14, 0.06);
+      mb.addBox(-0.10,  0.92, 0.12, 0.34, 0.14, 0.44, 'hair', 0, 0.14, -0.06);
+      out.player_hair_buzz = mb.build();
+    }
+
+    // Stage 3: Short Crop (natural 1-2 month growth between buzz and tactical)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(-0.08, 0.0, 0.19, 1.052, 1.046, 0.95, 'hair', 16, 8, 0.0, Math.PI * 0.54);
+      mb.addEllipsoid(-0.28, 0.0, -0.05, 0.88, 0.975, 0.86, 'hair', 14, 7, 0.12, Math.PI * 0.76);
+      mb.addEllipsoid(0.36, -0.14, 0.76, 0.52, 0.38, 0.26, 'hair', 10, 5);
+      mb.addEllipsoid(0.42,  0.18, 0.72, 0.48, 0.36, 0.24, 'hair', 10, 5);
+      mb.addEllipsoid(0.04, -0.02, 0.95, 0.56, 0.52, 0.18, 'hair_hi', 10, 4);
+      mb.addBox(-0.07, -0.93, 0.08, 0.40, 0.17, 0.54, 'hair', 0, 0.16, 0.07);
+      mb.addBox(-0.07,  0.93, 0.08, 0.40, 0.17, 0.54, 'hair', 0, 0.16, -0.07);
+      out.player_hair_short = mb.build();
+    }
+
+    // Stage 4: Tactical Crop (crown + swept brow tufts + tapered sideburns & nape)
+    {
+      const mb = createMeshBuilder('hair');
       mb.addEllipsoid(-0.10, 0.0, 0.24, 1.07, 1.06, 0.94, 'hair', 16, 8, 0.0, Math.PI * 0.58);
-      // Tapered back-of-head / nape volume
       mb.addEllipsoid(-0.34, 0.0, -0.06, 0.88, 0.98, 0.88, 'hair', 14, 7, 0.12, Math.PI * 0.80);
-      // Layered swept tactical fringe / hair tufts over the brow
       mb.addEllipsoid(0.42, -0.22, 0.72, 0.62, 0.42, 0.34, 'hair', 10, 6);
-      mb.addEllipsoid(0.56, 0.14, 0.64, 0.56, 0.38, 0.30, 'hair', 10, 6);
-      mb.addEllipsoid(0.30, 0.46, 0.68, 0.48, 0.36, 0.28, 'hair', 8, 5);
-      // Crisp hair highlight ridge across top crown (slight lighter accent material)
+      mb.addEllipsoid(0.56,  0.14, 0.64, 0.56, 0.38, 0.30, 'hair', 10, 6);
+      mb.addEllipsoid(0.30,  0.46, 0.68, 0.48, 0.36, 0.28, 'hair', 8, 5);
       mb.addEllipsoid(0.08, -0.04, 0.96, 0.62, 0.56, 0.22, 'hair_hi', 10, 5);
-      // Tapered sideburns framing the temples
       mb.addBox(-0.04, -0.94, 0.05, 0.46, 0.20, 0.66, 'hair', 0, 0.18, 0.08);
       mb.addBox(-0.04,  0.94, 0.05, 0.46, 0.20, 0.66, 'hair', 0, 0.18, -0.08);
       out.player_hair_tactical = mb.build();
+    }
+
+    // Stage 5: Shaggy Overgrown (thick uneven crown, fuller sides past ears/temples, collar nape, heavy brow)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(-0.12, 0.0, 0.28, 1.12, 1.13, 1.00, 'hair', 16, 8, 0.0, Math.PI * 0.60);
+      mb.addEllipsoid(-0.40, 0.0, -0.12, 0.94, 1.04, 0.94, 'hair', 14, 8, 0.10, Math.PI * 0.85);
+      // Heavy overgrown brow tufts starting to droop forward before parting (kept clear of eyes)
+      mb.addEllipsoid(0.38, -0.28, 0.80, 0.56, 0.44, 0.30, 'hair', 10, 6);
+      mb.addEllipsoid(0.44,  0.14, 0.76, 0.54, 0.40, 0.28, 'hair', 10, 6);
+      mb.addEllipsoid(0.28,  0.48, 0.74, 0.50, 0.38, 0.30, 'hair', 8, 5);
+      // Shaggy side volume draping past temples
+      mb.addEllipsoid(-0.08, -0.98, -0.08, 0.54, 0.28, 0.68, 'hair', 10, 6);
+      mb.addEllipsoid(-0.08,  0.98, -0.08, 0.54, 0.28, 0.68, 'hair', 10, 6);
+      // Fuller overgrown nape
+      mb.addEllipsoid(-0.60, -0.32, -0.46, 0.42, 0.40, 0.48, 'hair', 8, 5);
+      mb.addEllipsoid(-0.60,  0.32, -0.46, 0.42, 0.40, 0.48, 'hair', 8, 5);
+      mb.addEllipsoid(-0.64,  0.00, -0.52, 0.40, 0.48, 0.50, 'hair', 10, 5);
+      mb.addEllipsoid(0.06, -0.04, 1.03, 0.64, 0.58, 0.22, 'hair_hi', 10, 5);
+      out.player_hair_shaggy = mb.build();
+    }
+
+    // Stage 6: Parted Medium (~4 inches: hair gets heavy enough to naturally split at center!)
+    // Rear crown stops behind top-front cleft so the scalp/forehead part line is unmistakable from overhead
+    // and eyes remain 100% unobstructed.
+    {
+      const mb = createMeshBuilder('hair');
+      // Rear-upper & occipital dome pulled back behind the center parting cleft
+      mb.addEllipsoid(-0.46, 0.0, 0.06, 0.86, 1.08, 0.98, 'hair', 16, 8, 0.0, Math.PI * 0.78);
+      mb.addEllipsoid(-0.56, 0.0, -0.26, 0.84, 1.06, 0.92, 'hair', 14, 8, 0.14, Math.PI * 0.88);
+      // Twin naturally parted upper-crown waves with a clean recessed center part cleft along y=0
+      mb.addEllipsoid(0.02, -0.56, 0.66, 0.72, 0.48, 0.54, 'hair', 12, 6);
+      mb.addEllipsoid(0.02,  0.56, 0.66, 0.72, 0.48, 0.54, 'hair', 12, 6);
+      // Swept-back parted brow arches framing left & right temples (outer edge well clear of eyes)
+      mb.addEllipsoid(0.28, -0.78, 0.52, 0.40, 0.30, 0.42, 'hair', 10, 6);
+      mb.addEllipsoid(0.28,  0.78, 0.52, 0.40, 0.30, 0.42, 'hair', 10, 6);
+      // Hanging temple/ear-level side curtains
+      mb.addEllipsoid(-0.10, -1.04, -0.18, 0.58, 0.32, 0.78, 'hair', 10, 6);
+      mb.addEllipsoid(-0.10,  1.04, -0.18, 0.58, 0.32, 0.78, 'hair', 10, 6);
+      // Thick neck-covering nape locks
+      mb.addEllipsoid(-0.70, -0.38, -0.58, 0.46, 0.44, 0.56, 'hair', 8, 5);
+      mb.addEllipsoid(-0.70,  0.38, -0.58, 0.46, 0.44, 0.56, 'hair', 8, 5);
+      mb.addEllipsoid(-0.76,  0.00, -0.66, 0.44, 0.56, 0.60, 'hair', 10, 5);
+      // Split twin sheen highlights accentuating the two parted halves from overhead
+      mb.addEllipsoid(-0.02, -0.56, 1.06, 0.58, 0.30, 0.18, 'hair_hi', 10, 4);
+      mb.addEllipsoid(-0.02,  0.56, 1.06, 0.58, 0.30, 0.18, 'hair_hi', 10, 4);
+      out.player_hair_parted = mb.build();
+    }
+
+    // Stage 7: Shoulder Length (distinct center part + jaw-framing curtains; pairs with drape_shoulder)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(-0.48, 0.0, 0.08, 0.90, 1.12, 1.00, 'hair', 16, 8, 0.0, Math.PI * 0.80);
+      mb.addEllipsoid(-0.58, 0.0, -0.26, 0.88, 1.10, 0.94, 'hair', 14, 8, 0.14, Math.PI * 0.88);
+      // Distinct parted upper crown halves with crisp center part line down y=0
+      mb.addEllipsoid(0.02, -0.58, 0.68, 0.74, 0.50, 0.56, 'hair', 12, 6);
+      mb.addEllipsoid(0.02,  0.58, 0.68, 0.74, 0.50, 0.56, 'hair', 12, 6);
+      // Temple & outer-cheek curtains framing the face cleanly without obstructing eyes
+      mb.addEllipsoid(0.24, -0.84, 0.38, 0.40, 0.30, 0.54, 'hair', 10, 6);
+      mb.addEllipsoid(0.24,  0.84, 0.38, 0.40, 0.30, 0.54, 'hair', 10, 6);
+      // Long jaw-to-shoulder side curtains
+      mb.addEllipsoid(-0.12, -1.08, -0.34, 0.60, 0.35, 0.94, 'hair', 10, 6);
+      mb.addEllipsoid(-0.12,  1.08, -0.34, 0.60, 0.35, 0.94, 'hair', 10, 6);
+      mb.addEllipsoid(-0.32, -1.00, -0.84, 0.46, 0.34, 0.60, 'hair', 8, 5);
+      mb.addEllipsoid(-0.32,  1.00, -0.84, 0.46, 0.34, 0.60, 'hair', 8, 5);
+      // Seamless nape bridge into shoulder drape
+      mb.addEllipsoid(-0.76,  0.00, -0.66, 0.50, 0.82, 0.64, 'hair', 12, 6);
+      mb.addEllipsoid(-0.02, -0.58, 1.10, 0.62, 0.32, 0.19, 'hair_hi', 10, 4);
+      mb.addEllipsoid(-0.02,  0.58, 1.10, 0.62, 0.32, 0.19, 'hair_hi', 10, 4);
+      out.player_hair_shoulder = mb.build();
+    }
+
+    // Stage 8: Long Parted Head Crown (heavy parted curtains past collar; pairs with drape_jetpack)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(-0.50, 0.0, 0.10, 0.94, 1.16, 1.04, 'hair', 16, 8, 0.0, Math.PI * 0.80);
+      mb.addEllipsoid(-0.62, 0.0, -0.22, 0.92, 1.14, 0.98, 'hair', 14, 8, 0.12, Math.PI * 0.90);
+      // Heavy center-parted crown waves flanking a clear scalp part along y=0
+      mb.addEllipsoid(0.02, -0.60, 0.70, 0.76, 0.52, 0.58, 'hair', 12, 6);
+      mb.addEllipsoid(0.02,  0.60, 0.70, 0.76, 0.52, 0.58, 'hair', 12, 6);
+      // Longer temple/cheek side curtains falling down past jaw (eyes completely clear)
+      mb.addEllipsoid(0.22, -0.88, 0.28, 0.40, 0.32, 0.62, 'hair', 10, 6);
+      mb.addEllipsoid(0.22,  0.88, 0.28, 0.40, 0.32, 0.62, 'hair', 10, 6);
+      mb.addEllipsoid(-0.10, -1.12, -0.44, 0.62, 0.38, 1.06, 'hair', 10, 6);
+      mb.addEllipsoid(-0.10,  1.12, -0.44, 0.62, 0.38, 1.06, 'hair', 10, 6);
+      mb.addEllipsoid(-0.28, -1.04, -1.08, 0.46, 0.36, 0.68, 'hair', 8, 5);
+      mb.addEllipsoid(-0.28,  1.04, -1.08, 0.46, 0.36, 0.68, 'hair', 8, 5);
+      // Thick swept-back occipital mass bridging smoothly onto the over-jetpack arch
+      mb.addEllipsoid(-0.88,  0.00, -0.34, 0.58, 0.94, 0.68, 'hair', 12, 6);
+      mb.addEllipsoid(-0.02, -0.60, 1.14, 0.64, 0.34, 0.20, 'hair_hi', 10, 4);
+      mb.addEllipsoid(-0.02,  0.60, 1.14, 0.64, 0.34, 0.20, 'hair_hi', 10, 4);
+      out.player_hair_long_parted = mb.build();
+    }
+
+    // Stage 9: Over-Jetpack Mane Head Crown (maximum natural thickness & long chest-grazing parted locks; pairs with drape_waist)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(-0.52, 0.0, 0.12, 0.98, 1.20, 1.08, 'hair', 16, 8, 0.0, Math.PI * 0.80);
+      mb.addEllipsoid(-0.66, 0.0, -0.20, 0.96, 1.18, 1.02, 'hair', 14, 8, 0.10, Math.PI * 0.90);
+      // Full heavy parted crown halves with crisp center parting groove
+      mb.addEllipsoid(0.02, -0.62, 0.72, 0.78, 0.54, 0.60, 'hair', 12, 6);
+      mb.addEllipsoid(0.02,  0.62, 0.72, 0.78, 0.54, 0.60, 'hair', 12, 6);
+      // Long parted temple/cheek curtains cascading down past shoulders onto upper chest (eyes 100% clear)
+      mb.addEllipsoid(0.20, -0.92, 0.20, 0.42, 0.34, 0.70, 'hair', 10, 6);
+      mb.addEllipsoid(0.20,  0.92, 0.20, 0.42, 0.34, 0.70, 'hair', 10, 6);
+      mb.addEllipsoid(0.10, -0.98, -0.64, 0.42, 0.34, 0.74, 'hair', 8, 5);
+      mb.addEllipsoid(0.10,  0.98, -0.64, 0.42, 0.34, 0.74, 'hair', 8, 5);
+      // Thick side locks draping past shoulders
+      mb.addEllipsoid(-0.12, -1.16, -0.50, 0.66, 0.40, 1.18, 'hair', 10, 6);
+      mb.addEllipsoid(-0.12,  1.16, -0.50, 0.66, 0.40, 1.18, 'hair', 10, 6);
+      mb.addEllipsoid(-0.30, -1.08, -1.30, 0.48, 0.38, 0.76, 'hair', 8, 5);
+      mb.addEllipsoid(-0.30,  1.08, -1.30, 0.48, 0.38, 0.76, 'hair', 8, 5);
+      // Heavy occipital bridge flowing into the full over-jetpack canopy
+      mb.addEllipsoid(-0.94,  0.00, -0.30, 0.64, 1.02, 0.72, 'hair', 12, 6);
+      mb.addEllipsoid(-0.03, -0.62, 1.18, 0.68, 0.36, 0.21, 'hair_hi', 10, 4);
+      mb.addEllipsoid(-0.03,  0.62, 1.18, 0.68, 0.36, 0.21, 'hair_hi', 10, 4);
+      out.player_hair_mane_parted = mb.build();
+    }
+
+    // 1a. Coordinated Back Hair Drape Cascades (anchored to torso/neck frame for Stages 7..9)
+    // Stage 7 Drape: Shoulder & upper-back curtain in headRadius units (z down to -1.55)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(-0.78,  0.00, -0.45, 0.56, 0.92, 0.68, 'hair', 12, 6);
+      mb.addEllipsoid(-0.96, -0.48, -0.92, 0.44, 0.52, 0.66, 'hair', 10, 5);
+      mb.addEllipsoid(-0.96,  0.48, -0.92, 0.44, 0.52, 0.66, 'hair', 10, 5);
+      mb.addEllipsoid(-1.02,  0.00, -1.04, 0.46, 0.68, 0.66, 'hair', 10, 6);
+      mb.addEllipsoid(-1.14,  0.00, -0.56, 0.26, 0.68, 0.44, 'hair_hi', 8, 4);
+      out.player_hair_drape_shoulder = mb.build();
+    }
+
+    // Stage 8 Drape (Jetpack Contour): Authored in normalized jetpack clearance coordinates!
+    // Origin sits ABOVE the jetpack top (z=0), x=-1.0 clears the rearmost jetpack face, z=-1.0 reaches the thrusters.
+    // Hair arches smoothly HIGH OVER the jetpack crown and cascades down its outer rear face without clipping!
+    {
+      const mb = createMeshBuilder('hair');
+      // Nape-to-jetpack top bridge & high over-pack arch (z >= -0.02 across x = -0.30..-0.92)
+      mb.addEllipsoid(-0.34,  0.00,  0.04, 0.28, 0.72, 0.16, 'hair', 12, 6);
+      mb.addEllipsoid(-0.62,  0.00,  0.06, 0.34, 0.82, 0.16, 'hair', 12, 6);
+      mb.addEllipsoid(-0.88,  0.00, -0.01, 0.28, 0.86, 0.17, 'hair', 12, 6);
+      mb.addEllipsoid(-0.72, -0.52,  0.01, 0.28, 0.36, 0.16, 'hair', 10, 5);
+      mb.addEllipsoid(-0.72,  0.52,  0.01, 0.28, 0.36, 0.16, 'hair', 10, 5);
+      // Waterfall rounding the top-rear edge of the jetpack (x = -1.04, strictly outside pack rear)
+      mb.addEllipsoid(-1.04,  0.00, -0.24, 0.20, 0.88, 0.28, 'hair', 12, 6);
+      mb.addEllipsoid(-1.00, -0.52, -0.30, 0.18, 0.36, 0.26, 'hair', 10, 5);
+      mb.addEllipsoid(-1.00,  0.52, -0.30, 0.18, 0.36, 0.26, 'hair', 10, 5);
+      // Mid-pack outer rear cascade
+      mb.addEllipsoid(-1.08,  0.00, -0.54, 0.18, 0.84, 0.30, 'hair', 12, 6);
+      mb.addEllipsoid(-1.04, -0.46, -0.60, 0.16, 0.34, 0.28, 'hair', 10, 5);
+      mb.addEllipsoid(-1.04,  0.46, -0.60, 0.16, 0.34, 0.28, 'hair', 10, 5);
+      // Tapered lower locks reaching lower jetpack
+      mb.addEllipsoid(-1.06,  0.00, -0.82, 0.15, 0.64, 0.24, 'hair', 10, 5);
+      mb.addEllipsoid(-1.02, -0.34, -0.86, 0.13, 0.28, 0.20, 'hair', 8, 5);
+      mb.addEllipsoid(-1.02,  0.34, -0.86, 0.13, 0.28, 0.20, 'hair', 8, 5);
+      // Overhead top-arch & rear-face sheen highlights
+      mb.addEllipsoid(-0.66,  0.00,  0.19, 0.26, 0.60, 0.07, 'hair_hi', 10, 4);
+      mb.addEllipsoid(-1.20,  0.00, -0.48, 0.08, 0.62, 0.26, 'hair_hi', 8, 4);
+      out.player_hair_drape_jetpack = mb.build();
+    }
+
+    // Stage 8 Drape (Bare Back fallback when jetpack is not worn, in headRadius units)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(-0.84,  0.00, -0.44, 0.56, 0.98, 0.68, 'hair', 12, 6);
+      mb.addEllipsoid(-1.08,  0.00, -1.24, 0.48, 1.04, 0.88, 'hair', 12, 6);
+      mb.addEllipsoid(-1.04, -0.66, -1.46, 0.40, 0.48, 0.82, 'hair', 10, 5);
+      mb.addEllipsoid(-1.04,  0.66, -1.46, 0.40, 0.48, 0.82, 'hair', 10, 5);
+      mb.addEllipsoid(-1.12,  0.00, -2.06, 0.40, 0.88, 0.78, 'hair', 12, 6);
+      mb.addEllipsoid(-1.10,  0.00, -2.56, 0.30, 0.58, 0.52, 'hair', 10, 5);
+      mb.addEllipsoid(-1.32,  0.00, -1.20, 0.22, 0.76, 0.62, 'hair_hi', 8, 4);
+      out.player_hair_drape_jetpack_bare = mb.build();
+    }
+
+    // Stage 9 Drape (Full Over-Jetpack Mane): Normalized jetpack clearance coordinates!
+    // Blankets cleanly over the top & outer rear of the jetpack and cascades PAST the thrusters (z = -1.52) to his waist!
+    {
+      const mb = createMeshBuilder('hair');
+      // Heavy top canopy flowing cleanly UP AND OVER the jetpack crown
+      mb.addEllipsoid(-0.34,  0.00,  0.06, 0.30, 0.78, 0.18, 'hair', 12, 6);
+      mb.addEllipsoid(-0.64,  0.00,  0.09, 0.36, 0.90, 0.18, 'hair', 12, 6);
+      mb.addEllipsoid(-0.90,  0.00,  0.01, 0.30, 0.96, 0.19, 'hair', 12, 6);
+      mb.addEllipsoid(-0.76, -0.58,  0.03, 0.30, 0.40, 0.18, 'hair', 10, 5);
+      mb.addEllipsoid(-0.76,  0.58,  0.03, 0.30, 0.40, 0.18, 'hair', 10, 5);
+      // Full broad sheet rounding the top-rear edge & blanketing the rear face outside the jetpack
+      mb.addEllipsoid(-1.06,  0.00, -0.26, 0.22, 0.98, 0.30, 'hair', 12, 6);
+      mb.addEllipsoid(-1.02, -0.58, -0.34, 0.19, 0.40, 0.30, 'hair', 10, 5);
+      mb.addEllipsoid(-1.02,  0.58, -0.34, 0.19, 0.40, 0.30, 'hair', 10, 5);
+      mb.addEllipsoid(-1.12,  0.00, -0.60, 0.20, 0.94, 0.34, 'hair', 12, 6);
+      mb.addEllipsoid(-1.08, -0.54, -0.68, 0.18, 0.38, 0.32, 'hair', 10, 5);
+      mb.addEllipsoid(-1.08,  0.54, -0.68, 0.18, 0.38, 0.32, 'hair', 10, 5);
+      // Lower jetpack & thruster-clearing cascade
+      mb.addEllipsoid(-1.10,  0.00, -0.96, 0.19, 0.86, 0.34, 'hair', 12, 6);
+      mb.addEllipsoid(-1.06, -0.48, -1.04, 0.16, 0.36, 0.30, 'hair', 10, 5);
+      mb.addEllipsoid(-1.06,  0.48, -1.04, 0.16, 0.36, 0.30, 'hair', 10, 5);
+      // Long flowing ends curling slightly inward below the jetpack down toward waist/hips
+      mb.addEllipsoid(-1.02,  0.00, -1.26, 0.17, 0.72, 0.28, 'hair', 12, 6);
+      mb.addEllipsoid(-0.98, -0.38, -1.34, 0.14, 0.30, 0.24, 'hair', 8, 5);
+      mb.addEllipsoid(-0.98,  0.38, -1.34, 0.14, 0.30, 0.24, 'hair', 8, 5);
+      mb.addEllipsoid(-0.94,  0.00, -1.50, 0.13, 0.48, 0.20, 'hair', 10, 5);
+      // Flowing highlight ribbons across the jetpack top arch and long rear cascade
+      mb.addEllipsoid(-0.68,  0.00,  0.22, 0.30, 0.68, 0.08, 'hair_hi', 10, 4);
+      mb.addEllipsoid(-1.26,  0.00, -0.54, 0.09, 0.72, 0.30, 'hair_hi', 8, 4);
+      mb.addEllipsoid(-1.22,  0.00, -1.08, 0.08, 0.58, 0.26, 'hair_hi', 8, 4);
+      out.player_hair_drape_waist = mb.build();
+    }
+
+    // Stage 9 Drape (Bare Back fallback when jetpack is not worn)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(-0.88,  0.00, -0.44, 0.60, 1.06, 0.72, 'hair', 12, 6);
+      mb.addEllipsoid(-1.12,  0.00, -1.30, 0.52, 1.18, 0.94, 'hair', 12, 6);
+      mb.addEllipsoid(-1.08, -0.76, -1.56, 0.44, 0.52, 0.90, 'hair', 10, 5);
+      mb.addEllipsoid(-1.08,  0.76, -1.56, 0.44, 0.52, 0.90, 'hair', 10, 5);
+      mb.addEllipsoid(-1.16,  0.00, -2.26, 0.48, 1.12, 0.96, 'hair', 12, 6);
+      mb.addEllipsoid(-1.12, -0.68, -2.62, 0.40, 0.48, 0.86, 'hair', 10, 5);
+      mb.addEllipsoid(-1.12,  0.68, -2.62, 0.40, 0.48, 0.86, 'hair', 10, 5);
+      mb.addEllipsoid(-1.14,  0.00, -3.20, 0.40, 0.94, 0.84, 'hair', 12, 6);
+      mb.addEllipsoid(-1.10,  0.00, -3.82, 0.32, 0.66, 0.60, 'hair', 10, 5);
+      mb.addEllipsoid(-1.40,  0.00, -1.56, 0.24, 0.86, 0.84, 'hair_hi', 8, 4);
+      mb.addEllipsoid(-1.38,  0.00, -2.84, 0.20, 0.74, 0.68, 'hair_hi', 8, 4);
+      out.player_hair_drape_waist_bare = mb.build();
+    }
+
+    // 1a-dyn. Articulated Physics-Driven Dynamic Hair Lock & Multi-Link Cascade Meshes
+    // Every dynamic segment is hinged at local origin (0,0,0) and hangs downward along -Z (0 to -1.0)
+    // with a rounded upper pivot ball so multi-link bending & 45+ deg whips stay 100% seamless with zero gaps!
+
+    // Over-jetpack top arch bridge (anchored over pack crown; tails hinge off its rear rim seamlessly)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(-0.34,  0.00,  0.05, 0.30, 0.76, 0.17, 'hair', 12, 6);
+      mb.addEllipsoid(-0.64,  0.00,  0.08, 0.36, 0.88, 0.16, 'hair', 12, 6);
+      mb.addEllipsoid(-0.90,  0.00,  0.01, 0.30, 0.90, 0.17, 'hair', 12, 6);
+      mb.addEllipsoid(-0.74, -0.54,  0.02, 0.28, 0.36, 0.15, 'hair', 10, 5);
+      mb.addEllipsoid(-0.74,  0.54,  0.02, 0.28, 0.36, 0.15, 'hair', 10, 5);
+      mb.addEllipsoid(-1.00,  0.00, -0.14, 0.19, 0.86, 0.20, 'hair', 12, 6);
+      mb.addEllipsoid(-0.68,  0.00,  0.19, 0.28, 0.62, 0.07, 'hair_hi', 10, 4);
+      out.player_hair_drape_arch = mb.build();
+    }
+
+    // Dynamic Mid-Cascade Sheet (Link 1: sleek, flat, continuously tapering layered hair curtain z=0..-1.0)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(0.00,  0.00, -0.05, 0.20, 0.88, 0.22, 'hair', 12, 6);
+      mb.addEllipsoid(-0.02,  0.00, -0.38, 0.19, 0.86, 0.42, 'hair', 12, 6);
+      mb.addEllipsoid(-0.01, -0.50, -0.46, 0.16, 0.36, 0.44, 'hair', 10, 5);
+      mb.addEllipsoid(-0.01,  0.50, -0.46, 0.16, 0.36, 0.44, 'hair', 10, 5);
+      mb.addEllipsoid(-0.02,  0.00, -0.78, 0.16, 0.72, 0.38, 'hair', 12, 6);
+      mb.addEllipsoid(-0.01, -0.44, -0.86, 0.13, 0.26, 0.36, 'hair', 8, 5);
+      mb.addEllipsoid(-0.01,  0.44, -0.86, 0.13, 0.26, 0.36, 'hair', 8, 5);
+      // Silky vertical sheen ribbon on outer rear face (-X)
+      mb.addEllipsoid(-0.16,  0.00, -0.42, 0.07, 0.56, 0.40, 'hair_hi', 8, 4);
+      out.player_hair_tail_mid = mb.build();
+    }
+
+    // Dynamic Lower Flowing Feathered Mane Tips (Link 2: slender multi-lock tapered strands z=0..-1.0)
+    {
+      const mb = createMeshBuilder('hair');
+      // Soft overlapping crown root blending seamlessly inside Link 1
+      mb.addEllipsoid(0.00,  0.00, -0.06, 0.16, 0.68, 0.22, 'hair', 10, 5);
+      // Center primary flowing lock tapering to a slender wavy point
+      mb.addEllipsoid(-0.02,  0.00, -0.44, 0.15, 0.46, 0.44, 'hair', 10, 6);
+      mb.addEllipsoid(0.00,  0.00, -0.84, 0.11, 0.24, 0.32, 'hair', 8, 5);
+      mb.addEllipsoid(0.01,  0.00, -1.04, 0.07, 0.12, 0.18, 'hair', 8, 4);
+      // Flanking feathered outer wisps separating organically from the center lock
+      mb.addEllipsoid(-0.01, -0.40, -0.46, 0.13, 0.26, 0.40, 'hair', 8, 5);
+      mb.addEllipsoid(-0.01,  0.40, -0.46, 0.13, 0.26, 0.40, 'hair', 8, 5);
+      mb.addEllipsoid(0.00, -0.34, -0.80, 0.09, 0.16, 0.28, 'hair', 8, 4);
+      mb.addEllipsoid(0.00,  0.34, -0.80, 0.09, 0.16, 0.28, 'hair', 8, 4);
+      mb.addEllipsoid(-0.13,  0.00, -0.42, 0.06, 0.36, 0.34, 'hair_hi', 8, 4);
+      out.player_hair_tail_tip = mb.build();
+    }
+
+    // Dynamic Temple/Face-Framing Parted Side Curtain Lock (sleek slender strand hinged at temple)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(0.00,  0.00, -0.08, 0.24, 0.19, 0.22, 'hair', 10, 5);
+      mb.addEllipsoid(0.01,  0.00, -0.42, 0.24, 0.19, 0.40, 'hair', 10, 6);
+      mb.addEllipsoid(-0.02,  0.00, -0.78, 0.18, 0.15, 0.32, 'hair', 10, 5);
+      mb.addEllipsoid(-0.04,  0.00, -1.00, 0.11, 0.10, 0.18, 'hair', 8, 4);
+      mb.addEllipsoid(0.12,  0.00, -0.40, 0.09, 0.10, 0.28, 'hair_hi', 8, 4);
+      out.player_hair_curtain_lock = mb.build();
+    }
+
+    // Dynamic Lower Beard Pendulum (sleek tapered organic lower beard hinged smoothly into chin)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(0.00,  0.00, -0.06, 0.32, 0.50, 0.24, 'hair', 12, 6);
+      mb.addEllipsoid(0.01,  0.00, -0.40, 0.29, 0.44, 0.40, 'hair', 12, 6);
+      mb.addEllipsoid(-0.01, -0.22, -0.46, 0.20, 0.20, 0.32, 'hair', 8, 5);
+      mb.addEllipsoid(-0.01,  0.22, -0.46, 0.20, 0.20, 0.32, 'hair', 8, 5);
+      mb.addEllipsoid(0.00,  0.00, -0.78, 0.21, 0.28, 0.30, 'hair', 10, 5);
+      mb.addEllipsoid(-0.01,  0.00, -0.98, 0.13, 0.16, 0.18, 'hair', 8, 4);
+      mb.addEllipsoid(0.20,  0.00, -0.40, 0.10, 0.26, 0.28, 'hair_hi', 8, 4);
+      out.player_beard_tail_dynamic = mb.build();
+    }
+
+    // 1b. Calendar-Driven Multi-Stage Facial Hair / Beard Meshes (Stages 1..6)
+    // Authored in the tilted face sphere frame (faceX, headBasis.y, faceZ) so mustache,
+    // jaw, and chin stay cleanly aligned below the mouth in all stances & poses.
+    // Stage 1: Shadow Stubble (faint 3-day growth)
+    {
+      const mb = createMeshBuilder('stubble');
+      mb.addSphereDisc(-0.46, 0.0, 0.14, 0.30, 1.013, 'stubble', 12);
+      mb.addSphereStroke([[-0.24, -0.68], [-0.36, -0.48], [-0.45, -0.22], [-0.47, 0.0], [-0.45, 0.22], [-0.36, 0.48], [-0.24, 0.68]], 0.082, 1.012, 'stubble');
+      mb.addSphereStroke([[-0.10, -0.19], [-0.08, 0.0], [-0.10, 0.19]], 0.024, 1.014, 'stubble');
+      out.player_beard_shadow = mb.build();
+    }
+
+    // Stage 2: Heavy Stubble (10-day coarse scruff)
+    {
+      const mb = createMeshBuilder('stubble');
+      mb.addSphereDisc(-0.44, 0.0, 0.18, 0.38, 1.016, 'stubble', 12);
+      mb.addSphereStroke([[-0.18, -0.80], [-0.33, -0.58], [-0.44, -0.28], [-0.46, 0.0], [-0.44, 0.28], [-0.33, 0.58], [-0.18, 0.80]], 0.118, 1.015, 'stubble');
+      mb.addSphereStroke([[-0.10, -0.24], [-0.08, 0.0], [-0.10, 0.24]], 0.034, 1.017, 'stubble');
+      out.player_beard_stubble = mb.build();
+    }
+
+    // Stage 3: Short Beard (~1 month natural beard)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(0.76, 0.0, -0.54, 0.36, 0.56, 0.32, 'hair', 12, 6);
+      mb.addEllipsoid(0.56, -0.56, -0.38, 0.32, 0.30, 0.34, 'hair', 10, 5);
+      mb.addEllipsoid(0.56,  0.56, -0.38, 0.32, 0.30, 0.34, 'hair', 10, 5);
+      mb.addEllipsoid(0.24, -0.84, -0.18, 0.24, 0.22, 0.32, 'hair', 8, 5);
+      mb.addEllipsoid(0.24,  0.84, -0.18, 0.24, 0.22, 0.32, 'hair', 8, 5);
+      mb.addSphereStroke([[-0.11, -0.28], [-0.075, -0.11], [-0.08, 0.0], [-0.075, 0.11], [-0.11, 0.28]], 0.044, 1.036, 'hair');
+      mb.addEllipsoid(0.88, 0.0, -0.46, 0.18, 0.30, 0.14, 'hair_hi', 8, 4);
+      out.player_beard_short = mb.build();
+    }
+
+    // Stage 4: Medium Beard (~3 month rounded natural beard)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(0.77, 0.0, -0.59, 0.42, 0.64, 0.40, 'hair', 14, 7);
+      mb.addEllipsoid(0.82, 0.0, -0.76, 0.32, 0.46, 0.26, 'hair', 12, 6);
+      mb.addEllipsoid(0.53, -0.62, -0.39, 0.35, 0.34, 0.40, 'hair', 10, 6);
+      mb.addEllipsoid(0.53,  0.62, -0.39, 0.35, 0.34, 0.40, 'hair', 10, 6);
+      mb.addEllipsoid(0.21, -0.87, -0.17, 0.26, 0.24, 0.37, 'hair', 8, 5);
+      mb.addEllipsoid(0.21,  0.87, -0.17, 0.26, 0.24, 0.37, 'hair', 8, 5);
+      mb.addEllipsoid(0.94, -0.15, -0.07, 0.15, 0.19, 0.09, 'hair', 8, 5);
+      mb.addEllipsoid(0.94,  0.15, -0.07, 0.15, 0.19, 0.09, 'hair', 8, 5);
+      mb.addEllipsoid(0.94, 0.0, -0.52, 0.21, 0.36, 0.17, 'hair_hi', 8, 4);
+      out.player_beard_medium = mb.build();
+    }
+
+    // Stage 5: Full Beard (~6 month rugged beard & thick mustache)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(0.78, 0.0, -0.64, 0.48, 0.72, 0.48, 'hair', 14, 7);
+      mb.addEllipsoid(0.86, 0.0, -0.94, 0.38, 0.54, 0.36, 'hair', 12, 6);
+      mb.addEllipsoid(0.50, -0.68, -0.40, 0.38, 0.38, 0.46, 'hair', 10, 6);
+      mb.addEllipsoid(0.50,  0.68, -0.40, 0.38, 0.38, 0.46, 'hair', 10, 6);
+      mb.addEllipsoid(0.18, -0.90, -0.16, 0.28, 0.26, 0.42, 'hair', 8, 5);
+      mb.addEllipsoid(0.18,  0.90, -0.16, 0.28, 0.26, 0.42, 'hair', 8, 5);
+      mb.addEllipsoid(0.95, -0.17, -0.07, 0.18, 0.22, 0.11, 'hair', 8, 5);
+      mb.addEllipsoid(0.95,  0.17, -0.07, 0.18, 0.22, 0.11, 'hair', 8, 5);
+      mb.addEllipsoid(0.98, 0.0, -0.58, 0.24, 0.42, 0.20, 'hair_hi', 8, 4);
+      out.player_beard_full = mb.build();
+    }
+
+    // Stage 6: Long Frontier Beard (~1+ year heavy beard cascading down over chest)
+    {
+      const mb = createMeshBuilder('hair');
+      mb.addEllipsoid(0.76, 0.0, -0.62, 0.52, 0.78, 0.50, 'hair', 14, 7);
+      mb.addEllipsoid(0.48, -0.72, -0.38, 0.40, 0.40, 0.48, 'hair', 10, 6);
+      mb.addEllipsoid(0.48,  0.72, -0.38, 0.40, 0.40, 0.48, 'hair', 10, 6);
+      mb.addEllipsoid(0.16, -0.94, -0.14, 0.30, 0.28, 0.46, 'hair', 8, 5);
+      mb.addEllipsoid(0.16,  0.94, -0.14, 0.30, 0.28, 0.46, 'hair', 8, 5);
+      mb.addEllipsoid(0.96, -0.22, -0.08, 0.22, 0.28, 0.13, 'hair', 8, 5);
+      mb.addEllipsoid(0.96,  0.22, -0.08, 0.22, 0.28, 0.13, 'hair', 8, 5);
+      mb.addEllipsoid(0.86, 0.0, -1.06, 0.44, 0.64, 0.52, 'hair', 12, 6);
+      mb.addEllipsoid(0.82, 0.0, -1.52, 0.36, 0.48, 0.46, 'hair', 10, 6);
+      mb.addEllipsoid(0.76, -0.32, -1.20, 0.28, 0.28, 0.40, 'hair', 8, 5);
+      mb.addEllipsoid(0.76,  0.32, -1.20, 0.28, 0.28, 0.40, 'hair', 8, 5);
+      mb.addEllipsoid(1.00, 0.0, -0.80, 0.26, 0.44, 0.36, 'hair_hi', 8, 5);
+      mb.addEllipsoid(0.94, 0.0, -1.32, 0.20, 0.28, 0.26, 'hair_hi', 8, 4);
+      out.player_beard_long = mb.build();
     }
 
     // 2. Perfectly Spherical Player Head (no ears, no dents, true uniform radius = 1.0)
@@ -891,6 +1308,21 @@
   // head mathematically round (~1.02 aspect, never egg-stretched!).
   const OBLIQUE_TILT = 0.20;
 
+  // The live camera's tilt: how far a raised point moves on screen per unit of
+  // height, `up` toward the top of the screen (the camera to the south) and
+  // `right` toward the right (the camera to the west). It rests at OBLIQUE_TILT
+  // and 0; game.js moves it while the aim is held one way (CAM_LEAN), and
+  // every figure drawn through the live view takes the same tilt that frame.
+  // Explicit camera descriptors (stamps, cutscenes, tests) never see it.
+  let obliqueTiltNow = OBLIQUE_TILT, obliqueSideNow = 0;
+  function setObliqueTilt(up, right = 0) {
+    obliqueTiltNow = Number.isFinite(up) ? Math.max(0, Math.min(0.6, up)) : OBLIQUE_TILT;
+    obliqueSideNow = Number.isFinite(right) ? Math.max(-0.6, Math.min(0.6, right)) : 0;
+    return obliqueTiltNow;
+  }
+  function obliqueTilt() { return obliqueTiltNow; }
+  function obliqueSide() { return obliqueSideNow; }
+
   function applyViewDepth(view, context, explicit, matrix, determinant, vw, vh, scale, actorScale, maxZ) {
     if (!view || !view.enabled) return view;
     // Respect explicit camera descriptors (cutscenes, stamps, tests) untouched.
@@ -907,10 +1339,16 @@
     // remains completely zoom-invariant even at high close-up zoom.
     const syX = (-matrix.c / determinant) * scale;
     const syY = (matrix.a / determinant) * scale;
-    const tiltDist = -OBLIQUE_TILT * height;
+    const tiltDist = -obliqueTiltNow * height;
 
-    const offsetX = view.offsetX + syX * tiltDist;
-    const offsetY = view.offsetY + syY * tiltDist;
+    let offsetX = view.offsetX + syX * tiltDist;
+    let offsetY = view.offsetY + syY * tiltDist;
+    if (obliqueSideNow) {
+      // Screen +X into actor-local space the same way: inverse(A) * (1, 0).
+      const sideDist = obliqueSideNow * height;
+      offsetX += (matrix.d / determinant) * scale * sideDist;
+      offsetY += (-matrix.b / determinant) * scale * sideDist;
+    }
     if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY)) return view;
 
     return {
@@ -919,7 +1357,8 @@
       offsetY,
       height,
       invH: 1 / height,
-      obliqueTilt: OBLIQUE_TILT,
+      obliqueTilt: obliqueTiltNow,
+      obliqueSide: obliqueSideNow,
     };
   }
 
@@ -1637,6 +2076,11 @@ void main() {
    * - Queries real terrain height & toe-to-heel slope for surface-conforming boots
    * - Keeps stride lanes strictly inline with hip sockets (zero crab splay)
    */
+  // TERRAIN IK. How far a boot's ground may stand from the body's, and from
+  // the other boot's, in figure units at size 1 (about half a leg each).
+  const FOOT_GROUND_MAX = 7.0;
+  const FOOT_GROUND_SPREAD = 8.0;
+
   function updatePlayerFootIK(state, opts = {}) {
     const actorX = Number(opts.actorX) || 0;
     const actorY = Number(opts.actorY) || 0;
@@ -1682,14 +2126,18 @@ void main() {
     const baseElev = groundHeightFn ? (Number(groundHeightFn(actorX, actorY)) || 0) : 0;
     const sampleSurface = (wx, wy, heading) => {
       if (!groundHeightFn) return { groundDz: 0, groundPitch: 0 };
-      const e0 = Number(groundHeightFn(wx, wy)) || 0;
-      const groundDz = clamp((e0 - baseElev) * 0.65, -4.5 * size, 4.5 * size);
+      const at = (x, y, fallback) => { const v = Number(groundHeightFn(x, y)); return Number.isFinite(v) ? v : fallback; };
+      const e0 = at(wx, wy, baseElev);
+      // The ground under the boot against the ground under the body, all of
+      // it, in the figure's own units (world over its render scale).
+      const groundDz = clamp((e0 - baseElev) / scale, -FOOT_GROUND_MAX * size, FOOT_GROUND_MAX * size);
       const step = 3.5 * scale;
       const ch = Math.cos(heading), sh = Math.sin(heading);
-      const eToe = Number(groundHeightFn(wx + ch * step, wy + sh * step)) || e0;
-      const eHeel = Number(groundHeightFn(wx - ch * step, wy - sh * step)) || e0;
-      // Positive boot pitch tilts toe down; uphill (eToe > eHeel) tilts toe up (negative pitch)
-      const groundPitch = clamp(-Math.atan2((eToe - eHeel) * 0.65, 7.0), -0.35, 0.35);
+      const eToe = at(wx + ch * step, wy + sh * step, e0);
+      const eHeel = at(wx - ch * step, wy - sh * step, e0);
+      // The sole along the slope: positive boot pitch tilts the toe down, so
+      // uphill (eToe > eHeel) lifts it (negative pitch).
+      const groundPitch = clamp(-Math.atan2((eToe - eHeel) / scale, 2 * 3.5), -0.45, 0.45);
       return { groundDz, groundPitch };
     };
 
@@ -2009,10 +2457,19 @@ void main() {
       });
     }
 
+    // Step 1b (TERRAIN IK): the ground under each boot against the lower
+    // boot's. That leg stands as it would on flat ground; the higher one folds
+    // up to its own step. On flat ground both are zero and nothing changes.
+    const lowGround = Math.min(targets[0].groundDz, targets[1].groundDz);
+    for (const t of targets) {
+      t.groundRel = Math.min(FOOT_GROUND_SPREAD * size, t.groundDz - lowGround);
+      t.ankleZ = air + 1.5 * size + t.groundRel + t.lift;
+    }
+
     // Step 2: C-infinity Smooth Pelvis-Drop IK — gently lowers hips over grounded feet
     // without any square-root vertical cliff or shadow-stuttering jumps.
     const strideSpread = Math.abs(Math.sin(phase));
-    const minGroundDz = Math.min(0, targets[0].groundDz, targets[1].groundDz);
+    const minGroundDz = 0;   // the boots' ground is relative to the lower boot (Step 1b)
     const baseHipZ = (15.2 - 1.5 * gait * motion) * size + minGroundDz;
     const hipDip = strideSpread * (1.15 + 0.65 * gait) * motion * size;
     let targetPelvisZ = baseHipZ - hipDip + air;
@@ -2092,7 +2549,7 @@ void main() {
       const knee = solveTwoBoneIK(hip, ankle, thigh, shin, pole);
 
       // Ground-clearance & athletic hip-ceiling guard: keep rear knee above ground and front recovery knee below torso
-      const minKneeZ = air + 2.0 * size + t.groundDz;
+      const minKneeZ = air + 2.0 * size + t.groundRel;
       const maxKneeZ = pelvisZ + 0.6 * size;
       if (knee.z < minKneeZ) {
         knee.z = minKneeZ;
@@ -2318,8 +2775,13 @@ void main() {
     const leatherCol = cowboy ? [102, 64, 34] : armored ? [52, 58, 46] : [36, 34, 38];
     const pouchCol = cowboy ? [122, 78, 42] : armored ? [78, 86, 62] : [52, 54, 60];
     const metalCol = cowboy ? [208, 176, 78] : [172, 180, 190];
-    const hairBase = [34, 28, 26];
-    const hairHi = [58, 48, 44];
+    const hairBase = Array.isArray(c.hairBaseCol) && c.hairBaseCol.length >= 3 ? c.hairBaseCol : [34, 28, 26];
+    const hairHi = Array.isArray(c.hairHiCol) && c.hairHiCol.length >= 3 ? c.hairHiCol : [58, 48, 44];
+    const stubbleCol = [
+      Math.round(lerp(skin[0], hairBase[0], 0.46)),
+      Math.round(lerp(skin[1], hairBase[1], 0.46)),
+      Math.round(lerp(skin[2], hairBase[2], 0.46)),
+    ];
 
     // 1. Perfectly Spherical Head (no ears, no dents) + Simple Expressive Face synced to HUD emoji states
     const headPart = parts.find((q) => q.part === 'head');
@@ -2336,15 +2798,16 @@ void main() {
       ? (fallProg < 0.45 ? 'player_face_hurt' : 'player_face_dead')
       : ('player_face_' + faceStateNames[clamp(rawState, 0, faceStateNames.length - 1)]);
     const visorCovered = armored || ninja || parts.some((q) => q.mesh === 'visor' || q.mesh === 'hood');
+    // Standing/prone figures tilt the emoji face upward toward the overhead camera.
+    // Lying corpses already orient headBasis.x toward the sky/camera when face-up,
+    // so keep tilt subtle (0.08 rad) so features stay centered on the spherical head.
+    // The beard is laid out in the same frame, so it is worked out for both.
+    const faceUpTilt = isCorpse ? 0.08 : (p.reworkedProne ? 0.22 : 0.52);
+    const cfFace = Math.cos(faceUpTilt);
+    const sfFace = Math.sin(faceUpTilt);
+    const faceX = norm(add(mul(headBasis.x, cfFace), mul(headBasis.z, sfFace)));
+    const faceZ = norm(add(mul(headBasis.x, -sfFace), mul(headBasis.z, cfFace)));
     if (!visorCovered && assetMeshes[faceKey] && selected('head')) {
-      // Standing/prone figures tilt the emoji face upward toward the overhead camera.
-      // Lying corpses already orient headBasis.x toward the sky/camera when face-up,
-      // so keep tilt subtle (0.08 rad) so features stay centered on the spherical head.
-      const faceUpTilt = isCorpse ? 0.08 : (p.reworkedProne ? 0.22 : 0.52);
-      const cf = Math.cos(faceUpTilt);
-      const sf = Math.sin(faceUpTilt);
-      const faceX = norm(add(mul(headBasis.x, cf), mul(headBasis.z, sf)));
-      const faceZ = norm(add(mul(headBasis.x, -sf), mul(headBasis.z, cf)));
       parts.push({
         mesh: faceKey,
         color: [18, 20, 24],
@@ -2363,24 +2826,425 @@ void main() {
       });
     }
 
-    // 2. Hair omitted by default — reserved for future calendar-driven hair growth system.
-    // Activate automatically once c.hairGrowthStage > 0 is provided by the calendar system.
-    const hairStage = Number(c.hairGrowthStage) || 0;
+    // 2. Calendar-Driven Multi-Stage Head Hair & Over-Jetpack Back Cascade (Human Player Only)
+    // Stage 0 = clean shaven (no mesh). Stages 1..9 progress gradually through natural growth
+    // until hair parts naturally (Stage 6+) and drapes down over his jetpack (Stages 8..9).
+    const maxHeadStage = HAIR_MESH_BY_STAGE.length - 1;
+    const hairStageVal = clamp(Number(c.hairGrowthStage) || 0, 0, 1);
+    const resolvedHairIdx = Number.isInteger(c.hairStageIndex)
+      ? clamp(c.hairStageIndex, 0, maxHeadStage)
+      : stageIndexFromProgress(hairStageVal, maxHeadStage);
     const coveredHead = armored || ninja || cowboy || parts.some(
       (q) => q.part === 'helmet' || q.part === 'headwear'
     );
-    if (hairStage > 0 && !coveredHead && assetMeshes.player_hair_tactical && selected('head')) {
-      const growthScale = lerp(0.96, 1.05, clamp(hairStage, 0, 1));
-      parts.push({
-        mesh: 'player_hair_tactical',
-        color: hairBase,
-        materials: {
-          hair: rgbNorm(hairBase, false),
-          hair_hi: rgbNorm(hairHi, false),
-        },
-        matrix: mat4(p.head, headBasis.x, headBasis.y, headBasis.z, headRadius * growthScale, headRadius * growthScale, headRadius * growthScale),
-        part: 'player_hair',
-      });
+    const scalpShadowCol = [
+      Math.round(lerp(skin[0], hairBase[0], 0.44)),
+      Math.round(lerp(skin[1], hairBase[1], 0.44)),
+      Math.round(lerp(skin[2], hairBase[2], 0.44)),
+    ];
+    const lightStubbleCol = [
+      Math.round(lerp(skin[0], hairBase[0], 0.30)),
+      Math.round(lerp(skin[1], hairBase[1], 0.30)),
+      Math.round(lerp(skin[2], hairBase[2], 0.30)),
+    ];
+    const heavyStubbleCol = [
+      Math.round(lerp(skin[0], hairBase[0], 0.58)),
+      Math.round(lerp(skin[1], hairBase[1], 0.58)),
+      Math.round(lerp(skin[2], hairBase[2], 0.58)),
+    ];
+
+    // Local orthonormal basis rotation helper for organic articulated hair/beard chains:
+    //   pitch (+): tilts hanging -Z lock backward (-X) and upward (wind / sprint / jetpack updraft)
+    //   roll  (+): swings hanging -Z lock sideways toward +Y (rotational whip / crosswind)
+    //   yaw   (+): twists lock gently around its spine Z axis
+    function rotateLocalBasis(bx, by, bz, pitch, yaw, roll) {
+      let rx = bx, ry = by, rz = bz;
+      if (Math.abs(yaw) > 1e-5) {
+        const cy = Math.cos(yaw), sy = Math.sin(yaw);
+        const nx = norm(add(mul(rx, cy), mul(ry, sy)));
+        const ny = norm(add(mul(rx, -sy), mul(ry, cy)));
+        rx = nx; ry = ny;
+      }
+      if (Math.abs(pitch) > 1e-5) {
+        const cp = Math.cos(pitch), sp = Math.sin(pitch);
+        const nx = norm(add(mul(rx, cp), mul(rz, -sp)));
+        const nz = norm(add(mul(rx, sp), mul(rz, cp)));
+        rx = nx; rz = nz;
+      }
+      if (Math.abs(roll) > 1e-5) {
+        const cr = Math.cos(roll), sr = Math.sin(roll);
+        const ny = norm(add(mul(ry, cr), mul(rz, sr)));
+        const nz = norm(add(mul(ry, -sr), mul(rz, cr)));
+        ry = ny; rz = nz;
+      }
+      return { x: rx, y: ry, z: rz };
+    }
+
+    // Organic hair physics state (live spring-Verlet chains for human player; frozen calmly on corpses)
+    const hairPhys = !isCorpse && c && c._playerHairPhysics && typeof c._playerHairPhysics === 'object'
+      ? c._playerHairPhysics
+      : null;
+    const wetness = hairPhys ? clamp(Number(hairPhys.wetness) || 0, 0, 1) : 0;
+    // Wet hair darkens slightly and develops a tighter glossy highlight in rain
+    const effHairBase = wetness > 0.02 ? scaleRgb(hairBase, lerp(1.0, 0.80, wetness)) : hairBase;
+    const effHairHi = wetness > 0.02
+      ? [
+          clamp(Math.round(lerp(hairHi[0], Math.min(255, hairHi[0] * 1.18 + 18), wetness)), 0, 255),
+          clamp(Math.round(lerp(hairHi[1], Math.min(255, hairHi[1] * 1.20 + 20), wetness)), 0, 255),
+          clamp(Math.round(lerp(hairHi[2], Math.min(255, hairHi[2] * 1.24 + 24), wetness)), 0, 255),
+        ]
+      : hairHi;
+
+    if ((hairStageVal > 0 || resolvedHairIdx > 0) && !coveredHead && selected('head')) {
+      const stageIdx = Math.max(1, resolvedHairIdx);
+      const meshKey = HAIR_MESH_BY_STAGE[stageIdx] || 'player_hair_tactical';
+      const chosenMesh = assetMeshes[meshKey] ? meshKey : 'player_hair_tactical';
+      const subGrow = Number.isFinite(c.hairStageFrac)
+        ? clamp(c.hairStageFrac, 0, 1)
+        : clamp(hairStageVal * maxHeadStage - (stageIdx - 1), 0, 1);
+      if (assetMeshes[chosenMesh]) {
+        const isScalpStubble = stageIdx === 1;
+        const growthScale = isScalpStubble ? 1.0 : lerp(0.985, 1.032, subGrow);
+        // Subtle organic crown micro-tilt & bounce on Stages 4..9 (eyes remain 100% clear)
+        const crownAmp = stageIdx >= 4 ? clamp((stageIdx - 3) / 6, 0.25, 1.0) : 0;
+        const crPitch = hairPhys && crownAmp > 0 ? clamp((hairPhys.crown.x || 0) * 0.095 * crownAmp, -0.10, 0.12) : 0;
+        const crRoll = hairPhys && crownAmp > 0 ? clamp((hairPhys.crown.y || 0) * 0.085 * crownAmp, -0.10, 0.10) : 0;
+        const crLift = hairPhys && crownAmp > 0 ? clamp((hairPhys.crown.z || 0) * 0.045 * crownAmp, -0.05, 0.07) : 0;
+        const crBasis = (Math.abs(crPitch) > 1e-4 || Math.abs(crRoll) > 1e-4)
+          ? rotateLocalBasis(headBasis.x, headBasis.y, headBasis.z, crPitch, 0, crRoll)
+          : headBasis;
+        const crOrigin = Math.abs(crLift) > 1e-4 ? add(p.head, mul(headBasis.z, headRadius * crLift)) : p.head;
+        parts.push({
+          mesh: chosenMesh,
+          color: isScalpStubble ? scalpShadowCol : effHairBase,
+          materials: {
+            stubble: rgbNorm(scalpShadowCol, false),
+            hair: rgbNorm(effHairBase, false),
+            hair_hi: rgbNorm(effHairHi, false),
+          },
+          matrix: mat4(crOrigin, crBasis.x, crBasis.y, crBasis.z, headRadius * growthScale, headRadius * growthScale, headRadius * growthScale),
+          part: 'player_hair',
+          noInk: isScalpStubble,
+        });
+      }
+
+      // Dynamic Left & Right Parted Face-Framing Curtain Locks (Stages 6..9)
+      // Swing independently with wind gusts, head-turn whip, stride bob, and jetpack updraft!
+      if (stageIdx >= 6 && assetMeshes.player_hair_curtain_lock) {
+        const lockLenFrac = clamp((stageIdx - 5 + subGrow * 0.65) / 4.2, 0.28, 1.15);
+        const lockLen = headRadius * lerp(0.88, 1.88, clamp(lockLenFrac, 0, 1));
+        const lockThick = headRadius * lerp(0.86, 1.16, clamp(lockLenFrac, 0, 1));
+        const lNode = hairPhys ? hairPhys.leftCurtain : null;
+        const rNode = hairPhys ? hairPhys.rightCurtain : null;
+        const curtainDefs = [
+          { side: -1, node: lNode, partTag: 'player_hair_lock_l' },
+          { side:  1, node: rNode, partTag: 'player_hair_lock_r' },
+        ];
+        for (let ci = 0; ci < curtainDefs.length; ci++) {
+          const cd = curtainDefs[ci];
+          const sideSign = cd.side;
+          // Anchor at outer temple behind the cheekbones so eyes stay 100% clear at all deflections
+          const anchor = add(
+            add(p.head, mul(headBasis.x, headRadius * 0.16)),
+            add(mul(headBasis.y, headRadius * sideSign * 0.96), mul(headBasis.z, headRadius * 0.16))
+          );
+          const streamBack = cd.node ? clamp(cd.node.x || 0, -0.35, 1.15) : 0;
+          const swaySide = cd.node ? clamp(cd.node.y || 0, -0.85, 0.85) : 0;
+          const liftUp = cd.node ? clamp(cd.node.z || 0, -0.30, 0.95) : 0;
+          // Prevent inner-cheek clipping: outward flare is unconstrained, inward swing softens against cheek
+          const rawOut = swaySide * sideSign;
+          const softOut = rawOut < -0.14 ? -0.14 + (rawOut + 0.14) * 0.28 : rawOut;
+          const lockPitch = clamp(0.10 + streamBack * 0.68 + liftUp * 0.42, -0.18, 1.12);
+          const lockRoll = clamp(sideSign * (0.12 + softOut * 0.64 + Math.max(0, liftUp) * 0.28), -0.95, 0.95);
+          const lockYaw = clamp(-swaySide * 0.30, -0.45, 0.45);
+          const lockBasis = rotateLocalBasis(headBasis.x, headBasis.y, headBasis.z, lockPitch, lockYaw, lockRoll);
+          parts.push({
+            mesh: 'player_hair_curtain_lock',
+            color: effHairBase,
+            materials: {
+              hair: rgbNorm(effHairBase, false),
+              hair_hi: rgbNorm(effHairHi, false),
+            },
+            matrix: mat4(anchor, lockBasis.x, lockBasis.y, lockBasis.z, lockThick, lockThick, lockLen),
+            part: cd.partTag,
+            noInk: true,
+          });
+        }
+      }
+
+      // Coordinated Articulated Back Hair Cascade for Shoulder Length (7), Jetpack Drape (8), and Over-Jetpack Mane (9)
+      if (stageIdx >= 7) {
+        const jpPart = parts.find((q) => q.part === 'jetpack');
+        const hasJetpack = !!(jpPart || p.jetpack || (sockets && sockets.jetpackCenter));
+        const useJetpackContour = hasJetpack && stageIdx >= 8;
+        const canArticulate = !!(
+          assetMeshes.player_hair_tail_mid &&
+          assetMeshes.player_hair_tail_tip &&
+          (!useJetpackContour || assetMeshes.player_hair_drape_arch)
+        );
+        const bm = hairPhys ? hairPhys.backMid : null;
+        const bt = hairPhys ? hairPhys.backTip : null;
+        const bmStream = bm ? clamp(bm.x || 0, -0.10, 1.35) : 0;
+        const bmSway = bm ? clamp(bm.y || 0, -1.15, 1.15) : 0;
+        const bmLift = bm ? clamp(bm.z || 0, -0.25, 1.15) : 0;
+        const btStream = bt ? clamp(bt.x || 0, -0.15, 1.55) : 0;
+        const btSway = bt ? clamp(bt.y || 0, -1.35, 1.35) : 0;
+        const btLift = bt ? clamp(bt.z || 0, -0.25, 1.25) : 0;
+
+        if (canArticulate) {
+          let tailAnchor;
+          let tailWidth;
+          let tailDepth;
+          let midLen;
+          let tipLen;
+
+          if (useJetpackContour) {
+            // Measure exact transformed 3D bounds of the rendered jetpack in head-relative (basis.x, basis.y, basis.z) space
+            // so the top hair arch clears the silver tanks and the articulated cascade swings cleanly OUTSIDE the rear face!
+            let minX = Infinity;
+            let maxZ = -Infinity;
+            let minZ = Infinity;
+            let maxAbsY = 0;
+            const jpMesh = assetMeshes.jetpack && assetMeshes.jetpack.positions ? assetMeshes.jetpack.positions : null;
+            const jpMat = jpPart && jpPart.matrix ? jpPart.matrix : null;
+            if (jpMesh && jpMat) {
+              for (let vi = 0; vi < jpMesh.length; vi += 3) {
+                const vx = jpMesh[vi];
+                const vy = jpMesh[vi + 1];
+                const vz = jpMesh[vi + 2];
+                const dx = jpMat[0] * vx + jpMat[4] * vy + jpMat[8] * vz + jpMat[12] - p.head.x;
+                const dy = jpMat[1] * vx + jpMat[5] * vy + jpMat[9] * vz + jpMat[13] - p.head.y;
+                const dz = jpMat[2] * vx + jpMat[6] * vy + jpMat[10] * vz + jpMat[14] - p.head.z;
+                const lx = dx * basis.x.x + dy * basis.x.y + dz * basis.x.z;
+                const ly = dx * basis.y.x + dy * basis.y.y + dz * basis.y.z;
+                const lz = dx * basis.z.x + dy * basis.z.y + dz * basis.z.z;
+                if (lx < minX) minX = lx;
+                if (lz > maxZ) maxZ = lz;
+                if (lz < minZ) minZ = lz;
+                const absY = Math.abs(ly);
+                if (absY > maxAbsY) maxAbsY = absY;
+              }
+            }
+            const hasMeasuredPack = Number.isFinite(minX) && Number.isFinite(maxZ) && Number.isFinite(minZ);
+            const rearDist = hasMeasuredPack ? Math.max(headRadius * 1.5, -minX) : headRadius * 2.15;
+            const packTopZ = hasMeasuredPack ? maxZ : -headRadius * 0.25;
+            const packBottomZ = hasMeasuredPack ? minZ : -headRadius * 2.45;
+            const packHalfW = hasMeasuredPack ? Math.max(headRadius * 0.95, maxAbsY) : headRadius * 1.38;
+
+            const archZ = clamp(Math.max(-headRadius * 0.08, packTopZ + headRadius * 0.26), -headRadius * 0.22, headRadius * 0.42);
+            const archLift = Math.max(0, bmLift) * headRadius * 0.16;
+            const archOrigin = add(p.head, mul(basis.z, archZ + archLift));
+            let archScaleX = Math.max(headRadius * 1.65, rearDist + headRadius * 0.34);
+            if (isCorpse && basis.x && basis.x.z > 0.35) archScaleX *= 0.65;
+            const archScaleY = clamp(packHalfW * 0.86, headRadius * 0.96, headRadius * 1.44) * lerp(0.98, 1.05, subGrow);
+            const packSpanZ = Math.max(headRadius * 1.95, archZ - packBottomZ);
+            const archScaleZ = packSpanZ * lerp(0.95, 1.06, subGrow);
+
+            // Subtle yaw/billow twist on the top arch bridge while keeping it strictly above the jetpack crown
+            const archBasis = rotateLocalBasis(
+              basis.x, basis.y, basis.z,
+              clamp(Math.max(0, bmLift) * 0.09 + Math.max(0, bmStream) * 0.06, 0, 0.16),
+              clamp(bmSway * 0.12, -0.18, 0.18),
+              clamp(bmSway * 0.07, -0.12, 0.12)
+            );
+            parts.push({
+              mesh: 'player_hair_drape_arch',
+              color: effHairBase,
+              materials: {
+                hair: rgbNorm(effHairBase, false),
+                hair_hi: rgbNorm(effHairHi, false),
+              },
+              matrix: mat4(archOrigin, archBasis.x, archBasis.y, archBasis.z, archScaleX, archScaleY, archScaleZ),
+              part: 'player_hair_drape',
+            });
+
+            // Exact world-space rear-edge socket of the over-jetpack arch (x=-0.98, z=-0.12 in arch space)
+            tailAnchor = add(
+              archOrigin,
+              add(mul(archBasis.x, -0.98 * archScaleX), mul(archBasis.z, -0.12 * archScaleZ))
+            );
+            tailWidth = archScaleY * (stageIdx >= 9 ? 1.00 : 0.90);
+            tailDepth = headRadius * (stageIdx >= 9 ? 0.96 : 0.86);
+            midLen = packSpanZ * (stageIdx >= 9 ? lerp(0.56, 0.64, subGrow) : lerp(0.42, 0.50, subGrow));
+            tipLen = packSpanZ * (stageIdx >= 9 ? lerp(0.58, 0.68, subGrow) : lerp(0.32, 0.40, subGrow));
+          } else {
+            // Stage 7 Shoulder Length OR Bare-Back Stages 8..9 (hinged directly at nape behind head)
+            const napeOffsetBack = stageIdx >= 8 ? -headRadius * 0.88 : -headRadius * 0.78;
+            const napeOffsetZ = -headRadius * 0.34;
+            tailAnchor = add(p.head, add(mul(basis.x, napeOffsetBack), mul(basis.z, napeOffsetZ)));
+            tailWidth = headRadius * (stageIdx >= 9 ? 1.12 : stageIdx === 8 ? 1.02 : 0.94) * lerp(0.98, 1.05, subGrow);
+            tailDepth = headRadius * (stageIdx >= 9 ? 0.92 : 0.82);
+            midLen = headRadius * (stageIdx >= 9 ? lerp(1.52, 1.74, subGrow) : stageIdx === 8 ? lerp(1.16, 1.38, subGrow) : lerp(0.76, 0.96, subGrow));
+            tipLen = stageIdx >= 8
+              ? headRadius * (stageIdx >= 9 ? lerp(1.36, 1.62, subGrow) : lerp(0.88, 1.08, subGrow))
+              : headRadius * lerp(0.42, 0.58, subGrow);
+          }
+
+          // Link 1 (Mid Cascade): strictly clears jetpack rear (pitch >= 0.05) and flows smoothly without ink-ring seams!
+          const minClearPitch = useJetpackContour ? 0.06 : 0.02;
+          const midPitch = clamp(minClearPitch + Math.max(0, bmStream) * 0.64 + Math.max(0, bmLift) * 0.48, minClearPitch, 1.18);
+          const midRoll = clamp(bmSway * 0.66, -0.95, 0.95);
+          const midYaw = clamp(bmSway * 0.28, -0.48, 0.48);
+          const midBasis = rotateLocalBasis(basis.x, basis.y, basis.z, midPitch, midYaw, midRoll);
+          parts.push({
+            mesh: 'player_hair_tail_mid',
+            color: effHairBase,
+            materials: {
+              hair: rgbNorm(effHairBase, false),
+              hair_hi: rgbNorm(effHairHi, false),
+            },
+            matrix: mat4(tailAnchor, midBasis.x, midBasis.y, midBasis.z, tailDepth, tailWidth, midLen),
+            part: 'player_hair_drape_mid',
+            noInk: true,
+          });
+
+          // Link 2 (Lower Flowing Feathered Mane Tip): deeply overlapped at -0.74 * midLen for zero segment seam!
+          const tipAnchor = add(tailAnchor, mul(midBasis.z, -midLen * 0.74));
+          const tipDeltaPitch = clamp((btStream - bmStream * 0.52) * 0.52 + (btLift - bmLift * 0.45) * 0.42 + (stageIdx >= 9 ? -0.05 : 0.0), -0.32, 0.80);
+          const tipDeltaRoll = clamp((btSway - bmSway * 0.42) * 0.78, -0.92, 0.92);
+          const tipDeltaYaw = clamp((btSway - bmSway * 0.38) * 0.35, -0.50, 0.50);
+          const tipBasis = rotateLocalBasis(midBasis.x, midBasis.y, midBasis.z, tipDeltaPitch, tipDeltaYaw, tipDeltaRoll);
+          parts.push({
+            mesh: 'player_hair_tail_tip',
+            color: effHairBase,
+            materials: {
+              hair: rgbNorm(effHairBase, false),
+              hair_hi: rgbNorm(effHairHi, false),
+            },
+            matrix: mat4(tipAnchor, tipBasis.x, tipBasis.y, tipBasis.z, tailDepth * 0.88, tailWidth * 0.92, tipLen),
+            part: 'player_hair_drape_tip',
+            noInk: true,
+          });
+
+          // Organic Fanning Side-Mane Wisps (Stages 8..9): separate naturally from the main ribbon in wind/jetpack blast!
+          if (stageIdx >= 8) {
+            const fanStrength = clamp(
+              Math.max(0, bmStream) * 0.32 + Math.max(0, bmLift) * 0.40 + Math.abs(btSway) * 0.25,
+              0.08, 0.65
+            );
+            const lcY = hairPhys && hairPhys.leftCurtain ? clamp(hairPhys.leftCurtain.y || 0, -0.6, 0.6) : 0;
+            const rcY = hairPhys && hairPhys.rightCurtain ? clamp(hairPhys.rightCurtain.y || 0, -0.6, 0.6) : 0;
+            const wispSides = [
+              { sign: -1, extraRoll: -fanStrength * 0.48 + lcY * 0.22, extraPitch: 0.06 + Math.abs(lcY) * 0.14 },
+              { sign:  1, extraRoll:  fanStrength * 0.48 + rcY * 0.22, extraPitch: 0.08 + Math.abs(rcY) * 0.14 },
+            ];
+            for (let wi = 0; wi < wispSides.length; wi++) {
+              const ws = wispSides[wi];
+              const wAnchor = add(
+                add(tailAnchor, mul(midBasis.z, -midLen * 0.52)),
+                mul(midBasis.y, ws.sign * tailWidth * 0.42)
+              );
+              const wBasis = rotateLocalBasis(
+                midBasis.x, midBasis.y, midBasis.z,
+                clamp(tipDeltaPitch + ws.extraPitch, -0.25, 0.88),
+                clamp(tipDeltaYaw + ws.sign * 0.16, -0.58, 0.58),
+                clamp(tipDeltaRoll + ws.extraRoll, -1.05, 1.05)
+              );
+              parts.push({
+                mesh: 'player_hair_tail_tip',
+                color: effHairBase,
+                materials: {
+                  hair: rgbNorm(effHairBase, false),
+                  hair_hi: rgbNorm(effHairHi, false),
+                },
+                matrix: mat4(wAnchor, wBasis.x, wBasis.y, wBasis.z, tailDepth * 0.66, tailWidth * 0.46, tipLen * 0.90),
+                part: 'player_hair_drape_tip',
+                noInk: true,
+              });
+            }
+          }
+        } else {
+          // Graceful fallback if dynamic tail meshes are unavailable
+          let drapeKey = HAIR_DRAPE_BY_STAGE[stageIdx];
+          if (!hasJetpack && HAIR_DRAPE_BARE_BY_STAGE[stageIdx]) {
+            drapeKey = HAIR_DRAPE_BARE_BY_STAGE[stageIdx];
+          }
+          if (drapeKey && assetMeshes[drapeKey]) {
+            const drapeOrigin = add(p.head, mul(basis.z, -headRadius * 0.28));
+            parts.push({
+              mesh: drapeKey,
+              color: effHairBase,
+              materials: {
+                hair: rgbNorm(effHairBase, false),
+                hair_hi: rgbNorm(effHairHi, false),
+              },
+              matrix: mat4(drapeOrigin, basis.x, basis.y, basis.z, headRadius, headRadius, headRadius),
+              part: 'player_hair_drape',
+            });
+          }
+        }
+      }
+    }
+
+    // 2b. Calendar-Driven Multi-Stage Facial Hair / Beard (Stages 1..6; visible under open-face hats, hidden under visors/hoods)
+    const maxBeardStage = BEARD_MESH_BY_STAGE.length - 1;
+    const beardStageVal = clamp(Number(c.beardGrowthStage) || 0, 0, 1);
+    const resolvedBeardIdx = Number.isInteger(c.beardStageIndex)
+      ? clamp(c.beardStageIndex, 0, maxBeardStage)
+      : stageIndexFromProgress(beardStageVal, maxBeardStage);
+    if ((beardStageVal > 0 || resolvedBeardIdx > 0) && !visorCovered && selected('head')) {
+      const bStageIdx = Math.max(1, resolvedBeardIdx);
+      const beardKey = BEARD_MESH_BY_STAGE[bStageIdx];
+      if (beardKey && assetMeshes[beardKey]) {
+        const subGrow = Number.isFinite(c.beardStageFrac)
+          ? clamp(c.beardStageFrac, 0, 1)
+          : clamp(beardStageVal * maxBeardStage - (bStageIdx - 1), 0, 1);
+        const isStubble = bStageIdx <= 2;
+        const stCol = bStageIdx === 1 ? lightStubbleCol : heavyStubbleCol;
+        const beardScale = isStubble ? 1.0 : lerp(0.975, 1.04, subGrow);
+        const bm = hairPhys ? hairPhys.beardMid : null;
+        const bt = hairPhys ? hairPhys.beardTip : null;
+        // Subtle organic jaw/chin jiggle on Stages 3..6 while mustache stays anchored under nose
+        const bAmp = bStageIdx >= 3 ? clamp((bStageIdx - 2) / 4, 0.2, 1.0) : 0;
+        const rootPitch = bm && bAmp > 0 ? clamp((bm.x || 0) * 0.12 * bAmp, -0.10, 0.16) : 0;
+        const rootRoll = bm && bAmp > 0 ? clamp((bm.y || 0) * 0.14 * bAmp, -0.16, 0.16) : 0;
+        const bBasis = (Math.abs(rootPitch) > 1e-4 || Math.abs(rootRoll) > 1e-4)
+          ? rotateLocalBasis(faceX, headBasis.y, faceZ, rootPitch, 0, rootRoll)
+          : { x: faceX, y: headBasis.y, z: faceZ };
+        parts.push({
+          mesh: beardKey,
+          color: isStubble ? stCol : effHairBase,
+          materials: {
+            stubble: rgbNorm(stCol, false),
+            hair: rgbNorm(effHairBase, false),
+            hair_hi: rgbNorm(effHairHi, false),
+          },
+          matrix: mat4(p.head, bBasis.x, bBasis.y, bBasis.z, headRadius * beardScale, headRadius * beardScale, headRadius * beardScale),
+          part: 'player_beard',
+          noInk: isStubble,
+        });
+
+        // Articulated Lower Beard Pendulum for Medium (4), Full (5), and Long Frontier Beard (6)
+        // Swings visibly with head turns, sprint slipstream, gunfire recoil, and jetpack updraft!
+        if (bStageIdx >= 4 && assetMeshes.player_beard_tail_dynamic) {
+          const chinAnchor = add(
+            p.head,
+            add(mul(bBasis.x, headRadius * 0.82), mul(bBasis.z, -headRadius * (bStageIdx >= 6 ? 1.04 : 0.72)))
+          );
+          const bTailLen = headRadius * (bStageIdx >= 6 ? lerp(0.84, 0.98, subGrow) : bStageIdx === 5 ? lerp(0.56, 0.72, subGrow) : lerp(0.32, 0.44, subGrow));
+          const bTailW = headRadius * (bStageIdx >= 6 ? 0.96 : bStageIdx === 5 ? 0.86 : 0.72);
+          const bTailD = headRadius * (bStageIdx >= 6 ? 0.84 : 0.76);
+          const btStream = bt ? clamp(bt.x || 0, -0.30, 1.15) : 0;
+          const btSway = bt ? clamp(bt.y || 0, -1.15, 1.15) : 0;
+          const btLift = bt ? clamp(bt.z || 0, -0.25, 0.95) : 0;
+          // Press gently back toward chest when running forward; whip sideways on sharp head spins!
+          const bTailPitch = clamp(btStream * 0.62 + btLift * 0.35, -0.22, 1.02);
+          const bTailRoll = clamp(btSway * 0.82, -1.05, 1.05);
+          const bTailYaw = clamp(btSway * 0.35, -0.50, 0.50);
+          const bTailBasis = rotateLocalBasis(bBasis.x, bBasis.y, bBasis.z, bTailPitch, bTailYaw, bTailRoll);
+          parts.push({
+            mesh: 'player_beard_tail_dynamic',
+            color: effHairBase,
+            materials: {
+              hair: rgbNorm(effHairBase, false),
+              hair_hi: rgbNorm(effHairHi, false),
+            },
+            matrix: mat4(chinAnchor, bTailBasis.x, bTailBasis.y, bTailBasis.z, bTailD, bTailW, bTailLen),
+            part: 'player_beard_tail',
+            noInk: true,
+          });
+        }
+      }
     }
 
     // 3. Collar, Yoke Seam & Chest Detail aligned cleanly to torso matrix
@@ -3930,7 +4794,8 @@ void main() {
         mesh === 'player_elbow_cuff' || mesh === 'player_knee_pad') {
       return sphereHalf;
     }
-    if (mesh === 'player_face_expr' || /^player_face_/.test(mesh)) {
+    if (mesh === 'player_face_expr' || /^player_face_/.test(mesh) ||
+        /^player_hair_/.test(mesh) || /^player_beard_/.test(mesh)) {
       return sphereHalf * 1.03;
     }
     if (mesh === 'player_boot_detailed') {
@@ -4146,7 +5011,10 @@ void main() {
     const t = String(tag || '');
     if (region === 'head') {
       return t === 'head' || t === 'headwear' || t === 'helmet' ||
-        t === 'player_face_expr' || t === 'player_hair';
+        t === 'player_face_expr' || t === 'player_hair' || t === 'player_hair_drape' ||
+        t === 'player_hair_drape_mid' || t === 'player_hair_drape_tip' ||
+        t === 'player_hair_lock_l' || t === 'player_hair_lock_r' ||
+        t === 'player_beard' || t === 'player_beard_tail';
     }
     if (region === 'legs') {
       return t === 'pelvis' || t === 'player_belt' ||
@@ -6077,8 +6945,761 @@ void main() {
     return true;
   }
 
+  // =========================================================================
+  // 8. CALENDAR-DRIVEN HAIR & FACIAL HAIR GROWTH SYSTEM (HUMAN PLAYER ONLY)
+  // Biologically calibrated to average human hair growth and converted to
+  // Stick City's true calendar cycle:
+  //   - 1 in-game day/night cycle = 48 real minutes (DAY_MS = 48 * 60 * 1000)
+  //   - 1 in-game month           = 28 in-game days
+  //   - 1 in-game season          = 3 months = 84 in-game days
+  //   - 1 in-game year            = 12 months = 336 in-game days (= 365.2425 real days)
+  //   - Calendar scale            = 365.2425 / 336 = 1.08703125 real days / game day
+  //   - Human scalp hair average  = 0.4173 mm/real day (152.4 mm / 6.0 in per year)
+  //       => 0.4536 mm/game day | 12.70 mm (0.50")/28d month | 152.40 mm (6.00")/year
+  //   - Human facial hair average = 0.4000 mm/real day (146.1 mm / 5.75 in per year)
+  //       => 0.4348 mm/game day | 12.17 mm (0.48")/28d month | 146.10 mm (5.75")/year
+  // =========================================================================
+
+  const GAME_DAY_REAL_MINUTES = 48;
+  const GAME_MONTH_DAYS = 28;
+  const GAME_YEAR_MONTHS = 12;
+  const GAME_SEASON_DAYS = GAME_MONTH_DAYS * 3; // 84 in-game days per season (3 months)
+  const GAME_YEAR_DAYS = GAME_MONTH_DAYS * GAME_YEAR_MONTHS; // 336 in-game days per year
+  const REAL_YEAR_DAYS = 365.2425;
+  const REAL_DAYS_PER_GAME_DAY = REAL_YEAR_DAYS / GAME_YEAR_DAYS;
+  const REAL_HEAD_MM_PER_DAY = 152.4 / REAL_YEAR_DAYS; // ~0.4173 mm/real day (6.0 in/yr)
+  const REAL_BEARD_MM_PER_DAY = 0.40;                  //  0.4000 mm/real day (5.75 in/yr)
+  const GAME_HEAD_MM_PER_DAY = REAL_HEAD_MM_PER_DAY * REAL_DAYS_PER_GAME_DAY;   // ~0.4536 mm/game day
+  const GAME_BEARD_MM_PER_DAY = REAL_BEARD_MM_PER_DAY * REAL_DAYS_PER_GAME_DAY; // ~0.4348 mm/game day
+
+  // Believable natural length milestones (mm) converted directly to in-game calendar days
+  // 10 head stages (0..9): clean -> stubble -> buzz -> short -> tactical -> shaggy -> parted -> shoulder -> jetpack drape -> over-jetpack mane
+  const HAIR_STAGE_THRESHOLDS_MM = Object.freeze([0, 2.5, 7.0, 18.0, 34.0, 62.0, 105.0, 165.0, 265.0, 420.0]);
+  // 7 beard stages (0..6): clean -> shadow -> heavy stubble -> short -> medium -> full -> long frontier
+  const BEARD_STAGE_THRESHOLDS_MM = Object.freeze([0, 1.5, 4.5, 14.0, 36.0, 78.0, 155.0]);
+  const HAIR_STAGE_THRESHOLDS_DAYS = Object.freeze(
+    HAIR_STAGE_THRESHOLDS_MM.map((mm) => (mm === 0 ? 0 : Number((mm / GAME_HEAD_MM_PER_DAY).toFixed(4))))
+  );
+  const BEARD_STAGE_THRESHOLDS_DAYS = Object.freeze(
+    BEARD_STAGE_THRESHOLDS_MM.map((mm) => (mm === 0 ? 0 : Number((mm / GAME_BEARD_MM_PER_DAY).toFixed(4))))
+  );
+
+  const HAIR_STAGE_LABELS = Object.freeze([
+    'CLEAN SHAVEN',
+    'SCALP STUBBLE',
+    'BUZZ CUT',
+    'SHORT CROP',
+    'TACTICAL CROP',
+    'SHAGGY OVERGROWN',
+    'PARTED MEDIUM',
+    'SHOULDER LENGTH',
+    'JETPACK DRAPE',
+    'OVER-JETPACK MANE',
+  ]);
+
+  const BEARD_STAGE_LABELS = Object.freeze([
+    'CLEAN SHAVEN',
+    'SHADOW STUBBLE',
+    'HEAVY STUBBLE',
+    'SHORT BEARD',
+    'MEDIUM BEARD',
+    'FULL BEARD',
+    'LONG FRONTIER BEARD',
+  ]);
+
+  const HAIR_MESH_BY_STAGE = Object.freeze([
+    null,
+    'player_hair_stubble',
+    'player_hair_buzz',
+    'player_hair_short',
+    'player_hair_tactical',
+    'player_hair_shaggy',
+    'player_hair_parted',
+    'player_hair_shoulder',
+    'player_hair_long_parted',
+    'player_hair_mane_parted',
+  ]);
+
+  const HAIR_DRAPE_BY_STAGE = Object.freeze([
+    null, null, null, null, null, null, null,
+    'player_hair_drape_shoulder',
+    'player_hair_drape_jetpack',
+    'player_hair_drape_waist',
+  ]);
+
+  const HAIR_DRAPE_BARE_BY_STAGE = Object.freeze([
+    null, null, null, null, null, null, null,
+    'player_hair_drape_shoulder',
+    'player_hair_drape_jetpack_bare',
+    'player_hair_drape_waist_bare',
+  ]);
+
+  const BEARD_MESH_BY_STAGE = Object.freeze([
+    null,
+    'player_beard_shadow',
+    'player_beard_stubble',
+    'player_beard_short',
+    'player_beard_medium',
+    'player_beard_full',
+    'player_beard_long',
+  ]);
+
+  const HAIR_COLOR_PRESETS = Object.freeze([
+    Object.freeze({ id: 'ESPRESSO', name: 'DARK BROWN', base: [34, 28, 26], hi: [58, 48, 44] }),
+    Object.freeze({ id: 'JET', name: 'JET BLACK', base: [22, 22, 26], hi: [46, 48, 56] }),
+    Object.freeze({ id: 'CHESTNUT', name: 'CHESTNUT', base: [92, 54, 34], hi: [128, 82, 52] }),
+    Object.freeze({ id: 'SANDY', name: 'SANDY BLOND', base: [164, 132, 78], hi: [204, 174, 114] }),
+    Object.freeze({ id: 'AUBURN', name: 'AUBURN', base: [124, 52, 32], hi: [164, 78, 48] }),
+    Object.freeze({ id: 'SILVER', name: 'SALT & PEPPER', base: [118, 122, 128], hi: [168, 172, 178] }),
+  ]);
+
+  const HAIR_GROWTH_CONFIG = Object.freeze({
+    gameDayRealMinutes: GAME_DAY_REAL_MINUTES,
+    gameMonthDays: GAME_MONTH_DAYS,
+    gameYearMonths: GAME_YEAR_MONTHS,
+    gameSeasonDays: GAME_SEASON_DAYS,
+    gameYearDays: GAME_YEAR_DAYS,
+    realYearDays: REAL_YEAR_DAYS,
+    realDaysPerGameDay: REAL_DAYS_PER_GAME_DAY,
+    realHeadMmPerDay: REAL_HEAD_MM_PER_DAY,
+    realBeardMmPerDay: REAL_BEARD_MM_PER_DAY,
+    gameHeadMmPerDay: GAME_HEAD_MM_PER_DAY,
+    gameBeardMmPerDay: GAME_BEARD_MM_PER_DAY,
+    gameHeadMmPerMonth: GAME_HEAD_MM_PER_DAY * GAME_MONTH_DAYS,
+    gameBeardMmPerMonth: GAME_BEARD_MM_PER_DAY * GAME_MONTH_DAYS,
+    gameHeadMmPerSeason: GAME_HEAD_MM_PER_DAY * GAME_SEASON_DAYS,
+    gameBeardMmPerSeason: GAME_BEARD_MM_PER_DAY * GAME_SEASON_DAYS,
+    gameHeadMmPerYear: GAME_HEAD_MM_PER_DAY * GAME_YEAR_DAYS,
+    gameBeardMmPerYear: GAME_BEARD_MM_PER_DAY * GAME_YEAR_DAYS,
+    headMaxDays: HAIR_STAGE_THRESHOLDS_DAYS[HAIR_STAGE_THRESHOLDS_DAYS.length - 1],
+    beardMaxDays: BEARD_STAGE_THRESHOLDS_DAYS[BEARD_STAGE_THRESHOLDS_DAYS.length - 1],
+    headThresholdsMm: HAIR_STAGE_THRESHOLDS_MM,
+    beardThresholdsMm: BEARD_STAGE_THRESHOLDS_MM,
+    headThresholds: HAIR_STAGE_THRESHOLDS_DAYS,
+    beardThresholds: BEARD_STAGE_THRESHOLDS_DAYS,
+    headLabels: HAIR_STAGE_LABELS,
+    beardLabels: BEARD_STAGE_LABELS,
+    headMeshes: HAIR_MESH_BY_STAGE,
+    headDrapeMeshes: HAIR_DRAPE_BY_STAGE,
+    headDrapeBareMeshes: HAIR_DRAPE_BARE_BY_STAGE,
+    beardMeshes: BEARD_MESH_BY_STAGE,
+    colorPresets: HAIR_COLOR_PRESETS,
+  });
+
+  function stageIndexFromProgress(progress, maxStage) {
+    const p = clamp(Number(progress) || 0, 0, 1);
+    if (!(p > 0)) return 0;
+    return clamp(Math.ceil(p * maxStage), 1, maxStage);
+  }
+
+  function stageIndexFromDays(days, thresholds) {
+    const d = Math.max(0, Number(days) || 0);
+    let idx = 0;
+    for (let i = 1; i < thresholds.length; i++) {
+      if (d >= thresholds[i]) idx = i;
+      else break;
+    }
+    return idx;
+  }
+
+  function stageFractionFromDays(days, thresholds) {
+    const d = Math.max(0, Number(days) || 0);
+    const maxStage = thresholds.length - 1;
+    const idx = stageIndexFromDays(d, thresholds);
+    if (idx <= 0) return thresholds[1] > 0 ? clamp(d / thresholds[1], 0, 1) : 0;
+    if (idx >= maxStage) return 1;
+    const t0 = thresholds[idx];
+    const t1 = thresholds[idx + 1];
+    return t1 > t0 ? clamp((d - t0) / (t1 - t0), 0, 1) : 1;
+  }
+
+  function normalizedProgressFromDays(days, thresholds) {
+    const d = Math.max(0, Number(days) || 0);
+    const maxStage = thresholds.length - 1;
+    const maxDays = thresholds[maxStage];
+    if (d < thresholds[1]) return 0;
+    if (d >= maxDays) return 1;
+    const idx = stageIndexFromDays(d, thresholds);
+    const frac = stageFractionFromDays(d, thresholds);
+    // Map stage [1..maxStage] smoothly across (0..1]
+    return clamp(((idx - 1) + 0.20 + frac * 0.80) / maxStage, 0.01, 1);
+  }
+
+  function sanitizeRgb3(rgb, fallback) {
+    if (!Array.isArray(rgb) || rgb.length < 3) return fallback.slice();
+    return [
+      clamp(Math.round(Number(rgb[0]) || 0), 0, 255),
+      clamp(Math.round(Number(rgb[1]) || 0), 0, 255),
+      clamp(Math.round(Number(rgb[2]) || 0), 0, 255),
+    ];
+  }
+
+  function createPlayerHairState(overrides = {}) {
+    const o = overrides && typeof overrides === 'object' ? overrides : {};
+    const headMaxDays = HAIR_GROWTH_CONFIG.headMaxDays;
+    const beardMaxDays = HAIR_GROWTH_CONFIG.beardMaxDays;
+    const preset = HAIR_COLOR_PRESETS[0];
+    return {
+      calendarDays: Math.max(0, Number.isFinite(o.calendarDays) ? o.calendarDays : 0),
+      headDays: clamp(Number.isFinite(o.headDays) ? o.headDays : 0, 0, headMaxDays * 2),
+      beardDays: clamp(Number.isFinite(o.beardDays) ? o.beardDays : 0, 0, beardMaxDays * 2),
+      growthRate: clamp(Number.isFinite(o.growthRate) ? o.growthRate : 1.0, 0, 100),
+      autoGrow: o.autoGrow !== undefined ? !!o.autoGrow : true,
+      colorPresetId: typeof o.colorPresetId === 'string' ? o.colorPresetId : preset.id,
+      hairColor: sanitizeRgb3(o.hairColor, preset.base),
+      hairHighlight: sanitizeRgb3(o.hairHighlight, preset.hi),
+      lastCutDay: Math.max(0, Number.isFinite(o.lastCutDay) ? o.lastCutDay : 0),
+      lastShaveDay: Math.max(0, Number.isFinite(o.lastShaveDay) ? o.lastShaveDay : 0),
+    };
+  }
+
+  function advancePlayerHairState(state, deltaDays) {
+    const s = state || createPlayerHairState();
+    const d = Number(deltaDays);
+    if (!Number.isFinite(d) || d === 0) return s;
+    s.calendarDays = Math.max(0, (Number(s.calendarDays) || 0) + d);
+    if (s.autoGrow !== false) {
+      const rate = clamp(Number.isFinite(s.growthRate) ? s.growthRate : 1.0, 0, 100);
+      const eff = d * rate;
+      s.headDays = clamp((Number(s.headDays) || 0) + eff, 0, HAIR_GROWTH_CONFIG.headMaxDays * 1.5);
+      s.beardDays = clamp((Number(s.beardDays) || 0) + eff, 0, HAIR_GROWTH_CONFIG.beardMaxDays * 1.5);
+    }
+    return s;
+  }
+
+  function setPlayerHairColorPreset(state, presetIdOrRgb, hiRgb) {
+    const s = state || createPlayerHairState();
+    if (typeof presetIdOrRgb === 'string') {
+      const key = presetIdOrRgb.toUpperCase();
+      const found = HAIR_COLOR_PRESETS.find((p) => p.id === key || p.name === key);
+      if (found) {
+        s.colorPresetId = found.id;
+        s.hairColor = found.base.slice();
+        s.hairHighlight = found.hi.slice();
+        return s;
+      }
+    } else if (Array.isArray(presetIdOrRgb) && presetIdOrRgb.length >= 3) {
+      const base = sanitizeRgb3(presetIdOrRgb, HAIR_COLOR_PRESETS[0].base);
+      const hi = Array.isArray(hiRgb) && hiRgb.length >= 3
+        ? sanitizeRgb3(hiRgb, HAIR_COLOR_PRESETS[0].hi)
+        : [
+            clamp(base[0] + 24, 0, 255),
+            clamp(base[1] + 20, 0, 255),
+            clamp(base[2] + 18, 0, 255),
+          ];
+      s.colorPresetId = 'CUSTOM';
+      s.hairColor = base;
+      s.hairHighlight = hi;
+    }
+    return s;
+  }
+
+  // Strictly haircut-only for player actions (never magically increases headDays or beardDays).
+  // `set_stages` is retained exclusively for debug tools (window.PLAYER_HAIR.setStages).
+  function trimPlayerHairState(state, action, targetStage) {
+    const s = state || createPlayerHairState();
+    const act = String(action || '').toLowerCase();
+    const hT = HAIR_STAGE_THRESHOLDS_DAYS;
+    const bT = BEARD_STAGE_THRESHOLDS_DAYS;
+    const curHeadDays = Math.max(0, Number(s.headDays) || 0);
+    const curBeardDays = Math.max(0, Number(s.beardDays) || 0);
+    const curHeadStage = stageIndexFromDays(curHeadDays, hT);
+    const curBeardStage = stageIndexFromDays(curBeardDays, bT);
+    const eps = 0.25;
+
+    if (act === 'shave_head') {
+      if (curHeadDays > 0) {
+        s.headDays = 0;
+        s.lastCutDay = s.calendarDays;
+      }
+    } else if (act === 'buzz_hair') {
+      // Buzz cut = Stage 2 (~7mm). Only allowed when hair is longer than buzz!
+      const buzzDays = hT[2] + eps;
+      if (curHeadDays > buzzDays) {
+        s.headDays = buzzDays;
+        s.lastCutDay = s.calendarDays;
+      }
+    } else if (act === 'short_crop') {
+      // Short crop = Stage 3 (~18mm). Only allowed when hair is longer than short crop!
+      const shortDays = hT[3] + eps;
+      if (curHeadDays > shortDays) {
+        s.headDays = shortDays;
+        s.lastCutDay = s.calendarDays;
+      }
+    } else if (act === 'trim_hair') {
+      const requested = Number.isInteger(targetStage)
+        ? clamp(targetStage, 0, curHeadStage)
+        : Math.max(0, curHeadStage - 1);
+      const nextDays = requested === 0 ? 0 : (hT[requested] + eps);
+      if (nextDays < curHeadDays) {
+        s.headDays = nextDays;
+        s.lastCutDay = s.calendarDays;
+      }
+    } else if (act === 'shave_beard') {
+      if (curBeardDays > 0) {
+        s.beardDays = 0;
+        s.lastShaveDay = s.calendarDays;
+      }
+    } else if (act === 'trim_beard') {
+      const requested = Number.isInteger(targetStage)
+        ? clamp(targetStage, 0, curBeardStage)
+        : Math.max(0, curBeardStage - 1);
+      const nextDays = requested === 0 ? 0 : (bT[requested] + eps);
+      if (nextDays < curBeardDays) {
+        s.beardDays = nextDays;
+        s.lastShaveDay = s.calendarDays;
+      }
+    } else if (act === 'clean_shave') {
+      if (curHeadDays > 0) { s.headDays = 0; s.lastCutDay = s.calendarDays; }
+      if (curBeardDays > 0) { s.beardDays = 0; s.lastShaveDay = s.calendarDays; }
+    } else if (act === 'set_stages' && targetStage && typeof targetStage === 'object') {
+      // Debug-only direct jump (allows growing or shortening for testing)
+      if (Number.isFinite(targetStage.headStage)) {
+        const hs = clamp(Math.round(targetStage.headStage), 0, hT.length - 1);
+        s.headDays = hs === 0 ? 0 : (hT[hs] + eps);
+      }
+      if (Number.isFinite(targetStage.beardStage)) {
+        const bs = clamp(Math.round(targetStage.beardStage), 0, bT.length - 1);
+        s.beardDays = bs === 0 ? 0 : (bT[bs] + eps);
+      }
+    }
+    return s;
+  }
+
+  function evaluatePlayerHairGrowth(state) {
+    const s = state || createPlayerHairState();
+    const hT = HAIR_STAGE_THRESHOLDS_DAYS;
+    const bT = BEARD_STAGE_THRESHOLDS_DAYS;
+    const calendarDays = Math.max(0, Number(s.calendarDays) || 0);
+    const headDays = Math.max(0, Number(s.headDays) || 0);
+    const beardDays = Math.max(0, Number(s.beardDays) || 0);
+    const headStage = stageIndexFromDays(headDays, hT);
+    const beardStage = stageIndexFromDays(beardDays, bT);
+    const headStageFrac = stageFractionFromDays(headDays, hT);
+    const beardStageFrac = stageFractionFromDays(beardDays, bT);
+    const hairGrowthStage = normalizedProgressFromDays(headDays, hT);
+    const beardGrowthStage = normalizedProgressFromDays(beardDays, bT);
+    const headNextDays = headStage < hT.length - 1 ? Math.max(0, hT[headStage + 1] - headDays) : 0;
+    const beardNextDays = beardStage < bT.length - 1 ? Math.max(0, bT[beardStage + 1] - beardDays) : 0;
+    const headLengthMm = headDays * GAME_HEAD_MM_PER_DAY;
+    const beardLengthMm = beardDays * GAME_BEARD_MM_PER_DAY;
+    const wholeCalDays = Math.floor(calendarDays);
+    const dayIdxInYear = wholeCalDays % GAME_YEAR_DAYS;
+    const calendarMonth = Math.floor(dayIdxInYear / GAME_MONTH_DAYS) + 1; // 1..12
+    const dayOfMonth = (dayIdxInYear % GAME_MONTH_DAYS) + 1;              // 1..28
+
+    return {
+      calendarDays,
+      calendarDayNumber: wholeCalDays + 1,
+      calendarYear: Math.floor(wholeCalDays / GAME_YEAR_DAYS) + 1,
+      calendarMonth,
+      dayOfMonth,
+      dayOfYear: dayIdxInYear + 1,
+      dayOfSeason: (wholeCalDays % GAME_SEASON_DAYS) + 1,
+      headDays,
+      beardDays,
+      headRealDaysEquivalent: headDays * REAL_DAYS_PER_GAME_DAY,
+      beardRealDaysEquivalent: beardDays * REAL_DAYS_PER_GAME_DAY,
+      headLengthMm,
+      headLengthInches: headLengthMm / 25.4,
+      beardLengthMm,
+      beardLengthInches: beardLengthMm / 25.4,
+      headMmPerGameDay: GAME_HEAD_MM_PER_DAY,
+      beardMmPerGameDay: GAME_BEARD_MM_PER_DAY,
+      headMmPerGameMonth: GAME_HEAD_MM_PER_DAY * GAME_MONTH_DAYS,
+      beardMmPerGameMonth: GAME_BEARD_MM_PER_DAY * GAME_MONTH_DAYS,
+      headStage,
+      beardStage,
+      headStageFrac,
+      beardStageFrac,
+      headMaxStage: hT.length - 1,
+      beardMaxStage: bT.length - 1,
+      hairGrowthStage,
+      beardGrowthStage,
+      headLabel: HAIR_STAGE_LABELS[headStage],
+      beardLabel: BEARD_STAGE_LABELS[beardStage],
+      headMesh: HAIR_MESH_BY_STAGE[headStage],
+      headDrapeMesh: HAIR_DRAPE_BY_STAGE[headStage],
+      beardMesh: BEARD_MESH_BY_STAGE[beardStage],
+      headNextDays,
+      beardNextDays,
+      colorPresetId: s.colorPresetId || HAIR_COLOR_PRESETS[0].id,
+      hairColor: sanitizeRgb3(s.hairColor, HAIR_COLOR_PRESETS[0].base),
+      hairHighlight: sanitizeRgb3(s.hairHighlight, HAIR_COLOR_PRESETS[0].hi),
+    };
+  }
+
+  function applyPlayerHairGrowthToActor(actor, state) {
+    if (!actor || !actor.isPlayer) return null;
+    const info = evaluatePlayerHairGrowth(state);
+    actor.hairGrowthStage = info.hairGrowthStage;
+    actor.beardGrowthStage = info.beardGrowthStage;
+    actor.hairStageIndex = info.headStage;
+    actor.beardStageIndex = info.beardStage;
+    actor.hairStageFrac = info.headStageFrac;
+    actor.beardStageFrac = info.beardStageFrac;
+    actor.hairBaseCol = info.hairColor.slice();
+    actor.hairHiCol = info.hairHighlight.slice();
+    return info;
+  }
+
+  function serializePlayerHairState(state) {
+    const s = createPlayerHairState(state);
+    return {
+      calendarDays: s.calendarDays,
+      headDays: s.headDays,
+      beardDays: s.beardDays,
+      growthRate: s.growthRate,
+      autoGrow: s.autoGrow,
+      colorPresetId: s.colorPresetId,
+      hairColor: s.hairColor.slice(),
+      hairHighlight: s.hairHighlight.slice(),
+      lastCutDay: s.lastCutDay,
+      lastShaveDay: s.lastShaveDay,
+    };
+  }
+
+  function deserializePlayerHairState(raw) {
+    if (!raw || typeof raw !== 'object') return createPlayerHairState();
+    return createPlayerHairState(raw);
+  }
+
+  // =========================================================================
+  // 9. ORGANIC MULTI-CHAIN HAIR & BEARD PHYSICS ENGINE (HUMAN PLAYER ONLY)
+  // =========================================================================
+  // Coupled spring-Verlet chains for crown micro-bounce, independent left/right
+  // parted curtains, 2-link S-curve over-jetpack back mane, and 2-stage beard
+  // pendulum. Responds to locomotion inertia, sudden stops, rotational head whip,
+  // stride bounce, gunfire recoil, melee swings, jetpack thruster updraft,
+  // multi-harmonic outdoor wind/weather gusts, and rain wetness weight.
+
+  function createHairNode() {
+    return { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
+  }
+
+  function createPlayerHairPhysicsState(seed) {
+    const s = seed && typeof seed === 'object' ? seed : {};
+    return {
+      time: Number.isFinite(s.time) ? s.time : 0,
+      lastFrame: Number.isFinite(s.lastFrame) ? s.lastFrame : -1,
+      prevX: Number.isFinite(s.prevX) ? s.prevX : NaN,
+      prevY: Number.isFinite(s.prevY) ? s.prevY : NaN,
+      prevHeadYaw: Number.isFinite(s.prevHeadYaw) ? s.prevHeadYaw : NaN,
+      vx: 0,
+      vy: 0,
+      headYawVel: 0,
+      windWx: 0,
+      windWy: 0,
+      windStrength: 0,
+      wetness: clamp(Number(s.wetness) || 0, 0, 1),
+      jetpackBillow: 0,
+      recoilImpulse: 0,
+      crown: createHairNode(),
+      leftCurtain: createHairNode(),
+      rightCurtain: createHairNode(),
+      backMid: createHairNode(),
+      backTip: createHairNode(),
+      beardMid: createHairNode(),
+      beardTip: createHairNode(),
+    };
+  }
+
+  function stepHairSpringNode(node, tx, ty, tz, stiffness, damping, dt, minX, maxX, maxAbsY, minZ, maxZ) {
+    const ax = (tx - node.x) * stiffness - node.vx * damping;
+    const ay = (ty - node.y) * stiffness - node.vy * damping;
+    const az = (tz - node.z) * stiffness - node.vz * damping;
+    node.vx += ax * dt;
+    node.vy += ay * dt;
+    node.vz += az * dt;
+    node.x += node.vx * dt;
+    node.y += node.vy * dt;
+    node.z += node.vz * dt;
+    if (node.x < minX) { node.x = minX; if (node.vx < 0) node.vx *= -0.18; }
+    else if (node.x > maxX) { node.x = maxX; if (node.vx > 0) node.vx *= -0.18; }
+    if (node.y < -maxAbsY) { node.y = -maxAbsY; if (node.vy < 0) node.vy *= -0.22; }
+    else if (node.y > maxAbsY) { node.y = maxAbsY; if (node.vy > 0) node.vy *= -0.22; }
+    if (node.z < minZ) { node.z = minZ; if (node.vz < 0) node.vz *= -0.18; }
+    else if (node.z > maxZ) { node.z = maxZ; if (node.vz > 0) node.vz *= -0.18; }
+    if (!Number.isFinite(node.x) || !Number.isFinite(node.y) || !Number.isFinite(node.z)) {
+      node.x = 0; node.y = 0; node.z = 0; node.vx = 0; node.vy = 0; node.vz = 0;
+    }
+  }
+
+  function updatePlayerHairPhysics(prevState, input) {
+    const st = prevState && typeof prevState === 'object' && prevState.backMid && prevState.backTip
+      ? prevState
+      : createPlayerHairPhysicsState();
+    const inp = input && typeof input === 'object' ? input : {};
+
+    const frame = Number.isFinite(inp.frame) ? inp.frame : -1;
+    if (frame >= 0 && st.lastFrame === frame) return st;
+    if (frame >= 0) st.lastFrame = frame;
+
+    const rawDt = Number.isFinite(inp.dt)
+      ? inp.dt
+      : (Number.isFinite(inp.elapsedMs) ? inp.elapsedMs / 1000 : 1 / 60);
+    const totalDt = clamp(rawDt, 1 / 240, 0.05);
+
+    const x = Number.isFinite(inp.x) ? inp.x : (Number.isFinite(st.prevX) ? st.prevX : 0);
+    const y = Number.isFinite(inp.y) ? inp.y : (Number.isFinite(st.prevY) ? st.prevY : 0);
+    const headYaw = Number.isFinite(inp.headYaw) ? inp.headYaw : (Number.isFinite(st.prevHeadYaw) ? st.prevHeadYaw : 0);
+
+    // Compute world velocity (use explicit vx/vy if supplied, else smooth frame delta, guarding teleports)
+    let rawVx = 0;
+    let rawVy = 0;
+    if (Number.isFinite(inp.vx) && Number.isFinite(inp.vy)) {
+      rawVx = inp.vx;
+      rawVy = inp.vy;
+    } else if (Number.isFinite(st.prevX) && Number.isFinite(st.prevY)) {
+      const dx = x - st.prevX;
+      const dy = y - st.prevY;
+      if (Math.hypot(dx, dy) < 120) {
+        rawVx = dx / totalDt;
+        rawVy = dy / totalDt;
+      }
+    }
+    st.prevX = x;
+    st.prevY = y;
+
+    // Wrapped angular velocity of head aim (rad/s) for rotational whip inertia
+    let rawYawVel = 0;
+    if (Number.isFinite(inp.headYawVel)) {
+      rawYawVel = inp.headYawVel;
+    } else if (Number.isFinite(st.prevHeadYaw)) {
+      const dYaw = wrapAngle(headYaw - st.prevHeadYaw);
+      rawYawVel = clamp(dYaw / totalDt, -18, 18);
+    }
+    st.prevHeadYaw = headYaw;
+
+    // Smooth world velocity & angular velocity cleanly across frames
+    const velAlpha = 1 - Math.exp(-22 * totalDt);
+    const prevVx = st.vx;
+    const prevVy = st.vy;
+    st.vx = lerp(st.vx, clamp(rawVx, -650, 650), velAlpha);
+    st.vy = lerp(st.vy, clamp(rawVy, -650, 650), velAlpha);
+    st.headYawVel = lerp(st.headYawVel, clamp(rawYawVel, -18, 18), 1 - Math.exp(-24 * totalDt));
+
+    // Acceleration kick (captures sudden starts & sudden stops -> organic overshoot!)
+    const accelWx = clamp((st.vx - prevVx) / Math.max(totalDt, 1 / 120), -1800, 1800);
+    const accelWy = clamp((st.vy - prevVy) / Math.max(totalDt, 1 / 120), -1800, 1800);
+
+    const headStage = clamp(Math.round(Number(inp.headStage) || 0), 0, 9);
+    const beardStage = clamp(Math.round(Number(inp.beardStage) || 0), 0, 6);
+    const headLenFactor = clamp((headStage - 3) / 6, 0.15, 1.0);
+    const beardLenFactor = clamp((beardStage - 2) / 4, 0.18, 1.0);
+    const hasJetpack = inp.hasJetpack !== false;
+    const dashActive = !!inp.dashActive;
+    const meleeActive = !!inp.meleeActive;
+    const recoil = clamp(Number(inp.recoil) || 0, 0, 1.5);
+    const isMoving = !!inp.isMoving;
+    const gait = clamp(Number(inp.gait) || 0, 0, 1);
+    const walkCycle = Number.isFinite(inp.walkCycle) ? inp.walkCycle : 0;
+    const crouch = clamp(Number(inp.crouch) || 0, 0, 1);
+    const prone = clamp(Number(inp.prone) || 0, 0, 1);
+    const weatherKind = inp.weatherKind ? String(inp.weatherKind) : '';
+    const weatherGust = Number.isFinite(inp.weatherGust) ? clamp(inp.weatherGust, -1.5, 1.5) : 0;
+    const isRaining = !!(inp.isRaining || weatherKind === 'ACID_RAIN');
+
+    // Organic rain wetness accumulation & slow evaporation (unless overridden by debug API)
+    if (Number.isFinite(inp.debugWetness)) {
+      st.wetness = clamp(inp.debugWetness, 0, 1);
+    } else if (isRaining) {
+      st.wetness = clamp(st.wetness + totalDt / 18, 0, 1);
+    } else {
+      st.wetness = clamp(st.wetness - totalDt / 36, 0, 1);
+    }
+
+    // Jetpack billow envelope (ramps up fast on thruster burn, decays organically after dash ends)
+    const targetBillow = dashActive ? 1.0 : 0.0;
+    st.jetpackBillow = lerp(st.jetpackBillow, targetBillow, 1 - Math.exp(-(dashActive ? 22 : 6.5) * totalDt));
+    st.recoilImpulse = Math.max(recoil, st.recoilImpulse * Math.exp(-14 * totalDt));
+
+    // Fixed-step sub-integration (max 1/120s per substep) for exact 60Hz/120Hz framerate invariance
+    const subSteps = Math.max(1, Math.min(8, Math.ceil(totalDt / (1 / 120))));
+    const dt = totalDt / subSteps;
+    const fwdX = Math.cos(headYaw);
+    const fwdY = Math.sin(headYaw);
+    const rightX = -fwdY;
+    const rightY = fwdX;
+
+    // Wetness physical scaling: wet hair is heavier, more damped, and less airy/fluttery
+    const dampMult = lerp(1.0, 1.38, st.wetness);
+    const stiffMult = lerp(1.0, 0.86, st.wetness);
+    const flutterMult = lerp(1.0, 0.34, st.wetness);
+
+    for (let stepIdx = 0; stepIdx < subSteps; stepIdx++) {
+      st.time += dt;
+      const t = st.time;
+
+      // 1. Ambient Outdoor Breeze + Weather Wind Field (world-space)
+      let windWx = 0;
+      let windWy = 0;
+      let gustTurb = 0.25;
+      if (inp.debugWind && typeof inp.debugWind === 'object' &&
+          Number.isFinite(inp.debugWind.vx) && Number.isFinite(inp.debugWind.vy)) {
+        windWx = inp.debugWind.vx;
+        windWy = inp.debugWind.vy;
+        gustTurb = Number.isFinite(inp.debugWind.gust) ? clamp(inp.debugWind.gust, 0, 2) : 0.6;
+      } else {
+        // Multi-harmonic organic wind direction & breathing gusts
+        const breezeAngle = 0.55 + Math.sin(t * 0.13) * 0.65 + Math.sin(t * 0.047) * 0.40;
+        let baseSpeed = 24 + 14 * Math.sin(t * 0.72) + 8 * Math.sin(t * 1.63 + 1.1);
+        if (weatherKind === 'DUST') {
+          baseSpeed = 128 + 68 * Math.abs(weatherGust) + 32 * Math.sin(t * 2.4);
+          gustTurb = 1.25;
+        } else if (weatherKind === 'ACID_RAIN') {
+          baseSpeed = 76 + 38 * Math.abs(weatherGust) + 18 * Math.sin(t * 1.9);
+          gustTurb = 0.72;
+        } else if (weatherKind === 'SNOW') {
+          baseSpeed = 58 + 30 * Math.abs(weatherGust) + 16 * Math.sin(t * 1.3);
+          gustTurb = 0.65;
+        } else if (weatherKind === 'SPORES' || weatherKind === 'FOG') {
+          baseSpeed = 32 + 16 * Math.abs(weatherGust);
+          gustTurb = 0.35;
+        } else {
+          baseSpeed += Math.abs(weatherGust) * 26;
+          gustTurb = 0.28;
+        }
+        // Indoors (a saloon, the boxing club) there is no breeze to speak of.
+        const windScale = Number.isFinite(inp.windScale) ? clamp(inp.windScale, 0, 2) : 1;
+        windWx = Math.cos(breezeAngle) * baseSpeed * windScale;
+        windWy = Math.sin(breezeAngle) * baseSpeed * windScale;
+      }
+      st.windWx = windWx;
+      st.windWy = windWy;
+      st.windStrength = Math.hypot(windWx, windWy);
+
+      // 2. Relative Air Velocity in Head-Local Frame
+      // Moving forward (+fwd) creates relative air rushing BACKWARD (-fwd), streaming hair back!
+      const relAirWx = windWx - st.vx * 1.35;
+      const relAirWy = windWy - st.vy * 1.35;
+      const airBack = -(relAirWx * fwdX + relAirWy * fwdY); // >0 streams hair backward (-X)
+      const airSide = (relAirWx * rightX + relAirWy * rightY); // >0 pushes hair toward +Y (right)
+      const airSpeed = Math.hypot(relAirWx, relAirWy);
+      const speedNorm = clamp(airSpeed / 190, 0, 1.55);
+
+      // Inertial overshoot from sudden acceleration/deceleration (stopping throws hair briefly forward/sideways!)
+      const accelBack = (accelWx * fwdX + accelWy * fwdY) / 950;
+      const accelSide = -(accelWx * rightX + accelWy * rightY) / 950;
+
+      // 3. Rotational Whip + Centrifugal Flare from turning head/aim
+      // Turning clockwise (+headYawVel) whips trailing hair in -Y (opposite direction) and flares outward!
+      const whipSide = clamp(-st.headYawVel * 0.145, -1.25, 1.25);
+      const spinCentrifugal = clamp(st.headYawVel * st.headYawVel * 0.016, 0, 0.58);
+
+      // 4. Stride Bounce, Gunfire Recoil, Melee Whip & Jetpack Thruster Updraft
+      const strideBob = isMoving ? Math.sin(walkCycle * 2) * (0.14 + 0.22 * gait) : 0;
+      const jpUpdraft = st.jetpackBillow * (0.72 + 0.24 * Math.sin(t * 28.5));
+      const jpFlutterL = st.jetpackBillow * Math.sin(t * 33.7 + 0.8) * 0.34;
+      const jpFlutterR = st.jetpackBillow * Math.cos(t * 31.1 + 2.1) * 0.34;
+      const meleeWhip = meleeActive ? Math.sin(t * 24) * 0.38 : 0;
+      const recoilKick = st.recoilImpulse * 0.26;
+
+      // Asymmetric organic wind flutter harmonics (each zone has its own frequency so strands never lock-step)
+      const flBack = (Math.sin(t * 5.7) * 0.55 + Math.sin(t * 11.3 + 0.9) * 0.45) * (0.045 + 0.14 * speedNorm * gustTurb) * flutterMult;
+      const flSideL = (Math.sin(t * 6.4 + 0.4) * 0.6 + Math.cos(t * 13.1) * 0.4) * (0.055 + 0.16 * speedNorm * gustTurb) * flutterMult;
+      const flSideR = (Math.cos(t * 5.9 + 1.9) * 0.6 + Math.sin(t * 12.7 + 0.7) * 0.4) * (0.055 + 0.16 * speedNorm * gustTurb) * flutterMult;
+      const flBeard = (Math.sin(t * 6.9 + 2.3) * 0.6 + Math.cos(t * 10.7) * 0.4) * (0.04 + 0.13 * speedNorm * gustTurb) * flutterMult;
+
+      // Wetness pulls hair gently downward with extra gravity sag
+      const wetSag = st.wetness * 0.10;
+      const stanceLeanBack = crouch * 0.08 + prone * 0.24;
+
+      // --- Node 1: Crown micro-bounce & breeze lean ---
+      const crownTx = clamp((airBack / 280) * 0.45 + recoilKick * 0.7 + st.jetpackBillow * 0.35 + flBack * 0.4, -0.5, 0.8);
+      const crownTy = clamp((airSide / 280) * 0.45 + whipSide * 0.35 + flSideL * 0.3, -0.6, 0.6);
+      const crownTz = clamp(strideBob * 0.75 + jpUpdraft * 0.45 - wetSag, -0.4, 0.7);
+      stepHairSpringNode(st.crown, crownTx, crownTy, crownTz, 72 * stiffMult, 11.5 * dampMult, dt, -0.7, 1.0, 0.8, -0.5, 0.9);
+
+      // --- Node 2: Back Mid Cascade (Link 1 — over shoulders / jetpack) ---
+      const bmLenW = lerp(0.55, 1.05, headLenFactor);
+      const bmStreamTarget = clamp(
+        (airBack / 185) * 0.82 * bmLenW + accelBack * 0.45 + spinCentrifugal * 0.85 +
+        st.jetpackBillow * 0.74 + recoilKick * 0.42 + stanceLeanBack + flBack * 0.75,
+        hasJetpack ? -0.04 : -0.22, 1.32
+      );
+      const bmSideTarget = clamp(
+        (airSide / 185) * 0.78 * bmLenW + accelSide * 0.42 + whipSide * 0.92 * bmLenW +
+        meleeWhip * 0.7 + flBack * 1.15 + jpFlutterL * 0.65,
+        -1.15, 1.15
+      );
+      const bmLiftTarget = clamp(
+        jpUpdraft * 0.88 + spinCentrifugal * 0.55 + Math.max(0, speedNorm - 0.35) * 0.34 +
+        strideBob * 0.55 - wetSag,
+        -0.22, 1.12
+      );
+      const bmPrevVx = st.backMid.vx;
+      const bmPrevVy = st.backMid.vy;
+      stepHairSpringNode(
+        st.backMid,
+        bmStreamTarget, bmSideTarget, bmLiftTarget,
+        (40 - 6 * headLenFactor) * stiffMult,
+        (7.2 - 0.8 * headLenFactor) * dampMult,
+        dt,
+        hasJetpack ? -0.05 : -0.35, 1.38, 1.18, -0.25, 1.18
+      );
+
+      // --- Node 3: Back Tip Cascade (Link 2 — coupled double-pendulum for genuine S-curve whip!) ---
+      const bmAccelX = clamp((st.backMid.vx - bmPrevVx) / dt, -40, 40);
+      const bmAccelY = clamp((st.backMid.vy - bmPrevVy) / dt, -40, 40);
+      const btStreamTarget = clamp(
+        st.backMid.x * 1.12 + (airBack / 165) * 0.38 - bmAccelX * 0.022 +
+        st.jetpackBillow * 0.34 + Math.sin(t * 9.4 + 0.6) * (0.08 + 0.18 * speedNorm) * flutterMult,
+        hasJetpack ? -0.08 : -0.35, 1.52
+      );
+      const btSideTarget = clamp(
+        st.backMid.y * 1.18 + whipSide * 0.48 - bmAccelY * 0.026 +
+        (airSide / 170) * 0.32 + Math.cos(t * 8.6 + 1.4) * (0.09 + 0.22 * speedNorm) * flutterMult + jpFlutterR * 0.9,
+        -1.35, 1.35
+      );
+      const btLiftTarget = clamp(
+        st.backMid.z * 1.12 + jpUpdraft * 0.46 + strideBob * 0.68 - wetSag * 1.2 +
+        Math.sin(t * 10.2) * 0.08 * (0.3 + speedNorm) * flutterMult,
+        -0.25, 1.24
+      );
+      stepHairSpringNode(
+        st.backTip,
+        btStreamTarget, btSideTarget, btLiftTarget,
+        (23 - 4 * headLenFactor) * stiffMult,
+        (4.5 - 0.6 * headLenFactor) * dampMult,
+        dt,
+        hasJetpack ? -0.10 : -0.45, 1.56, 1.38, -0.28, 1.28
+      );
+
+      // --- Nodes 4 & 5: Independent Left & Right Parted Face-Framing Curtains ---
+      // Turning clockwise (+headYawVel) flings left curtain (-Y) outward and tucks right curtain softly!
+      const lcStream = clamp((airBack / 180) * 0.78 + accelBack * 0.35 + st.jetpackBillow * 0.62 + recoilKick * 0.45 + flSideL * 0.5, -0.30, 1.12);
+      const rcStream = clamp((airBack / 180) * 0.78 + accelBack * 0.35 + st.jetpackBillow * 0.62 + recoilKick * 0.45 + flSideR * 0.5, -0.30, 1.12);
+      const lcSide = clamp((airSide / 195) * 0.65 + whipSide * 0.74 - spinCentrifugal * 0.58 + flSideL + jpFlutterL * 0.85, -0.85, 0.75);
+      const rcSide = clamp((airSide / 195) * 0.65 + whipSide * 0.74 + spinCentrifugal * 0.58 + flSideR + jpFlutterR * 0.85, -0.75, 0.85);
+      const lcLift = clamp(jpUpdraft * 0.68 + spinCentrifugal * 0.42 + strideBob * 0.48 - wetSag + Math.abs(flSideL) * 0.4, -0.25, 0.92);
+      const rcLift = clamp(jpUpdraft * 0.68 + spinCentrifugal * 0.42 - strideBob * 0.32 - wetSag + Math.abs(flSideR) * 0.4, -0.25, 0.92);
+      stepHairSpringNode(st.leftCurtain, lcStream, lcSide, lcLift, 34 * stiffMult, 5.6 * dampMult, dt, -0.35, 1.16, 0.88, -0.28, 0.96);
+      stepHairSpringNode(st.rightCurtain, rcStream, rcSide, rcLift, 33 * stiffMult, 5.5 * dampMult, dt, -0.35, 1.16, 0.88, -0.28, 0.96);
+
+      // --- Nodes 6 & 7: 2-Stage Organic Beard Pendulum ---
+      const bW = lerp(0.45, 1.05, beardLenFactor);
+      const bMidStream = clamp((airBack / 210) * 0.64 * bW + accelBack * 0.28 + st.jetpackBillow * 0.52 + recoilKick * 0.55 + flBeard * 0.5, -0.28, 0.98);
+      const bMidSide = clamp((airSide / 205) * 0.66 * bW + accelSide * 0.32 + whipSide * 0.78 * bW + meleeWhip * 0.55 + flBeard * 0.85, -0.95, 0.95);
+      const bMidLift = clamp(jpUpdraft * 0.55 + strideBob * 0.38 - wetSag * 0.8, -0.22, 0.78);
+      const bPrevVy = st.beardMid.vy;
+      stepHairSpringNode(st.beardMid, bMidStream, bMidSide, bMidLift, 48 * stiffMult, 8.2 * dampMult, dt, -0.30, 1.05, 1.02, -0.24, 0.84);
+
+      const bAccelY = clamp((st.beardMid.vy - bPrevVy) / dt, -35, 35);
+      const bTipStream = clamp(st.beardMid.x * 1.16 + (airBack / 185) * 0.28 + st.jetpackBillow * 0.32 + flBeard * 0.7, -0.32, 1.15);
+      const bTipSide = clamp(st.beardMid.y * 1.24 + whipSide * 0.42 - bAccelY * 0.022 + flBeard * 1.25 + jpFlutterR * 0.55, -1.18, 1.18);
+      const bTipLift = clamp(st.beardMid.z * 1.15 + jpUpdraft * 0.35 + strideBob * 0.52 - wetSag, -0.25, 0.96);
+      stepHairSpringNode(st.beardTip, bTipStream, bTipSide, bTipLift, 28 * stiffMult, 5.1 * dampMult, dt, -0.34, 1.20, 1.22, -0.28, 0.98);
+    }
+
+    return st;
+  }
+
   return {
     OBLIQUE_TILT,
+    setObliqueTilt,
+    obliqueTilt,
+    obliqueSide,
     BLOOD_KIND_CRIMSON,
     BLOOD_KIND_ICHOR,
     BLOOD_KIND_OIL,
@@ -6095,6 +7716,8 @@ void main() {
     paintWallBloodSplash,
     FRAGMENT_SOURCE,
     CORPSE_LANDING_STATES,
+    HAIR_GROWTH_CONFIG,
+    HAIR_COLOR_PRESETS,
     axialPostureFrame,
     computeProneDivePhases,
     solvePronePose,
@@ -6104,6 +7727,16 @@ void main() {
     refinePlayerVerticalPose,
     appendPlayerDetailParts,
     appendNpcDetailParts,
+    createPlayerHairState,
+    advancePlayerHairState,
+    setPlayerHairColorPreset,
+    trimPlayerHairState,
+    evaluatePlayerHairGrowth,
+    applyPlayerHairGrowthToActor,
+    serializePlayerHairState,
+    deserializePlayerHairState,
+    createPlayerHairPhysicsState,
+    updatePlayerHairPhysics,
     ensurePlayerCorpseSeed,
     createCorpseFloorPhysics,
     stepCorpseFloorPhysics,

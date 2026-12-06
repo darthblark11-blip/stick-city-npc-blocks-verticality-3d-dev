@@ -191,9 +191,12 @@
       const boxDist = Math.max(ax, ay);
       mask *= quinticStep(4200, 4850, boxDist);
     } else if (biome === 2) {
-      // Sector 2: Undercity curtain-wall core stays flat; PNW forest outside rises dramatically
-      const boxDist = Math.max(ax, ay);
-      mask *= quinticStep(3600, 4250, boxDist);
+      // Sector 2: Undercity curtain-wall core stays flat; PNW forest outside rises dramatically.
+      // A caller that protects its own sites (envCtx.noOriginCore) keeps relief here too.
+      if (!(envCtx && envCtx.noOriginCore)) {
+        const boxDist = Math.max(ax, ay);
+        mask *= quinticStep(3600, 4250, boxDist);
+      }
     } else if (biome === 3) {
       // Sector 3: Dry Gulch permanent town core uses its own authored benches (ELEV_ZONES)
       mask *= quinticStep(2100, 2750, rOrigin);
@@ -450,11 +453,23 @@
    * Evaluates the macro-cell Hero Landform contribution at (x, y), plus ramp/stair metadata.
    * Compact support strictly inside r < outerRadius <= 810 guarantees exact C2=0 at macro borders!
    */
-  function evaluateMacroLandform(biome, x, y) {
-    const mx = Math.floor(x / MACRO_PITCH);
-    const my = Math.floor(y / MACRO_PITCH);
-    const f = getMacroCellFeature(biome, mx, my);
-
+  // A caller can lower a whole landform (envCtx.landformScale, 0..1) -- a
+  // bluff beside a gate stands lower, or not at all, instead of being clipped
+  // by the flat ground the gate keeps. A scaled gorge carries no bridge.
+  const ZERO_LANDFORM = Object.freeze({ z: 0, isRamp: false, stairTread: 0 });
+  function landformScaleOf(biome, f, envCtx) {
+    if (!envCtx || typeof envCtx.landformScale !== 'function') return 1;
+    const k = Number(envCtx.landformScale(biome, f));
+    return Number.isFinite(k) ? clamp(k, 0, 1) : 1;
+  }
+  function evaluateMacroLandform(biome, x, y, envCtx) {
+    const f = getMacroCellFeature(biome, Math.floor(x / MACRO_PITCH), Math.floor(y / MACRO_PITCH));
+    const k = landformScaleOf(biome, f, envCtx);
+    if (k <= 0) return ZERO_LANDFORM;
+    const m = evaluateMacroLandformOf(biome, x, y, f);
+    return k >= 1 ? m : { z: m.z * k, isRamp: m.isRamp, stairTread: m.stairTread * k };
+  }
+  function evaluateMacroLandformOf(biome, x, y, f) {
     const dx = x - f.cx;
     const dy = y - f.cy;
     const rawR = Math.hypot(dx, dy);
@@ -635,7 +650,7 @@
     }
 
     const contZ = evaluateContinuousRelief(b, x, y);
-    const macro = evaluateMacroLandform(b, x, y);
+    const macro = evaluateMacroLandform(b, x, y, envCtx);
     let procZ = (contZ + macro.z) * clearanceMask;
 
     // Combine smoothly with legacy authored/canyon elevation (preserving deep Frontier canyons!)
@@ -647,6 +662,23 @@
       totalZ = legacyZ + procZ;
     }
 
+    // Grading: a road or a river laid over the ground. envCtx.gradeAt answers
+    // how strongly this point belongs to one (w, 0..1) and the level that line
+    // runs at here (z), which it may work out from the ungraded ground along
+    // the line (probe). The ground is eased toward that level -- the road
+    // climbs a hill on a gentle grade with shoulders back up to the slopes --
+    // instead of a flat trench being cut through every hill a road meets.
+    // Grading fades in with the clearance mask, as the relief does: ground a
+    // caller keeps level is not graded, and the edge of it is not a step.
+    if (envCtx && typeof envCtx.gradeAt === 'function') {
+      const g = envCtx.gradeAt(b, x, y, ungradedProbe(b, envCtx));
+      if (g && g.w > 0) {
+        const d = (g.z - totalZ) * Math.min(1, g.w) * clearanceMask;
+        totalZ += d;
+        procZ += d;
+      }
+    }
+
     const bounds = BIOME_BOUNDS[b];
     return {
       z: clamp(totalZ, bounds.minZ, bounds.maxZ),
@@ -655,6 +687,30 @@
       stairTread: macro.stairTread * clearanceMask,
       clearanceMask,
     };
+  }
+
+  // The ground before any grading, for a grader working out the level of a
+  // line from the ground the line runs over. One probe per biome and context.
+  let probeB = 0, probeCtx = null, probeFn = null;
+  function ungradedProbe(b, envCtx) {
+    if (probeFn && probeB === b && probeCtx === envCtx) return probeFn;
+    probeB = b; probeCtx = envCtx;
+    probeFn = (px, py) => ungradedHeight(b, px, py, envCtx);
+    return probeFn;
+  }
+  function ungradedHeight(b, x, y, envCtx) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
+    let legacyZ = 0;
+    if (envCtx && typeof envCtx.legacyElevFn === 'function') {
+      const lz = Number(envCtx.legacyElevFn(b, x, y));
+      if (Number.isFinite(lz)) legacyZ = lz;
+    }
+    const clearanceMask = computeClearanceMask(b, x, y, envCtx);
+    let procZ = clearanceMask <= 1e-5 ? 0 :
+      (evaluateContinuousRelief(b, x, y) + evaluateMacroLandform(b, x, y, envCtx).z) * clearanceMask;
+    if (b === 3 && legacyZ < -12) procZ *= (1 - quinticStep(-8, -42, legacyZ));
+    const bounds = BIOME_BOUNDS[b];
+    return clamp(legacyZ + procZ, bounds.minZ, bounds.maxZ);
   }
 
   function getChunkCacheKey(b, icx, icy, envCtx) {
@@ -790,6 +846,7 @@
     const my = Math.floor(y / MACRO_PITCH);
     const f = getMacroCellFeature(b, mx, my);
     if (!f.hasDeck) return null;
+    if (landformScaleOf(b, f, envCtx) < 0.999) return null;
 
     const loc = toOrientedLocal(x, y, f.cx, f.cy, f.rot);
     if (Math.abs(loc.u) > f.deckHalfLen || Math.abs(loc.v) > f.deckHalfWid) {
@@ -1239,6 +1296,7 @@
       for (let mx = mx0; mx <= mx1; mx++) {
         const mf = getMacroCellFeature(b, mx, my);
         if (!mf.hasDeck) continue;
+        if (landformScaleOf(b, mf, envCtx) < 0.999) continue;
         if (computeClearanceMask(b, mf.cx, mf.cy, envCtx) < 0.65) continue;
         const reach = mf.deckHalfLen + mf.deckHalfWid + 40;
         if (mf.cx + reach >= ox && mf.cx - reach <= ox + CHUNK_W &&
@@ -1294,6 +1352,15 @@
     }
 
     return descriptor;
+  }
+
+  // A chunk's lattice if it is already cached, without computing it (or
+  // touching its place in the LRU order). For callers that must not pay for a
+  // chunk the streamer has not made yet.
+  function peekChunkLandforms(biome, cx, cy, envCtx) {
+    const tag = envCtx && typeof envCtx.cacheKey === 'string' && envCtx.cacheKey.length > 0 ? envCtx.cacheKey : null;
+    const key = tag ? `${tag}:${biome | 0}:${cx | 0}:${cy | 0}` : `${biome | 0}:${cx | 0}:${cy | 0}`;
+    return chunkCache.get(key) || null;
   }
 
   function isScarpReserved(biome, x, y, w, h, pad = 16, envCtx) {
@@ -1356,6 +1423,7 @@
     sampleDeck,
     resolveSupportingSurface,
     getChunkLandforms,
+    peekChunkLandforms,
     isScarpReserved,
     getBiomeElevationBounds,
     getMacroCellFeature,

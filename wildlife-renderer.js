@@ -354,50 +354,187 @@ void main() {
     return Number.isFinite(projection[0]) && Number.isFinite(projection[3]);
   }
 
-  function draw(ctx, a, spec, p) {
-    if (!ctx || !p || !(p.r > 0) || !ensureResources() || gl.isContextLost()) return false;
+  // Everything one animal's draw sends the GPU, and where its picture lands:
+  // the part matrices (0-159), the uniforms (160-177), the mesh range, the
+  // pixel size and the destination rectangle. Two draws with the same record
+  // put the same pixels in the same place.
+  const SIG = 186;
+  const sig = new Float64Array(SIG);
+  const posesOut = new Float32Array(parts.length * 16);
+
+  function compute(ctx, a, spec, p) {
     const model = asset.models[a.species];
     if (!model) return false;
-    try {
-      const t = ctx.getTransform();
-      const bird = spec.family === 'bird' || spec.family === 'raptor' || spec.family === 'owl';
-      const slither = spec.family === 'snake' ? .18 * (p.prone ? .15 : clamp(a.motionBlend || 0, 0, 1)) : 0;
-      const hideAntlers = a.id % 5 === 1;
-      const heightOffset = poseAnimal(a, spec, p, model, bird, slither, hideAntlers);
-      if (!fitProjection(ctx, t, p.r, heightOffset)) return false;
-      const x = projection[0] * p.r, y = projection[1] * p.r;
-      const width = (projection[2] - projection[0]) * p.r;
-      const height = (projection[3] - projection[1]) * p.r;
-      const pixelW = clamp(Math.ceil(width * Math.hypot(t.a, t.b)), 16, 512);
-      const pixelH = clamp(Math.ceil(height * Math.hypot(t.c, t.d)), 16, 512);
-      if (canvas.width < pixelW) canvas.width = 2 ** Math.ceil(Math.log2(pixelW));
-      if (canvas.height < pixelH) canvas.height = 2 ** Math.ceil(Math.log2(pixelH));
+    const t = ctx.getTransform();
+    const bird = spec.family === 'bird' || spec.family === 'raptor' || spec.family === 'owl';
+    const slither = spec.family === 'snake' ? .18 * (p.prone ? .15 : clamp(a.motionBlend || 0, 0, 1)) : 0;
+    const hideAntlers = a.id % 5 === 1;
+    // Parts a model does not have (and hidden antlers) are never drawn; zeroed
+    // they do not carry the previous animal's matrices into this record.
+    poses.fill(0);
+    const heightOffset = poseAnimal(a, spec, p, model, bird, slither, hideAntlers);
+    if (!fitProjection(ctx, t, p.r, heightOffset)) return false;
+    const x = projection[0] * p.r, y = projection[1] * p.r;
+    const width = (projection[2] - projection[0]) * p.r;
+    const height = (projection[3] - projection[1]) * p.r;
+    const pixelW = clamp(Math.ceil(width * Math.hypot(t.a, t.b)), 16, 512);
+    const pixelH = clamp(Math.ceil(height * Math.hypot(t.c, t.d)), 16, 512);
+    const lx = typeof LIGHT_DX === 'number' ? -LIGHT_DX : -.5;
+    const ly = typeof LIGHT_DY === 'number' ? -LIGHT_DY : -.55;
+    const lz = typeof sunHeight === 'function' ? .44 + sunHeight() * .80 : .9;
+    const lightLength = Math.hypot(lx, ly, lz) || 1;
+    const strength = typeof daylight === 'function' ? .57 + .43 * daylight() : .94;
+    sig.set(poses, 0);
+    sig[160] = projection[0]; sig[161] = projection[1]; sig[162] = 2 * p.r / width; sig[163] = 2 * p.r / height;
+    sig[164] = projection[4]; sig[165] = projection[5]; sig[166] = projection[6]; sig[167] = heightOffset;
+    sig[168] = projection[7]; sig[169] = projection[8];
+    sig[170] = (a.phase || 0) + (a.clock || 0) * .012; sig[171] = model.nose; sig[172] = slither;
+    sig[173] = hideAntlers ? 1 : 0;
+    sig[174] = lx / lightLength; sig[175] = ly / lightLength; sig[176] = lz / lightLength; sig[177] = strength;
+    sig[178] = model.first; sig[179] = model.count; sig[180] = pixelW; sig[181] = pixelH;
+    sig[182] = x; sig[183] = y; sig[184] = width; sig[185] = height;
+    return true;
+  }
 
-      // Clear outside the source crop too. Canvas filtering may sample those
-      // texels when the current animal is narrower than the previous draw.
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      gl.viewport(0, canvas.height - pixelH, pixelW, pixelH);
-      const u = resources.uniforms;
-      gl.uniformMatrix4fv(u.pose, false, poses);
-      gl.uniform4f(u.box, projection[0], projection[1], 2 * p.r / width, 2 * p.r / height);
-      gl.uniform4f(u.camera, projection[4], projection[5], projection[6], heightOffset);
-      gl.uniform2f(u.depth, projection[7], projection[8]);
-      gl.uniform3f(u.slither, (a.phase || 0) + (a.clock || 0) * .012, model.nose, slither);
-      gl.uniform1i(u.hideAntlers, hideAntlers);
-      const lx = typeof LIGHT_DX === 'number' ? -LIGHT_DX : -.5;
-      const ly = typeof LIGHT_DY === 'number' ? -LIGHT_DY : -.55;
-      const lz = typeof sunHeight === 'function' ? .44 + sunHeight() * .80 : .9;
-      const lightLength = Math.hypot(lx, ly, lz) || 1;
-      const strength = typeof daylight === 'function' ? .57 + .43 * daylight() : .94;
-      gl.uniform4f(u.light, lx / lightLength, ly / lightLength, lz / lightLength, strength);
-      gl.drawArrays(gl.TRIANGLES, model.first, model.count);
-      if (gl.isContextLost()) return false;
-      ctx.drawImage(canvas, 0, 0, pixelW, pixelH, x, y, width, height);
+  // The draw in sig, into the pixelW x pixelH region whose bottom-left is (vx, vy).
+  function render(vx, vy) {
+    gl.viewport(vx, vy, sig[180], sig[181]);
+    const u = resources.uniforms;
+    for (let i = 0; i < 160; i++) posesOut[i] = sig[i];
+    gl.uniformMatrix4fv(u.pose, false, posesOut);
+    gl.uniform4f(u.box, sig[160], sig[161], sig[162], sig[163]);
+    gl.uniform4f(u.camera, sig[164], sig[165], sig[166], sig[167]);
+    gl.uniform2f(u.depth, sig[168], sig[169]);
+    gl.uniform3f(u.slither, sig[170], sig[171], sig[172]);
+    gl.uniform1i(u.hideAntlers, sig[173]);
+    gl.uniform4f(u.light, sig[174], sig[175], sig[176], sig[177]);
+    gl.drawArrays(gl.TRIANGLES, sig[178], sig[179]);
+  }
+
+  // ---- frame atlas -------------------------------------------------------
+  // One copy out of WebGL a frame instead of one per animal. Every copy out of
+  // a WebGL canvas makes the CPU wait for the GPU to finish everything queued
+  // before it, so a herd of twenty deer on screen was twenty waits a frame.
+  // The figures' renderer solved the same thing the same way (see "frame
+  // atlas" in game.js). Before the depth pass the game prepares every animal
+  // on screen: each is rendered into its own slot of one big canvas, and end()
+  // copies that canvas to a 2D canvas once. The animal's real draw, meeting the
+  // same record (sig), draws its slot from the 2D copy: same shaders, same
+  // inputs, the same pixels. Anything not prepared, or prepared differently,
+  // renders as before. ?wildatlas=0 turns it off.
+  const ATLAS_SIZE = 1024, ATLAS_PAD = 8;
+  const atlasOn = !(typeof location !== 'undefined' && /[?&]wildatlas=0\b/.test(location.search || ''));
+  const atlasSlots = new Map(), slotPool = [];
+  let poolUsed = 0, atlasX = 0, atlasY = 0, atlasRowH = 0;
+  let atlasOpen = false, atlasReady = false, atlasValidated = false, atlasBroken = false;
+  let atlas2D = null, atlas2DCtx = null;
+  const stats = {prepared: 0, hits: 0, misses: 0, full: 0, copies: 0, direct: 0};
+
+  function atlasAlloc(w, h) {
+    if (atlasX + w + ATLAS_PAD * 2 > ATLAS_SIZE) { atlasY += atlasRowH; atlasX = 0; atlasRowH = 0; }
+    if (atlasY + h + ATLAS_PAD * 2 > ATLAS_SIZE || w + ATLAS_PAD * 2 > ATLAS_SIZE) return null;
+    const slot = slotPool[poolUsed] || (slotPool[poolUsed] = {x: 0, y: 0, w: 0, h: 0, sig: new Float64Array(SIG)});
+    poolUsed++;
+    slot.x = atlasX + ATLAS_PAD; slot.y = atlasY + ATLAS_PAD; slot.w = w; slot.h = h;
+    atlasX += w + ATLAS_PAD * 2; atlasRowH = Math.max(atlasRowH, h + ATLAS_PAD * 2);
+    return slot;
+  }
+
+  function begin() {
+    atlasOpen = atlasReady = false;
+    atlasSlots.clear(); poolUsed = 0; atlasX = atlasY = atlasRowH = 0;
+    if (!atlasOn || atlasBroken || !ensureResources() || gl.isContextLost()) return false;
+    if (canvas.width !== ATLAS_SIZE || canvas.height !== ATLAS_SIZE) canvas.width = canvas.height = ATLAS_SIZE;
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    atlasOpen = true;
+    return true;
+  }
+
+  function prepare(ctx, a, spec, p) {
+    if (!atlasOpen || !ctx || !a || !p || !(p.r > 0) || atlasSlots.has(a)) return false;
+    try {
+      if (!compute(ctx, a, spec, p)) return false;
+      const slot = atlasAlloc(sig[180], sig[181]);
+      if (!slot) { stats.full++; return false; }
+      render(slot.x, ATLAS_SIZE - slot.y - slot.h);
+      slot.sig.set(sig);
+      atlasSlots.set(a, slot);
+      stats.prepared++;
       return true;
     } catch (_) {
       return false;
     }
   }
 
-  window.ForestWildlife3D = Object.freeze({draw, preload});
+  function end() {
+    atlasOpen = false;
+    if (!atlasSlots.size || atlasBroken) return false;
+    try {
+      if (gl.isContextLost()) return false;
+      if (!atlas2D) { atlas2D = document.createElement('canvas'); atlas2DCtx = atlas2D.getContext('2d'); }
+      if (!atlas2DCtx) { atlasBroken = true; return false; }
+      if (atlas2D.width !== ATLAS_SIZE) atlas2D.width = ATLAS_SIZE;
+      if (atlas2D.height !== ATLAS_SIZE) atlas2D.height = ATLAS_SIZE;
+      atlas2DCtx.globalCompositeOperation = 'copy';
+      atlas2DCtx.imageSmoothingEnabled = false;
+      // Only the rows the slots reach; nothing is read from below them.
+      const usedH = Math.min(ATLAS_SIZE, atlasY + atlasRowH);
+      atlas2DCtx.drawImage(canvas, 0, 0, ATLAS_SIZE, usedH, 0, 0, ATLAS_SIZE, usedH);
+      stats.copies++;
+      if (!atlasValidated) {
+        // Once: the copy carried what the GPU drew. If not, never use the atlas.
+        let probe = null;
+        for (const slot of atlasSlots.values()) { probe = slot; break; }
+        const data = atlas2DCtx.getImageData(probe.x, probe.y, probe.w, probe.h).data;
+        let any = false;
+        for (let i = 3; i < data.length && !any; i += 4) any = data[i] !== 0;
+        if (!any) { atlasBroken = true; atlasSlots.clear(); return false; }
+        atlasValidated = true;
+      }
+      atlasReady = true;
+      return true;
+    } catch (_) {
+      atlasBroken = true; atlasSlots.clear();
+      return false;
+    }
+  }
+
+  function sameRecord(other) {
+    for (let i = 0; i < SIG; i++) if (other[i] !== sig[i]) return false;
+    return true;
+  }
+
+  function draw(ctx, a, spec, p) {
+    if (!ctx || !p || !(p.r > 0) || !ensureResources() || gl.isContextLost()) return false;
+    try {
+      if (!compute(ctx, a, spec, p)) return false;
+      const pixelW = sig[180], pixelH = sig[181];
+      const x = sig[182], y = sig[183], width = sig[184], height = sig[185];
+      if (atlasReady) {
+        const slot = atlasSlots.get(a);
+        if (slot && sameRecord(slot.sig)) {
+          ctx.drawImage(atlas2D, slot.x, slot.y, pixelW, pixelH, x, y, width, height);
+          stats.hits++;
+          return true;
+        }
+        if (slot) stats.misses++;
+      }
+      if (canvas.width < pixelW) canvas.width = 2 ** Math.ceil(Math.log2(pixelW));
+      if (canvas.height < pixelH) canvas.height = 2 ** Math.ceil(Math.log2(pixelH));
+
+      // Clear outside the source crop too. Canvas filtering may sample those
+      // texels when the current animal is narrower than the previous draw.
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      render(0, canvas.height - pixelH);
+      if (gl.isContextLost()) return false;
+      ctx.drawImage(canvas, 0, 0, pixelW, pixelH, x, y, width, height);
+      stats.direct++;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  window.ForestWildlife3D = Object.freeze({draw, preload, begin, prepare, end,
+    stats: () => Object.assign({ready: atlasReady, broken: atlasBroken, slots: atlasSlots.size}, stats)});
 })();
