@@ -32,6 +32,24 @@ The district's ground is drawn live every frame, over the baked chunk textures, 
 - **Building lean:** the district's buildings lean by 1/sqrt(detailScale) of the camera's lean (about 0.61 at 20 units a metre), so a tower's roof stays on screen. `?citylean=1` restores the full lean, and any other value sets it outright.
 - **Relief:** Stick City's downtown relief (its ridge and park mounds) and its civic terraces are off in Joliet mode, for the ground, for figures and for the GL rig. The rig takes the district's rivers from their polygons, not from their collision rectangles.
 
+Businesses are off-brand versions of the real ones (`tools/city/brands.js`, which future maps can reuse).
+- Every business the map names, whether a point inside or beside a building, a lot area, or a tagged building, becomes a parody of itself.
+  - A chain gets a hand-made pun on its name in colours in its spirit (McDougal's, Walgrains, Wendell's, Exxoff, B&P, Harrow's Casino).
+  - A local shop gets one twist of its own name (Route 66 Diner becomes Route 67 Diner, Joe's becomes Kiki's).
+- Law and insurance offices get invented names, because their real names are usually people's.
+- A commercial building on a street that the map says nothing about gets an invented business three times in five: diners, taquerias, taps, barbers, corner shops.
+- Places of worship, government, schools and landmarks are not businesses and are left alone.
+- The baked asset keeps only the off-brand names; city-district.test.js asserts that no sign carries a name from the raw extract.
+- A business with a flat roof wears its name as a painted sign board. A filling station or drive-in gets one pole sign by the street, a station's with a price board.
+  - A drive-in's roof is banded in its colours.
+  - A station's canopy is white with its brand on the fascia. A station with no mapped canopy gets one over its forecourt when the ground is clear.
+
+Building shapes:
+- Two houses in five take a hip roof instead of a gable.
+- Churches carry a steeple: a stone tower at the front, a copper spire and a gilt cross.
+- Multi-storey car parks have open storeys and a top deck of bays and cars.
+- Big industrial sheds wear sawtooth north lights.
+
 - `tools/city/bake-joliet.js` is the offline baker. It uses Node built-ins only, and its scale, rotation and bounding box are constants at the top of the file.
   - The first bake makes one Overpass query and caches it in `tools/city/joliet-osm-raw.json`.
   - Every later bake reads that cache. A cache fetched for another bounding box is refused, so change the box and run with `--refresh` (or without `--offline`) to fetch it again.

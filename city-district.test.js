@@ -222,6 +222,42 @@ test('Stick City relief is not under the district, and its towers lean less than
   assert.equal(j.r(`CityDistrict.paintWater(createGraphics(8, 8), 0); 'ok'`), 'ok');
 });
 
+test('businesses are off-brand versions: no real name on a sign, none on a house or in a church', () => {
+  const raw = JSON.parse(fs.readFileSync(path.join(__dirname, 'tools', 'city', 'joliet-osm-raw.json'), 'utf8'));
+  const real = new Set();
+  for (const e of raw.elements) if (e.tags) for (const k of ['name', 'brand', 'operator']) if (e.tags[k]) real.add(e.tags[k].toLowerCase());
+  assert.ok(A.bizKinds.length > 20);
+  const biz = A.buildings.filter((b) => b.bz);
+  assert.ok(biz.length > 100, String(biz.length));
+  for (const b of biz) {
+    assert.ok(!real.has(String(b.bz[1]).toLowerCase()), 'a real name on a sign: ' + b.bz[1]);
+    assert.ok(b.rf !== 3 && b.ft !== 'steeple', 'a business on a house or in a church: ' + b.bz[1]);
+  }
+  for (const bad of [/mcdonald/i, /walgreens/i, /wendy'?s/i, /domino'?s/i, /popeyes/i, /autozone/i, /exxon\b/i, /\bbp\b/i, /harrah/i, /caesar/i])
+    assert.ok(!biz.some((b) => bad.test(b.bz[1])), 'a chain under its own name: ' + bad);
+  assert.ok(biz.some((b) => b.bz[1] === "McDougal's") && biz.some((b) => b.bz[1] === 'Walgrains'));
+  // One pole sign to each filling station or drive-in, and on a business of that kind.
+  const poles = A.buildings.filter((b) => b.pl);
+  assert.ok(poles.length >= 3);
+  for (const b of poles) assert.ok(b.bz && ['fuel', 'fast_food'].includes(A.bizKinds[b.bz[0]]), JSON.stringify(b.bz));
+  for (const b of poles) assert.ok(!poles.some((q) => q !== b && q.bz[1] === b.bz[1] && Math.hypot(q.o[0] - b.o[0], q.o[1] - b.o[1]) < 60 * 20), b.bz[1]);
+  // The reshaped buildings: steeples, hip roofs, car-park decks, sawtooth sheds, station canopies.
+  assert.ok(A.buildings.filter((b) => b.ft === 'steeple').length > 10);
+  assert.ok(A.buildings.filter((b) => b.rf === 3).length > 500);
+  assert.ok(A.buildings.some((b) => b.ft === 'deck') && A.buildings.some((b) => b.ft === 'sawtooth'));
+  assert.ok(A.buildings.some((b) => b.pp && b.rf === 2 && b.bz));
+  // Every one of them draws, walls and roof, signs and all.
+  const { r, at } = level1();
+  const spots = [biz.find((b) => b.bz[1] === "McDougal's"), A.buildings.find((b) => b.ft === 'steeple'), A.buildings.find((b) => b.ft === 'deck'),
+    A.buildings.find((b) => b.ft === 'sawtooth'), A.buildings.find((b) => b.pp), A.buildings.find((b) => b.rf === 3)];
+  for (const b of spots) {
+    at(b.o[0], b.o[1] - 300);
+    const n = r(`(() => { const m = [], rf = []; CityDistrict.collectMasses(m, rf, true);
+      for (const s of rf) { CityDistrict.draw(s, 1, false); CityDistrict.draw(s, 2, true); } return rf.length; })()`);
+    assert.ok(n > 0);
+  }
+});
+
 test('without ?city=joliet, level 1 is Stick City as before', () => {
   const { r } = level1('');
   assert.equal(r(`cityDistrictOn()`), false);

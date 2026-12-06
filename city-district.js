@@ -58,12 +58,12 @@ const CityDistrict = (() => {
   let grid = null, cells = null;
   // Per-frame counts (the last frame drawn) beside running totals.
   const stats = { frame: -1, shells: 0, visible: 0, drawn: 0, walls: 0, patterned: 0, roofs: 0, shadows: 0, shadowBuilds: 0,
-    heightDraws: 0, chunksBuilt: 0, groundBakes: 0, ground: 0, groundAreas: 0, groundRoads: 0, groundCells: 0 };
+    heightDraws: 0, chunksBuilt: 0, groundBakes: 0, ground: 0, groundAreas: 0, groundRoads: 0, groundCells: 0, signs: 0 };
   function frameStats() {
     const f = typeof frameCount === 'number' ? frameCount : 0;
     if (stats.frame === f) return;
     stats.frame = f; stats.visible = stats.drawn = stats.walls = stats.patterned = stats.roofs = stats.shadows = stats.heightDraws = 0;
-    stats.ground = stats.groundAreas = stats.groundRoads = stats.groundCells = 0;
+    stats.ground = stats.groundAreas = stats.groundRoads = stats.groundCells = stats.signs = 0;
   }
   const lean = [0, 0];
 
@@ -125,6 +125,8 @@ const CityDistrict = (() => {
   function load(j, force) {
     if (!j || j.format !== 'stick-city/city-district' || j.version !== 1) throw new Error('not a city district asset');
     A = j; grid = j.grid; cells = j.cells;
+    BIZ_KINDS = j.bizKinds || [];
+    signs.clear();
     UK = (j.units && j.units.unitsPerRealMeter) || 7.5;
     SK = (j.units && j.units.detailScale) || UK / 7.5;
     LEAN_K = LEAN_FLAG && +LEAN_FLAG[1] >= 0 ? Math.min(2, +LEAN_FLAG[1]) : Math.min(1, 1 / Math.sqrt(SK));
@@ -134,10 +136,7 @@ const CityDistrict = (() => {
     stamp = new Int32Array(shells.length);
     visList = new Int32Array(shells.length);
     maxRise = 1;
-    for (const b of shells) {
-      const top = b.rise + (b.gable ? b.gable.pitch : 0) + (b.feature === 'clocktower' ? 24 * SK : 0);
-      if (top > maxRise) maxRise = top;
-    }
+    for (const b of shells) if (b.topZ > maxRise) maxRise = b.topZ;
     LEAN_REACH = maxRise * 2.7 * LEAN_K + 20;
     prepGround();
     detail = { on: DETAIL, unitsPerMeter: UK, seams: 0, vents: 0, skylights: 0, chimneys: 0, storefronts: 0,
@@ -180,11 +179,11 @@ const CityDistrict = (() => {
     const style = styleNames[d.s] || 'residential', S = STYLE[style] || STYLE.residential;
     const variant = Math.floor(hash(i, 11) * S.walls.length);
     const wall = vivid(S.walls[variant], 1.5);
-    const roofBase = style === 'residential' && d.rf === 1 ? (hash(i, 7) < 0.5 ? S.roof : S.roof2) : S.roof;
+    const roofBase = d.rf === 2 && d.bz && d.pp ? [226, 226, 222] : style === 'residential' && (d.rf === 1 || d.rf === 3) ? (hash(i, 7) < 0.5 ? S.roof : S.roof2) : S.roof;
     const sh = {
       cityShell: true, id: i, x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0,
       x0, y0, x1, y1, poly, n, nrm, len, rise: d.h, _rise: d.h, lv: d.lv || 1, style, concave: !!d.cc,
-      roof: d.rf === 1 ? 'gable' : d.rf === 2 ? 'canopy' : 'flat', obb: d.o, name: d.n || '',
+      roof: d.rf === 1 ? 'gable' : d.rf === 2 ? 'canopy' : d.rf === 3 ? 'hip' : 'flat', obb: d.o, name: d.n || '',
       isHero: !!d.isHero, hero: d.hero || null, feature: d.ft || null, accent: d.ac || null, front: d.fe === undefined ? -1 : d.fe,
       wall, roofCol: vivid(roofBase, 1.42), winCol: vivid(S.win, 1.3), trim: vivid(S.trim, 1.2), bay: S.bay * SK, glass: S.glass && hash(i, 3) < 0.6,
       top: new Float64Array(n * 2), vis: new Uint8Array(n), order: new Int32Array(n), band: new Uint8Array(n),
@@ -194,14 +193,25 @@ const CityDistrict = (() => {
       heightKey: '', heightWall: '', heightRoof: '',
       boxes: null, gable: null, roofDetail: null, chimney: -1, storefront: false, awning: null,
       seamStyle: '', shingleStyles: ['', '', ''], awningStyle: '', shopPats: [undefined, undefined, undefined],
+      biz: null, pole: null, deck: null, saw: null, steeple: null, topZ: d.h, brandM: '', brandA: '',
     };
-    if (sh.roof === 'gable' && d.o) sh.gable = gableOf(sh);
-    if (sh.roof === 'flat') sh.boxes = rooftopBoxes(sh, i);
-    if (DETAIL && sh.roof === 'flat') sh.roofDetail = roofDetailOf(sh, i);
+    if ((sh.roof === 'gable' || sh.roof === 'hip') && d.o) sh.gable = gableOf(sh);
+    if (d.bz) sh.biz = { kind: BIZ_KINDS[d.bz[0]] || 'shop', name: String(d.bz[1] || ''), m: d.bz[2], a: d.bz[3], t: d.bz[4], invented: !!d.bi };
+    if (d.ft === 'deck' && d.o) sh.deck = deckOf(sh, i);
+    if (d.ft === 'sawtooth' && d.o) sh.saw = polyBands(sh.poly, d.o, 2.2 * UK);
+    const plain = !sh.deck && !sh.saw;
+    if (plain && sh.roof === 'flat') sh.boxes = rooftopBoxes(sh, i);
+    if (DETAIL && plain && sh.roof === 'flat') sh.roofDetail = roofDetailOf(sh, i);
     if (DETAIL && sh.gable && sh.style === 'residential' && !sh.feature && hash(i, 21) < 0.55) sh.chimney = 0.2 + 0.6 * hash(i, 22);
     // Shop floors on the commercial streets: display glass under an awning.
     sh.storefront = DETAIL && (style === 'downtown_midrise' || style === 'historic_brick' || style === 'casino_hotel') && (d.lv || 1) >= 2;
-    if (sh.storefront) sh.awning = AWNINGS[Math.floor(hash(i, 31) * AWNINGS.length)];
+    if (sh.storefront) sh.awning = sh.biz ? sh.biz.a : AWNINGS[Math.floor(hash(i, 31) * AWNINGS.length)];
+    if (sh.biz && d.pl && !sh.isHero) sh.pole = poleOf(sh);
+    if (d.ft === 'steeple') sh.steeple = steepleOf(sh);
+    // The highest thing on it, for the cull and the shadow's reach.
+    sh.topZ = sh.rise + (sh.gable ? sh.gable.pitch : 0) + (sh.feature === 'clocktower' ? 24 * SK : 0);
+    if (sh.steeple) sh.topZ = Math.max(sh.topZ, sh.steeple[4] + 1.6 * UK);
+    if (sh.pole) sh.topZ = Math.max(sh.topZ, sh.pole[2]);
     return sh;
   }
   // A ridge along the plan's long axis: eaves at the rise, ridge above it.
@@ -212,8 +222,11 @@ const CityDistrict = (() => {
     const c = Math.cos(ang), s = Math.sin(ang);
     const pitch = Math.max(7 * SK, Math.min(24 * SK, hh * 0.34));
     const P = (u, v) => [cx + u * c - v * s, cy + u * s + v * c];
-    const e = [P(-hw, -hh), P(hw, -hh), P(hw, hh), P(-hw, hh)], r = [P(-hw, 0), P(hw, 0)];
-    return { e: new Float64Array(e.flat()), r: new Float64Array(r.flat()), pitch, ax: c, ay: s, hh,
+    // A hip roof's ridge stops short of each end by the half-depth, so its
+    // ends slope as steeply as its sides (a square plan comes to a point).
+    const hip = sh.roof === 'hip', inset = hip ? Math.min(hw, hh) : 0;
+    const e = [P(-hw, -hh), P(hw, -hh), P(hw, hh), P(-hw, hh)], r = [P(-hw + inset, 0), P(hw - inset, 0)];
+    return { e: new Float64Array(e.flat()), r: new Float64Array(r.flat()), pitch, ax: c, ay: s, hh, hip,
       proj: new Float64Array(12) };
   }
   // A few plant-room boxes on a big flat roof, inside its outline.
@@ -448,7 +461,8 @@ const CityDistrict = (() => {
     }
     for (const id of roads) {
       const r = A.roads[id], cls = A.roadClasses[r.c];
-      if (!FOOT.has(cls)) continue;
+      // A crossing is a zebra now, and a mapped sidewalk inside a street's band is that band.
+      if (!FOOT.has(cls) || cls === 'crossing' || (absorbed && absorbed[id])) continue;
       ctx.strokeStyle = cls === 'steps' ? 'rgb(170,166,156)' : cls === 'track' ? 'rgb(150,136,110)' : 'rgb(196,192,180)';
       ctx.lineWidth = Math.max(12, r.w); ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
     }
@@ -458,13 +472,26 @@ const CityDistrict = (() => {
       if (FOOT.has(cls)) continue;
       ctx.lineWidth = r.w; ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
     }
+    // The paint as the road network lays it (prepNetwork): lines cut at the
+    // junctions, double yellow down the arterials, and the canonical zebras --
+    // the same paint the live pass draws, for the far zoom.
     ctx.strokeStyle = rgb(pal.mark); ctx.lineWidth = 3 * Math.sqrt(SK); ctx.setLineDash([22 * SK, 18 * SK]);
-    for (const id of roads) {
-      const r = A.roads[id];
-      if (!MARKED.has(A.roadClasses[r.c]) || r.w < 10.5 * UK) continue;
-      ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
+    ctx.beginPath();
+    for (const id of roads) if (centres && centres[id] && centreMode[id] === 1) for (const pc of centres[id]) traceLine(ctx, pc);
+    ctx.stroke(); ctx.setLineDash([]);
+    ctx.lineWidth = .12 * UK; ctx.beginPath();
+    for (const id of roads) if (centres && centres[id] && centreMode[id] === 2) for (const pc of centres[id]) traceLine(ctx, pc);
+    ctx.stroke();
+    if (zebraCells) {
+      ctx.strokeStyle = 'rgba(238,238,230,.9)'; ctx.lineCap = 'butt'; ctx.setLineDash(ZEBRA_DASH);
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const ci = cx - grid.cx0 + di, cj = cy - grid.cy0 + dj;
+        if (ci < 0 || cj < 0 || ci >= grid.cols || cj >= grid.rows) continue;
+        const z = zebraCells[cj * grid.cols + ci];
+        if (z) for (let k = 0; k < z.length; k += 5) { ctx.lineWidth = z[k + 4]; ctx.beginPath(); ctx.moveTo(z[k], z[k + 1]); ctx.lineTo(z[k + 2], z[k + 3]); ctx.stroke(); }
+      }
+      ctx.setLineDash([]); ctx.lineCap = 'round';
     }
-    ctx.setLineDash([]);
     // Rails: ballast, sleepers, two rails.
     if (c.l) {
       for (const pass of [0, 1, 2, 3]) for (const id of c.l) {
@@ -1652,6 +1679,272 @@ const CityDistrict = (() => {
     return true;
   }
 
+  // ---- Businesses and the shapes that go with them -------------------------------------
+  // The asset carries each business's off-brand name and colours (baked by
+  // tools/city/brands.js: no real name or mark reaches the game). A flat roof
+  // wears the name as a painted sign board; a filling station and a drive-in
+  // stand a pole sign by the street; a drive-in's roof is banded in its colour.
+  let BIZ_KINDS = [];
+  const CAR_STYLES = CAR_COLS.map((c) => rgb(c));
+  const SPIRE_FACES = [[0, -1, -1, -1, 1, -1], [1, 0, 1, -1, 1, 1], [0, 1, 1, 1, -1, 1], [-1, 0, -1, 1, -1, -1]];
+  // A spire in weathered copper, a tower in pale stone: they read as a steeple
+  // against any church's roof.
+  const SPIRE_STYLES = ['rgb(42,76,70)', 'rgb(62,104,94)', 'rgb(90,136,122)'];
+  const TOWER_STYLES = ['rgb(150,140,124)', 'rgb(186,176,158)', 'rgb(214,206,188)'];
+  const POLE_KINDS = new Set(['fuel', 'fast_food']);
+  const SIGN_MAX = 48, signs = new Map();
+  // The sign board for a business, painted once into a small canvas and kept
+  // for the last few dozen in use.
+  function signSprite(b, price) {
+    const key = b.id * 2 + (price ? 1 : 0);
+    let cv = signs.get(key);
+    if (cv !== undefined) { signs.delete(key); signs.set(key, cv); return cv; }
+    cv = null;
+    try {
+      if (typeof document !== 'undefined' && document.createElement) {
+        const z = b.biz, text = z.name.toUpperCase(), px = 34;
+        const c0 = document.createElement('canvas'), q0 = c0.getContext('2d');
+        if (q0 && typeof q0.measureText === 'function') {
+          q0.font = '900 ' + px + 'px sans-serif';
+          const tw = Math.max(px, q0.measureText(text).width || text.length * px * .62);
+          const W = Math.ceil(tw + px * 1.1), H = Math.ceil(px * (price ? 2.5 : 1.55));
+          const cvs = document.createElement('canvas'); cvs.width = W; cvs.height = H;
+          const q = cvs.getContext('2d');
+          q.fillStyle = rgb(z.m); q.fillRect(0, 0, W, H);
+          q.strokeStyle = rgb(z.a); q.lineWidth = Math.max(4, px * .16); q.strokeRect(q.lineWidth / 2, q.lineWidth / 2, W - q.lineWidth, H - q.lineWidth);
+          q.fillStyle = rgb(z.t); q.font = '900 ' + px + 'px sans-serif'; q.textAlign = 'center'; q.textBaseline = 'middle';
+          q.fillText(text, W / 2, px * .8, W - px * .6);
+          if (price) {
+            // A price board under a filling station's name.
+            q.fillStyle = 'rgb(24,24,28)'; q.fillRect(px * .4, px * 1.45, W - px * .8, px * .85);
+            q.fillStyle = 'rgb(255,92,60)'; q.font = '700 ' + Math.round(px * .62) + 'px sans-serif';
+            q.fillText('REG ' + (3.39 + (b.id % 7) * .1).toFixed(2) + '  DSL ' + (3.89 + (b.id % 5) * .1).toFixed(2), W / 2, px * 1.88, W - px);
+          }
+          cv = cvs;
+        }
+      }
+    } catch (e) { cv = null; }
+    signs.set(key, cv);
+    if (signs.size > SIGN_MAX) signs.delete(signs.keys().next().value);
+    return cv;
+  }
+  // The sign painted across a flat roof, along its long side, upright on screen.
+  function drawRoofSign(ctx, b) {
+    const o = b.obb;
+    if (!o || !b.biz || b.feature === 'grandstand' || b.deck) return;
+    const cv = signSprite(b, false);
+    if (!cv || !cv.width) return;
+    // Along whichever axis gives the larger letters; across the screen on a tie.
+    const aspect = cv.width / cv.height, cap = 3.4 * UK;
+    const hA = Math.min(cap, 2 * o[3] * .55, 2 * o[2] * .8 / aspect), hB = Math.min(cap, 2 * o[2] * .55, 2 * o[3] * .8 / aspect);
+    let ang = o[4];
+    if (hB > hA * 1.05 || (hB > hA * .95 && Math.abs(Math.cos(o[4] + Math.PI / 2)) > Math.abs(Math.cos(o[4])))) ang += Math.PI / 2;
+    if (Math.cos(ang) < -1e-6) ang += Math.PI;
+    const h = Math.max(1.1 * UK, Math.max(hA, hB)), w = h * aspect;
+    ctx.save();
+    ctx.translate(o[0] + b.ux * b.rise, o[1] + b.uy * b.rise); ctx.rotate(ang);
+    ctx.fillStyle = 'rgba(20,20,24,.35)'; ctx.fillRect(-w / 2 + .2 * UK, -h / 2 + .2 * UK, w, h);
+    ctx.drawImage(cv, -w / 2, -h / 2, w, h);
+    ctx.restore();
+    stats.signs++;
+  }
+  // A pole sign by the street: a mast from the lot, the board at its head.
+  function drawPoleSign(ctx, b) {
+    const pl = b.pole;
+    if (!pl) return;
+    const cv = signSprite(b, b.biz.kind === 'fuel');
+    const x = pl[0], y = pl[1], z = pl[2], tx = x + b.ux * z, ty = y + b.uy * z;
+    ctx.strokeStyle = 'rgb(54,56,62)'; ctx.lineWidth = .35 * UK; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(tx, ty); ctx.stroke();
+    if (!cv || !cv.width) return;
+    const w = Math.min(5.5 * UK, Math.max(2.6 * UK, cv.width / cv.height * 1.6 * UK)), h = w * cv.height / cv.width;
+    ctx.fillStyle = 'rgba(20,20,24,.3)'; ctx.fillRect(tx - w / 2 + .25 * UK, ty - h + .25 * UK, w, h);
+    ctx.drawImage(cv, tx - w / 2, ty - h, w, h);
+    ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.2; ctx.strokeRect(tx - w / 2, ty - h, w, h);
+    stats.signs++;
+  }
+  // Where a pole sign stands: off the middle of the front, out toward the street.
+  function poleOf(sh) {
+    const k = sh.front, p = sh.poly, n = sh.n;
+    if (k < 0 || k >= n) return null;
+    const a = k * 2, c = ((k + 1) % n) * 2;
+    const t = .15 + .2 * hash(sh.id, 61), x = p[a] + (p[c] - p[a]) * t + sh.nrm[a] * 3.5 * UK, y = p[a + 1] + (p[c + 1] - p[a + 1]) * t + sh.nrm[a + 1] * 3.5 * UK;
+    return [x, y, (sh.biz.kind === 'fuel' ? 7 : 9) * UK];
+  }
+  // A drive-in's roof band, a canopy's fascia: the brand's colour round the edge.
+  function drawBrandEdge(ctx, b) {
+    const z = b.biz;
+    if (!z) return;
+    const fuelCanopy = b.roof === 'canopy' && z.kind === 'fuel', drive = (z.kind === 'fast_food' || z.kind === 'ice_cream') && b.roof === 'flat';
+    if (!fuelCanopy && !drive) return;
+    ctx.lineJoin = 'miter';
+    ctx.beginPath(); tracePoly(ctx, b.top);
+    ctx.strokeStyle = b.brandM || (b.brandM = rgb(z.m)); ctx.lineWidth = (fuelCanopy ? .9 : 1.3) * UK; ctx.stroke();
+    ctx.strokeStyle = b.brandA || (b.brandA = rgb(z.a)); ctx.lineWidth = .28 * UK; ctx.stroke();
+  }
+  // A multi-storey car park's top deck: asphalt, bays and the cars in them.
+  function deckOf(sh, i) {
+    const o = sh.obb;
+    if (!o) return null;
+    const c = Math.cos(o[4]), s = Math.sin(o[4]), segs = [], cars = [];
+    polyHatch(sh.poly, o[0], o[1], -s, c, c, s, -o[2], o[2], 2.7 * UK, segs);
+    for (let k = 0; k < 24 && cars.length < 5 * 14; k++) {
+      const u = (hash(i, 700 + k) - .5) * o[2] * 1.6, v = (hash(i, 760 + k) - .5) * o[3] * 1.4;
+      const x = o[0] + u * c - v * s, y = o[1] + u * s + v * c;
+      if (!inRing(sh.poly, x, y)) continue;
+      cars.push(x, y, o[4] + (hash(i, 820 + k) < .5 ? Math.PI / 2 : -Math.PI / 2), Math.floor(hash(i, 880 + k) * CAR_COLS.length));
+    }
+    return { segs: segs.length ? new Float64Array(segs) : null, cars: cars.length ? new Float64Array(cars) : null };
+  }
+  function drawDeck(ctx, b) {
+    const D = b.deck, zx = b.ux * b.rise, zy = b.uy * b.rise;
+    if (!D || D === true) return;
+    ctx.fillStyle = 'rgb(84,86,92)'; ctx.beginPath(); tracePoly(ctx, b.top); ctx.fill();
+    if (D.segs) {
+      const g = D.segs;
+      ctx.strokeStyle = 'rgba(232,228,214,.75)'; ctx.lineWidth = .12 * UK; ctx.lineCap = 'butt'; ctx.beginPath();
+      for (let k = 0; k < g.length; k += 4) { ctx.moveTo(g[k] + zx, g[k + 1] + zy); ctx.lineTo(g[k + 2] + zx, g[k + 3] + zy); }
+      ctx.stroke(); ctx.lineCap = 'round';
+    }
+    if (D.cars) {
+      const v = D.cars, L = 2.3 * UK, W = .95 * UK;
+      for (let k = 0; k < v.length; k += 4) {
+        const x = v[k] + zx, y = v[k + 1] + zy, c = Math.cos(v[k + 2]), s = Math.sin(v[k + 2]);
+        ctx.fillStyle = CAR_STYLES[v[k + 3]];
+        ctx.beginPath();
+        ctx.moveTo(x - L * c + W * s, y - L * s - W * c); ctx.lineTo(x + L * c + W * s, y + L * s - W * c);
+        ctx.lineTo(x + L * c - W * s, y + L * s + W * c); ctx.lineTo(x - L * c - W * s, y - L * s + W * c); ctx.closePath();
+        ctx.fill(); ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1; ctx.stroke();
+      }
+    }
+    ctx.beginPath(); tracePoly(ctx, b.top); ctx.strokeStyle = 'rgb(176,176,170)'; ctx.lineWidth = .5 * UK; ctx.stroke();
+  }
+  // North lights across a big shed: glazed strips between the roof's ridges.
+  function drawSawtooth(ctx, b) {
+    const bands = b.saw;
+    if (!bands) return;
+    const zx = b.ux * b.rise, zy = b.uy * b.rise;
+    ctx.save(); ctx.translate(zx, zy);
+    ctx.fillStyle = b.night ? 'rgba(255,210,140,.85)' : 'rgba(176,196,206,.88)'; ctx.beginPath();
+    for (let k = 0; k < bands.length; k++) tracePoly(ctx, bands[k]);
+    ctx.fill(); ctx.strokeStyle = 'rgba(26,22,38,.55)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.restore();
+  }
+  // A church's steeple: a square tower at its front end, a spire, a cross.
+  function drawSteeple(ctx, b) {
+    const S = b.steeple;
+    if (!S) return;
+    const ux = b.ux, uy = b.uy, tx = S[0], ty = S[1], h = S[2], z0 = b.rise, z1 = S[3], z2 = S[4];
+    const dx = typeof LIGHT_DX === 'number' ? LIGHT_DX : .6, dy = typeof LIGHT_DY === 'number' ? LIGHT_DY : .8;
+    ctx.lineJoin = 'bevel'; ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.4;
+    // The tower's two faces the lean shows: its north or south, its west or east.
+    for (let fi = 0; fi < 2; fi++) {
+      const nx = fi ? (ux > 0 ? -1 : 1) : 0, ny = fi ? 0 : (uy > 0 ? -1 : 1);
+      const ax = fi ? tx + nx * h : tx - h, ay = fi ? ty - h : ty + ny * h, bx = fi ? tx + nx * h : tx + h, by = fi ? ty + h : ty + ny * h;
+      const lit = Math.max(0, -(nx * dx + ny * dy)) / 1.34536;
+      ctx.fillStyle = TOWER_STYLES[lit < .10 ? 0 : lit < .36 ? 1 : 2];
+      ctx.beginPath(); ctx.moveTo(ax + ux * z0, ay + uy * z0); ctx.lineTo(bx + ux * z0, by + uy * z0);
+      ctx.lineTo(bx + ux * z1, by + uy * z1); ctx.lineTo(ax + ux * z1, ay + uy * z1); ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+    // The belfry's louvres: a dark slot high on the face the lean shows.
+    const zb0 = z0 + (z1 - z0) * .62, zb1 = z0 + (z1 - z0) * .86, sw = h * .45, sy = uy > 0 ? ty - h : ty + h;
+    ctx.fillStyle = 'rgba(30,24,22,.75)'; ctx.beginPath();
+    ctx.moveTo(tx - sw + ux * zb0, sy + uy * zb0); ctx.lineTo(tx + sw + ux * zb0, sy + uy * zb0);
+    ctx.lineTo(tx + sw + ux * zb1, sy + uy * zb1); ctx.lineTo(tx - sw + ux * zb1, sy + uy * zb1); ctx.closePath(); ctx.fill();
+    // The spire: four faces up to the apex, the far ones first.
+    const apx = tx + ux * z2, apy = ty + uy * z2, nz = h / Math.hypot(h, z2 - z1), nh = Math.sqrt(1 - nz * nz);
+    for (let pass = 0; pass < 2; pass++) for (let fi = 0; fi < 4; fi++) {
+      const f = SPIRE_FACES[fi];
+      const front = f[0] * ux + f[1] * uy < 0;
+      if ((pass === 0) === front) continue;
+      const lit = Math.max(0, -(f[0] * nh * dx + f[1] * nh * dy) + nz * .9) / 1.34536;
+      ctx.fillStyle = SPIRE_STYLES[lit < .56 ? 0 : lit < .74 ? 1 : 2];
+      ctx.beginPath(); ctx.moveTo(tx + f[2] * h + ux * z1, ty + f[3] * h + uy * z1); ctx.lineTo(tx + f[4] * h + ux * z1, ty + f[5] * h + uy * z1);
+      ctx.lineTo(apx, apy); ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+    // The cross, gilt, with an ink edge so it reads against the sky of the street.
+    const cl = 2.2 * UK, cy0 = cl * .64, arm = .7 * UK;
+    for (let pass = 0; pass < 2; pass++) {
+      ctx.strokeStyle = pass ? 'rgb(236,204,108)' : CEL_INK; ctx.lineWidth = (pass ? .26 : .5) * UK; ctx.lineCap = 'butt'; ctx.beginPath();
+      ctx.moveTo(apx, apy); ctx.lineTo(apx + ux * cl, apy + uy * cl);
+      ctx.moveTo(apx + ux * cy0 - arm, apy + uy * cy0); ctx.lineTo(apx + ux * cy0 + arm, apy + uy * cy0);
+      ctx.stroke();
+    }
+    ctx.lineCap = 'round';
+  }
+  function steepleOf(sh) {
+    const o = sh.obb;
+    if (!o) return null;
+    const c = Math.cos(o[4]), s = Math.sin(o[4]), hw = o[2], hh = o[3];
+    const h = Math.max(1.6 * UK, Math.min(3.2 * UK, Math.min(hw, hh) * .38));
+    let sgn = 1;
+    if (sh.front >= 0 && sh.front < sh.n) {
+      const a = sh.front * 2, b2 = ((sh.front + 1) % sh.n) * 2, mx = (sh.poly[a] + sh.poly[b2]) / 2, my = (sh.poly[a + 1] + sh.poly[b2 + 1]) / 2;
+      sgn = (mx - o[0]) * c + (my - o[1]) * s >= 0 ? 1 : -1;
+    }
+    const off = Math.max(0, hw - h - .3 * UK) * sgn, z1 = sh.rise + Math.max(4 * UK, sh.rise * .55);
+    return [o[0] + c * off, o[1] + s * off, h, z1, z1 + Math.max(3.4 * h, 7 * UK)];
+  }
+  // Everything that sits on a roof once it is down.
+  function drawRoofExtras(ctx, b) {
+    if (b.deck) drawDeck(ctx, b);
+    if (b.saw) drawSawtooth(ctx, b);
+    drawBrandEdge(ctx, b);
+    if (b.biz && b.roof === 'flat') drawRoofSign(ctx, b);
+    if (b.steeple) drawSteeple(ctx, b);
+    if (b.pole) drawPoleSign(ctx, b);
+  }
+  // A hip roof: the gable's eaves, its ridge drawn in from both ends, so all
+  // four sides slope -- each shaded by the sun, the far ones hidden.
+  function drawHip(ctx, b, edge) {
+    const G = b.gable, e = G.e, r = G.r, ux = b.ux, uy = b.uy, z = b.rise, zr = z + G.pitch, P = G.proj;
+    for (let i = 0; i < 4; i++) { P[i * 2] = e[i * 2] + ux * z; P[i * 2 + 1] = e[i * 2 + 1] + uy * z; }
+    P[8] = r[0] + ux * zr; P[9] = r[1] + uy * zr; P[10] = r[2] + ux * zr; P[11] = r[3] + uy * zr;
+    const dx = typeof LIGHT_DX === 'number' ? LIGHT_DX : .6, dy = typeof LIGHT_DY === 'number' ? LIGHT_DY : .8;
+    const nz = G.hh / Math.hypot(G.hh, G.pitch * 4), nh = Math.sqrt(Math.max(0, 1 - nz * nz));
+    ctx.lineJoin = 'bevel';
+    // [horizontal normal, the face's points (indices into P), the eave pair and
+    // the ridge pair its shingle courses run between]
+    for (let f = 0; f < 4; f++) {
+      let nx, ny, pts, e0, e1, r0, r1;
+      if (f === 0) { nx = G.ay * nh; ny = -G.ax * nh; pts = HIP_F0; e0 = 0; e1 = 2; r0 = 8; r1 = 10; }
+      else if (f === 1) { nx = -G.ay * nh; ny = G.ax * nh; pts = HIP_F1; e0 = 4; e1 = 6; r0 = 10; r1 = 8; }
+      else if (f === 2) { nx = -G.ax * nh; ny = -G.ay * nh; pts = HIP_F2; e0 = 6; e1 = 0; r0 = 8; r1 = 8; }
+      else { nx = G.ax * nh; ny = G.ay * nh; pts = HIP_F3; e0 = 2; e1 = 4; r0 = 10; r1 = 10; }
+      if (nx * -ux + ny * -uy + nz <= 0) continue;
+      const diffuse = Math.max(0, -nx * dx - ny * dy + nz * .9) / 1.34536, band = diffuse < .56 ? 0 : diffuse < .74 ? 1 : 2;
+      ctx.fillStyle = b.roofStyles[band];
+      ctx.beginPath(); ctx.moveTo(P[pts[0]], P[pts[0] + 1]);
+      for (let q = 1; q < pts.length; q++) ctx.lineTo(P[pts[q]], P[pts[q] + 1]);
+      ctx.closePath(); ctx.fill();
+      if (DETAIL) {
+        const courses = Math.max(3, Math.min(14, Math.round(G.hh / (0.75 * UK))));
+        ctx.strokeStyle = b.shingleStyles[band]; ctx.lineWidth = Math.max(1, .12 * UK); ctx.beginPath();
+        for (let q = 1; q < courses; q++) {
+          const t = q / courses;
+          ctx.moveTo(P[e0] + (P[r0] - P[e0]) * t, P[e0 + 1] + (P[r0 + 1] - P[e0 + 1]) * t);
+          ctx.lineTo(P[e1] + (P[r1] - P[e1]) * t, P[e1 + 1] + (P[r1 + 1] - P[e1 + 1]) * t);
+        }
+        ctx.stroke();
+      }
+      ctx.beginPath(); ctx.moveTo(P[pts[0]], P[pts[0] + 1]);
+      for (let q = 1; q < pts.length; q++) ctx.lineTo(P[pts[q]], P[pts[q] + 1]);
+      ctx.closePath();
+      ctx.strokeStyle = edge ? 'rgba(26,22,38,.85)' : 'rgba(26,22,38,.6)'; ctx.lineWidth = edge ? 1.6 : 1.1; ctx.stroke();
+    }
+    if (r[0] !== r[2] || r[1] !== r[3]) { ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.8; ctx.beginPath(); ctx.moveTo(P[8], P[9]); ctx.lineTo(P[10], P[11]); ctx.stroke(); }
+    if (b.chimney >= 0) {
+      const f = b.chimney, h5 = .45 * UK, zc = zr + .4 * UK;
+      const x = r[0] + (r[2] - r[0]) * f - G.ay * G.hh * .3, y = r[1] + (r[3] - r[1]) * f + G.ax * G.hh * .3;
+      ctx.fillStyle = 'rgb(126,64,50)'; ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.rect(x - h5 + ux * zc, y - h5 + uy * zc, 2 * h5, 2 * h5); ctx.fill(); ctx.stroke();
+    }
+    stats.roofs++;
+  }
+  // The four slopes' corners, as offsets into the projected points: the long
+  // sides are trapezoids up to the ridge, the ends triangles up to its tips.
+  const HIP_F0 = [0, 2, 10, 8], HIP_F1 = [4, 6, 8, 10], HIP_F2 = [6, 0, 8], HIP_F3 = [2, 4, 10];
+
   // ---- Shells in the depth pass ------------------------------------------------------
   // Every shell whose footprint or leaned roof reaches the view, keyed for the
   // sort the way CityBuildings3D.depth() keys its blocks.
@@ -1681,7 +1974,7 @@ const CityDistrict = (() => {
   }
   function inViewNow(b) {
     shellLean(b);
-    const ux = b.ux, uy = b.uy, z = b.rise + (b.gable ? b.gable.pitch : 0) + (b.feature === 'clocktower' ? 24 * SK : 0);
+    const ux = b.ux, uy = b.uy, z = b.topZ;
     const ex0 = Math.min(b.x0, b.x0 + ux * z), ex1 = Math.max(b.x1, b.x1 + ux * z);
     const ey0 = Math.min(b.y0, b.y0 + uy * z), ey1 = Math.max(b.y1, b.y1 + uy * z);
     return !(ex1 < viewLeft - 8 || ex0 > viewRight + 8 || ey1 < viewTop - 8 || ey0 > viewBottom + 8);
@@ -1765,7 +2058,7 @@ const CityDistrict = (() => {
     // table only when one is new.
     let pat = b.pats[band];
     if (pat !== undefined) return pat;
-    const key = b.wallStyle[band] + (b.glass ? 'g' : '') + (b.night ? 'n' : '') + b.style[0];
+    const key = b.wallStyle[band] + (b.glass ? 'g' : '') + (b.night ? 'n' : '') + b.style[0] + (b.deck ? 'd' : '');
     pat = tiles.get(key);
     if (pat !== undefined) { b.pats[band] = pat; return pat; }
     pat = null;
@@ -1779,7 +2072,11 @@ const CityDistrict = (() => {
         const win = b.night ? [255, 196, 92] : b.winCol;
         const winStyle = b.night ? 'rgb(255,196,92)' : tone(win, [t[0] * 1.08, 1, 1, 1], k);
         const frame = tone(b.wall, [t[0] * .72, t[1], t[2], t[3]], k);
-        if (b.style === 'industrial') {
+        if (b.deck) {
+          // A car park's open storey: a dark slot between concrete spandrels.
+          q.fillStyle = 'rgba(22,22,26,.9)'; q.fillRect(0, 4, TILE, 8);
+          q.fillStyle = 'rgba(255,255,255,.12)'; q.fillRect(0, 12, TILE, 1);
+        } else if (b.style === 'industrial') {
           q.fillStyle = frame; q.fillRect(0, 2, TILE, 4); q.fillStyle = winStyle; q.fillRect(1, 3, TILE - 2, 2);
           q.fillStyle = 'rgba(0,0,0,.10)'; for (let x = 0; x < TILE; x += 3) q.fillRect(x, 6, 1, TILE - 6);
         } else if (b.glass) {
@@ -1938,7 +2235,11 @@ const CityDistrict = (() => {
   }
   const DASH_BULBS = [2, 3], DASH_NONE = [];
   function drawRoof(ctx, b, edge) {
-    if (b.gable) { drawGable(ctx, b, edge); return; }
+    if (b.gable) {
+      if (b.gable.hip) drawHip(ctx, b, edge); else drawGable(ctx, b, edge);
+      drawRoofExtras(ctx, b);
+      return;
+    }
     const t = b.top;
     if (edge) { ctx.lineJoin = 'bevel'; ctx.lineWidth = 1.3; ctx.strokeStyle = 'rgba(26,22,38,.78)'; ctx.beginPath(); tracePoly(ctx, t); ctx.stroke(); }
     ctx.fillStyle = b.roofStyle; ctx.beginPath(); tracePoly(ctx, t); ctx.fill();
@@ -1985,6 +2286,7 @@ const CityDistrict = (() => {
     if (b.boxes) drawBoxes(ctx, b);
     if (b.feature === 'clocktower') drawClockTower(ctx, b);
     else if (b.feature === 'grandstand') drawGrandstand(ctx, b);
+    drawRoofExtras(ctx, b);
   }
   // Plant rooms: a top and the two sides the lean shows.
   function drawBoxes(ctx, b) {

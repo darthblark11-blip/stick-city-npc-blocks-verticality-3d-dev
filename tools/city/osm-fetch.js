@@ -47,10 +47,27 @@ function overpassQuery(b) {
   node["name"]["amenity"];
   node["name"]["tourism"];
   node["name"]["historic"];
+  node["shop"];
+  node["brand"];
+  node["amenity"~"^(fuel|fast_food|restaurant|cafe|bar|pub|pharmacy|bank|place_of_worship|car_wash|car_rental|doctors|dentist|clinic|hospital|cinema|nightclub)$"];
+  node["office"]["name"];
+  node["craft"]["name"];
+  node["leisure"]["name"];
+  way["shop"];
+  way["brand"];
+  way["office"]["name"];
+  way["craft"]["name"];
   node["railway"="station"];
   node["public_transport"="station"];
 );
 out geom;`;
+}
+
+// A short fingerprint of a query, kept with the cache it fetched.
+function queryHash(q) {
+  let h = 2166136261;
+  for (let i = 0; i < q.length; i++) h = Math.imul(h ^ q.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(16);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -92,18 +109,22 @@ async function fetchOverpass(query, log, maxMinutes) {
 }
 
 async function loadOsm({ bbox, cacheFile, offline = false, refresh = false, log = () => {}, maxMinutes = 30 }) {
+  const query = overpassQuery(bbox), qhash = queryHash(query);
   if (!refresh && fs.existsSync(cacheFile)) {
     const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-    // A cache fetched for another box is another map: never bake it silently.
+    // A cache fetched for another box, or by another query, is another map:
+    // never bake it silently.
     const was = cached.fetched && cached.fetched.bbox;
-    const same = !was || ['minLat', 'maxLat', 'minLon', 'maxLon'].every((k) => Math.abs(was[k] - bbox[k]) < 1e-9);
-    if (same) { log(`osm: cache ${cacheFile}`); return cached; }
-    if (offline) throw new Error(`--offline, and the cache at ${cacheFile} was fetched for another bbox (${JSON.stringify(was)})`);
-    log(`osm: cache is for another bbox, fetching again`);
+    const sameBox = !was || ['minLat', 'maxLat', 'minLon', 'maxLon'].every((k) => Math.abs(was[k] - bbox[k]) < 1e-9);
+    const sameQuery = !cached.fetched || cached.fetched.q === qhash;
+    if (sameBox && sameQuery) { log(`osm: cache ${cacheFile}`); return cached; }
+    const why = sameBox ? 'by another query' : `for another bbox (${JSON.stringify(was)})`;
+    if (offline) throw new Error(`--offline, and the cache at ${cacheFile} was fetched ${why}`);
+    log(`osm: cache was fetched ${why}, fetching again`);
   }
   if (offline) throw new Error(`--offline and no cache at ${cacheFile}`);
-  const { json, url } = await fetchOverpass(overpassQuery(bbox), log, maxMinutes);
-  json.fetched = { from: url, at: new Date().toISOString(), bbox };
+  const { json, url } = await fetchOverpass(query, log, maxMinutes);
+  json.fetched = { from: url, at: new Date().toISOString(), bbox, q: qhash };
   fs.writeFileSync(cacheFile, JSON.stringify(json));
   log(`osm: ${json.elements.length} elements cached to ${cacheFile}`);
   return json;

@@ -20,6 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const G = require('./geometry.js');
 const { loadOsm } = require('./osm-fetch.js');
+const Brands = require('./brands.js');
 
 // ---- Configuration -----------------------------------------------------------
 // North past the 1000 block of Nicholson, and a few blocks west of it (the
@@ -323,6 +324,9 @@ async function main() {
     // axis; everything else is flat behind a parapet.
     const houseLike = b.style === 'residential' && (HOUSE.has(bt) || SMALL.has(bt) || bt === 'yes') && b.areaM2 < 320 && !b.canopy;
     b.roof = b.canopy ? 'canopy' : (b.hero && b.hero.roof) || ((houseLike || HISTORIC_B.has(bt)) && b.fill > 0.8 ? 'gable' : 'flat');
+    // Two houses in five on a near-rectangular plan take a hip roof instead,
+    // which is what most of the city's bungalows and foursquares wear.
+    if (b.roof === 'gable' && houseLike && !b.hero && hash01(b.osm, 'hip') < 0.4) b.roof = 'hip';
   }
   // Harrah's hotel tower: the building that holds the hotel's point, or the
   // biggest one beside it.
@@ -662,6 +666,163 @@ async function main() {
     b.front = best;
   }
 
+  // ---- Businesses, churches and the shapes that go with them -------------------------
+  // Every business the map names gets its off-brand version (tools/city/brands):
+  // a point inside a building or beside it, an area over a lot, or a building
+  // tagged as one. The asset keeps only the off-brand names.
+  const streetRoads = roads.filter((r) => !['footway', 'path', 'cycleway', 'steps', 'track', 'sidewalk', 'crossing', 'pedestrian'].includes(r.cls));
+  const nearRoads = (bb, pad) => streetRoads.filter((r) => {
+    const rb = r.bb || (r.bb = G.bbox(r.p));
+    return !(rb[0] > bb[2] + pad || rb[2] < bb[0] - pad || rb[1] > bb[3] + pad || rb[3] < bb[1] - pad);
+  });
+  const ringDist = (b, x, y) => {
+    if (G.pointInRing(x, y, b.ring)) return 0;
+    let d = Infinity;
+    const r = b.ring, n = r.length / 2;
+    for (let k = 0; k < n; k++) d = Math.min(d, G.segDist(x, y, r[k * 2], r[k * 2 + 1], r[((k + 1) % n) * 2], r[((k + 1) % n) * 2 + 1]));
+    return d;
+  };
+  const byOsm = new Map(buildings.map((b) => [b.osm, b]));
+  const give = (b, ob) => {
+    if (!b || !ob) return;
+    b.biz = b.biz || [];
+    if (!b.biz.some((x) => x.name === ob.name)) b.biz.push(ob);
+  };
+  const fuelSpots = [];
+  for (const e of els) {
+    const t = e.tags;
+    if (!t) continue;
+    const ob = Brands.offBrand(t, e.type[0] + e.id);
+    if (!ob) continue;
+    if (e.type === 'node') {
+      const q = project(e.lat, e.lon);
+      if (ob.kind === 'fuel') fuelSpots.push({ x: q[0], y: q[1], ob });
+      // The building it stands in; or, beside it, the nearest that is not a
+      // house (a filling station's point is usually out on its forecourt).
+      let best = null, bd = 25 * K;
+      for (const b of buildings) {
+        if (q[0] < b.bb[0] - bd || q[0] > b.bb[2] + bd || q[1] < b.bb[1] - bd || q[1] > b.bb[3] + bd) continue;
+        const d = ringDist(b, q[0], q[1]);
+        if (d > 0 && (b.style === 'residential' || HOUSE.has(b.tags.building))) continue;
+        if (d < bd || (d === 0 && best && b.areaM2 < best.areaM2)) { bd = d; best = b; }
+      }
+      give(best, ob);
+    } else if (t.building && t.building !== 'no') give(byOsm.get(e.type[0] + e.id), ob);
+    else for (const poly of polygonsOf(e)) {
+      const ring = G.orientPositive(poly.outer), c = G.centroid(ring);
+      if (ob.kind === 'fuel') fuelSpots.push({ x: c[0], y: c[1], ob });
+      const bb = G.bbox(ring);
+      for (const b of buildings) {
+        if (b.cx < bb[0] || b.cx > bb[2] || b.cy < bb[1] || b.cy > bb[3]) continue;
+        if (G.pointInRing(b.cx, b.cy, ring)) give(b, ob);
+      }
+    }
+  }
+  // A filling station: its canopies get its brand and pumps under them, and
+  // the small shop beside them its sign.
+  for (const f of fuelSpots) for (const b of buildings) {
+    if (Math.hypot(b.cx - f.x, b.cy - f.y) > 40 * K) continue;
+    if (b.canopy) { give(b, f.ob); b.pumps = true; }
+    else if (b.areaM2 < 450 && !b.biz && b.style !== 'residential' && !HOUSE.has(b.tags.building)) give(b, f.ob);
+  }
+  // Places of worship, before anything is invented for an empty storefront.
+  const worship = [];
+  for (const e of els) if (e.type === 'node' && e.tags && e.tags.amenity === 'place_of_worship') { const q = project(e.lat, e.lon); worship.push(q); }
+  for (const b of buildings) {
+    const t = b.tags;
+    if (!b.hero && (t.amenity === 'place_of_worship' || HISTORIC_B.has(t.building) || worship.some((q) => G.pointInRing(q[0], q[1], b.ring))) && b.areaM2 > 120) b.shape = 'steeple';
+  }
+  // A filling station with no canopy on the map gets one over its forecourt,
+  // where its point is, when that ground is clear of buildings and streets.
+  let synth = 0;
+  for (const f of fuelSpots) {
+    if (buildings.some((b) => b.canopy && Math.hypot(b.cx - f.x, b.cy - f.y) < 40 * K)) continue;
+    const rs = nearRoads([f.x - 40 * K, f.y - 40 * K, f.x + 40 * K, f.y + 40 * K], 0);
+    let ang = 0, bestD = Infinity;
+    for (const r of rs) for (let i = 0; i + 3 < r.p.length; i += 2) {
+      const d = G.segDist(f.x, f.y, r.p[i], r.p[i + 1], r.p[i + 2], r.p[i + 3]);
+      if (d < bestD) { bestD = d; ang = Math.atan2(r.p[i + 3] - r.p[i + 1], r.p[i + 2] - r.p[i]); }
+    }
+    const hw = 10 * K, hh = 4.5 * K, c = Math.cos(ang), s = Math.sin(ang);
+    let placed = null;
+    for (const shift of [0, 4, 8, 12, -4]) {
+      // Away from the street when the first spot is not clear.
+      const nx = -s, ny = c, sideSign = rs.length ? Math.sign(((f.x - rs[0].p[0]) * nx + (f.y - rs[0].p[1]) * ny) || 1) : 1;
+      const cx = f.x + nx * shift * K * sideSign, cy = f.y + ny * shift * K * sideSign;
+      const ring = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].flatMap(([u, v]) => [cx + u * c - v * s, cy + u * s + v * c]);
+      const pts = [];
+      for (let k = 0; k < 8; k += 2) pts.push([ring[k], ring[k + 1]]);
+      pts.push([cx, cy]);
+      const hitsBuilding = buildings.some((b) => pts.some(([x, y]) => x >= b.bb[0] && x <= b.bb[2] && y >= b.bb[1] && y <= b.bb[3] && G.pointInRing(x, y, b.ring)) ||
+        (b.bb[0] < Math.max(...pts.map((q) => q[0])) && b.bb[2] > Math.min(...pts.map((q) => q[0])) && b.bb[1] < Math.max(...pts.map((q) => q[1])) && b.bb[3] > Math.min(...pts.map((q) => q[1])) &&
+          (() => { for (let k = 0; k < b.ring.length; k += 2) if (G.pointInRing(b.ring[k], b.ring[k + 1], ring)) return true; return false; })()));
+      const hitsStreet = rs.some((r) => pts.some(([x, y]) => { for (let i = 0; i + 3 < r.p.length; i += 2) if (G.segDist(x, y, r.p[i], r.p[i + 1], r.p[i + 2], r.p[i + 3]) < r.w / 2 + 1.2 * K) return true; return false; }));
+      if (!hitsBuilding && !hitsStreet) { placed = { ring: G.orientPositive(ring), cx, cy }; break; }
+    }
+    if (!placed) continue;
+    const b = { osm: 'zfuel' + synth++, ring: placed.ring, inner: [], areaM2: 4 * hw * hh / (K * K), tags: { building: 'roof' }, name: '',
+      cx: placed.cx, cy: placed.cy, bb: G.bbox(placed.ring), obb: G.minAreaRect(placed.ring), fill: 1, convex: true,
+      style: 'industrial', storeys: 1, canopy: true, roof: 'canopy', rise: 17 * SK, pumps: true, synthetic: true };
+    give(b, f.ob);
+    buildings.push(b);
+  }
+  // Storefronts the map says nothing about: a commercial building on a street
+  // gets an invented business, three in five of them.
+  const INVENT = [['restaurant', .18], ['bar', .11], ['shop', .17], ['beauty', .1], ['convenience', .07], ['office', .1],
+    ['clothes', .06], ['cafe', .05], ['liquor', .04], ['phone', .03], ['bakery', .03], ['law', .03], ['insurance', .03]];
+  let invented = 0;
+  for (const b of buildings) {
+    if (b.biz || b.hero || b.canopy || b.shape === 'steeple' || HISTORIC_B.has(b.tags.building)) continue;
+    if (!(b.style === 'downtown_midrise' || b.style === 'historic_brick') || b.areaM2 < 60 || b.areaM2 > 3000 || b.storeys > 5) continue;
+    if (hash01(b.osm, 'invent') > 0.62) continue;
+    const pad = 12 * K, rs = nearRoads(b.bb, pad);
+    let onStreet = false;
+    for (const r of rs) { for (let i = 0; i + 3 < r.p.length && !onStreet; i += 2) {
+      const r0 = b.ring, n = r0.length / 2;
+      for (let k = 0; k < n && !onStreet; k++) if (G.segDist(r0[k * 2], r0[k * 2 + 1], r.p[i], r.p[i + 1], r.p[i + 2], r.p[i + 3]) - r.w / 2 < pad) onStreet = true;
+    } if (onStreet) break; }
+    if (!onStreet) continue;
+    let u = hash01(b.osm, 'kind'), kind = 'shop';
+    for (const [k, w] of INVENT) { if (u < w) { kind = k; break; } u -= w; }
+    give(b, Brands.inventBusiness(kind, b.osm)); invented++;
+  }
+  // A church carries a steeple; a multi-storey car park is a deck; a big shed
+  // is roofed in sawtooth lights.
+  for (const b of buildings) {
+    const t = b.tags;
+    if (b.hero || b.shape) continue;
+    if ((t.building === 'parking' || t.parking === 'multi-storey' || (t.amenity === 'parking' && t.building)) && b.roof === 'flat') b.shape = 'deck';
+    else if (b.style === 'industrial' && b.roof === 'flat' && b.areaM2 > 1500) b.shape = 'sawtooth';
+  }
+  // A business or a church faces its street: the long side nearest a road.
+  for (const b of buildings) {
+    if (b.hero || !(b.biz || b.shape === 'steeple')) continue;
+    const r = b.ring, n = r.length / 2, rs = nearRoads(b.bb, 40 * K);
+    let best = -1, bs = -Infinity;
+    for (let k = 0; k < n; k++) {
+      const ax = r[k * 2], ay = r[k * 2 + 1], bx = r[((k + 1) % n) * 2], by = r[((k + 1) % n) * 2 + 1];
+      const len = Math.hypot(bx - ax, by - ay);
+      if (len < 3 * K) continue;
+      const nx = (by - ay) / len, ny = -(bx - ax) / len, mx = (ax + bx) / 2 + nx * 4 * K, my = (ay + by) / 2 + ny * 4 * K;
+      let d = Infinity;
+      for (const q of rs) for (let i = 0; i + 3 < q.p.length; i += 2) d = Math.min(d, G.segDist(mx, my, q.p[i], q.p[i + 1], q.p[i + 2], q.p[i + 3]) - q.w / 2);
+      const score = len / (1 + Math.max(0, d) / K);
+      if (score > bs) { bs = score; best = k; }
+    }
+    b.front = best;
+  }
+  for (const b of buildings) {
+    const z = b.biz && b.biz[0];
+    if (!z || b.hero || (z.kind !== 'fuel' && z.kind !== 'fast_food')) continue;
+    const kin = buildings.filter((x) => x.biz && x.biz[0].name === z.name && Math.hypot(x.cx - b.cx, x.cy - b.cy) < 60 * K);
+    const shop = kin.filter((x) => !x.canopy).sort((a, c) => c.areaM2 - a.areaM2)[0] || kin.sort((a, c) => c.areaM2 - a.areaM2)[0];
+    if (shop === b) b.pole = true;
+  }
+  log(`businesses ${buildings.filter((b) => b.biz).length} (${buildings.filter((b) => b.biz && b.biz.some((x) => x.chain)).length} chains, ${invented} invented), ` +
+    `steeples ${buildings.filter((b) => b.shape === 'steeple').length}, decks ${buildings.filter((b) => b.shape === 'deck').length}, ` +
+    `sawtooth ${buildings.filter((b) => b.shape === 'sawtooth').length}, pumps ${buildings.filter((b) => b.pumps).length} (${synth} new canopies), ` +
+    `pole signs ${buildings.filter((b) => b.pole).length}, hip roofs ${buildings.filter((b) => b.roof === 'hip').length}`);
+
   // ---- Spawn: the street in front of the Rialto -------------------------------------
   const allSolids = pieces.concat(waterSolids, fenceSolids);
   const solidAt = (x, y, pad) => allSolids.some((q) => Math.abs(x - q.x) < q.w / 2 + pad && Math.abs(y - q.y) < q.h / 2 + pad);
@@ -692,8 +853,18 @@ async function main() {
   const outBuildings = buildings.map((b) => {
     const o = { p: intArr(b.ring), h: b.rise, lv: b.storeys, s: S[b.style] };
     if (!b.convex) o.cc = 1;
-    if (b.roof !== 'flat') o.rf = b.roof === 'gable' ? 1 : 2;
-    if (b.roof === 'gable') o.ax = r1(b.obb.angle * 100) / 100;
+    if (b.roof !== 'flat') o.rf = b.roof === 'gable' ? 1 : b.roof === 'hip' ? 3 : 2;
+    if (b.roof === 'gable' || b.roof === 'hip') o.ax = r1(b.obb.angle * 100) / 100;
+    if (b.biz) {
+      // The business on its sign: kind, off-brand name, board, accent, letters.
+      const z = b.biz[0];
+      o.bz = [Brands.KINDS.indexOf(z.kind), z.name, z.pal.m, z.pal.a, z.pal.t];
+      if (z.invented) o.bi = 1;
+      if (b.front >= 0 && !b.hero) o.fe = b.front;
+    }
+    if (b.shape) { o.ft = b.shape; if (b.shape === 'steeple' && b.front >= 0) o.fe = b.front; }
+    if (b.pumps) o.pp = 1;
+    if (b.pole) o.pl = 1;
     if (b.hero) {
       o.isHero = true; o.hero = b.hero.id;
       // A landmark of several buildings carries its feature on the biggest.
@@ -794,6 +965,7 @@ async function main() {
 
   const asset = {
     format: 'stick-city/city-district', version: 1, id: 'joliet-downtown', name: 'Downtown Joliet, IL',
+    bizKinds: Brands.KINDS,
     attribution: 'Map data (c) OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)',
     source: { bbox: BBOX, center: CENTER, fetched: osm.fetched || null, elements: osm.elements.length },
     units: { pixelsPerMeter: PIXELS_PER_METER, worldScale: WORLD_SCALE, unitsPerRealMeter: K, rotate90ccw: ROTATE_90_CCW,
