@@ -35,6 +35,9 @@ const CityDistrict = (() => {
   // ?citydetail=0 drops the small dressing (roof seams, vents, skylights,
   // shingles, house chimneys, shop floors): an A/B switch for slow devices.
   const DETAIL = !(typeof location !== 'undefined' && /[?&]citydetail=0\b/.test(location.search || ''));
+  // ?cityground=0 leaves the district's ground to the chunk bake alone (no
+  // live, textured ground pass).
+  const LIVE_GROUND = !(typeof location !== 'undefined' && /[?&]cityground=0\b/.test(location.search || ''));
   const URL = 'assets/city/joliet-downtown.json';
   let A = null, on = false, failed = null, loading = false;
   let shells = [], stamp = null, frameStamp = 0, visList = null, sortKey = null;
@@ -46,11 +49,12 @@ const CityDistrict = (() => {
   let grid = null, cells = null;
   // Per-frame counts (the last frame drawn) beside running totals.
   const stats = { frame: -1, shells: 0, visible: 0, drawn: 0, walls: 0, patterned: 0, roofs: 0, shadows: 0, shadowBuilds: 0,
-    heightDraws: 0, chunksBuilt: 0, groundBakes: 0 };
+    heightDraws: 0, chunksBuilt: 0, groundBakes: 0, ground: 0, groundAreas: 0, groundRoads: 0, groundCells: 0 };
   function frameStats() {
     const f = typeof frameCount === 'number' ? frameCount : 0;
     if (stats.frame === f) return;
     stats.frame = f; stats.visible = stats.drawn = stats.walls = stats.patterned = stats.roofs = stats.shadows = stats.heightDraws = 0;
+    stats.ground = stats.groundAreas = stats.groundRoads = stats.groundCells = 0;
   }
   const lean = [0, 0];
 
@@ -125,7 +129,15 @@ const CityDistrict = (() => {
       if (top > maxRise) maxRise = top;
     }
     LEAN_REACH = maxRise * 2.2 + 20;
-    detail = { on: DETAIL, unitsPerMeter: UK, seams: 0, vents: 0, skylights: 0, chimneys: 0, storefronts: 0 };
+    prepGround();
+    detail = { on: DETAIL, unitsPerMeter: UK, seams: 0, vents: 0, skylights: 0, chimneys: 0, storefronts: 0,
+      manholes: 0, drains: 0, patches: 0, cracks: 0, stains: 0, lawnPatches: 0 };
+    if (cellDecals) for (const d of cellDecals) {
+      if (!d) continue;
+      detail.manholes += d.mh ? d.mh.length / 3 : 0; detail.drains += d.dr ? d.dr.length / 4 : 0;
+      detail.patches += d.pa ? d.pa.length / 13 : 0; detail.cracks += d.cr ? d.cr.length / 10 : 0;
+      detail.stains += d.st ? d.st.length / 5 : 0; detail.lawnPatches += d.la ? d.la.length / 5 : 0;
+    }
     for (const b of shells) {
       const D = b.roofDetail;
       if (D) { detail.seams += D.seams ? D.seams.length / 4 : 0; detail.vents += D.vents ? D.vents.length / 3 : 0; detail.skylights += D.sky ? D.sky.length / 4 : 0; }
@@ -474,6 +486,843 @@ const CityDistrict = (() => {
       ctx.fillStyle = 'rgb(70,70,72)'; ctx.fill();
     }
     ctx.restore();
+  }
+
+  // ---- Live ground -------------------------------------------------------------------
+  // The chunk bake above is 3.125 world units a texel, and at the game's zoom on
+  // a phone each texel lands on about four screen pixels: every kerb and stripe
+  // comes out soft, and every surface is one flat colour. So while the district
+  // is in view its ground is drawn again each frame, over the bake, straight
+  // from the asset's vectors -- crisp at screen resolution -- with every surface
+  // filled from a world-anchored texture tile (asphalt aggregate, concrete,
+  // grass, gravel, pavers, dirt, water) and the wear laid once at load
+  // (patches, cracks, manholes, drains, oil, bald lawn). The bake stays
+  // underneath: the fallback (?cityground=0), and what the far zoom shows.
+  const R_STREET = 0, R_LANE = 1, R_FOOT = 2, R_CROSS = 3;
+  const M_STREET = 1 << R_STREET, M_PAVED = (1 << R_STREET) | (1 << R_LANE);
+  const LANES = new Set(['aisle', 'driveway', 'alley', 'service']);
+  const LAWNS = new Set(['park', 'grass', 'school', 'residential', 'cemetery']);
+  const TAU = Math.PI * 2, NO_DASH = [];
+  const KERB = 'rgb(192,192,186)', GUTTER = 'rgba(44,44,48,.6)', JOINT = 'rgba(66,66,70,.22)';
+  let gsA = null, gsR = null, gsW = null, gsD = null, gsL = null, gsB = null, gFrame = 0;
+  let glA = null, glR = null, glW = null, glD = null, glL = null, glB = null, glC = null;
+  let gnA = 0, gnR = 0, gnW = 0, gnD = 0, gnL = 0, gnB = 0, gnC = 0;
+  let rKind = null, rGroup = null, rFoot = null, rMarked = null, rWidths = [], edgeLines = null, railLines = null;
+  let areaLines = null, areaBands = null, areaInfield = null, fenceKind = -1;
+  let rBox = null, aBox = null, wBox = null, dBox = null, lBox = null;
+  const LR = [0, 0, 0, 0];
+  let cellDecals = null, groundTiles = null, groundFill = null, groundOriented = false;
+  let JOINT_DASH = NO_DASH, ZEBRA_DASH = NO_DASH, SLEEPER_DASH = NO_DASH, STEP_DASH = NO_DASH, CENTRE_DASH = NO_DASH;
+
+  function districtPal() {
+    return typeof BIOMES !== 'undefined' && BIOMES[1] ? BIOMES[1].pal : { road: [78, 81, 86], walk: [162, 166, 172], mark: [226, 208, 126] };
+  }
+  function segDistance(px, py, ax, ay, bx, by) {
+    const dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy;
+    let t = l > 0 ? ((px - ax) * dx + (py - ay) * dy) / l : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  }
+  function lineDistance(p, x, y) {
+    let d = Infinity;
+    for (let i = 0; i + 3 < p.length; i += 2) d = Math.min(d, segDistance(x, y, p[i], p[i + 1], p[i + 2], p[i + 3]));
+    return d;
+  }
+  function lineLength(p) {
+    let s = 0;
+    for (let i = 2; i < p.length; i += 2) s += Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]);
+    return s;
+  }
+  // The point and heading at arc length s along a polyline, into out[0..3].
+  function along(p, s, out) {
+    for (let i = 2; i < p.length; i += 2) {
+      const dx = p[i] - p[i - 2], dy = p[i + 1] - p[i - 1], l = Math.hypot(dx, dy);
+      if (s <= l || i + 2 >= p.length) {
+        const t = l > 0 ? Math.min(1, s / l) : 0;
+        out[0] = p[i - 2] + dx * t; out[1] = p[i - 1] + dy * t; out[2] = l > 0 ? dx / l : 1; out[3] = l > 0 ? dy / l : 0;
+        return out;
+      }
+      s -= l;
+    }
+    out[0] = p[0]; out[1] = p[1]; out[2] = 1; out[3] = 0;
+    return out;
+  }
+  // A polyline moved sideways by d (left of travel when d > 0), mitred, with
+  // the mitre capped so a sharp bend cannot throw the line across the street.
+  function offsetLine(p, d) {
+    const n = p.length / 2, out = new Float64Array(p.length);
+    for (let i = 0; i < n; i++) {
+      let nx = 0, ny = 0, k = 0, lx = 0, ly = 0;
+      if (i > 0) { const dx = p[i * 2] - p[i * 2 - 2], dy = p[i * 2 + 1] - p[i * 2 - 1], l = Math.hypot(dx, dy) || 1; nx -= dy / l; ny += dx / l; k++; lx = -dy / l; ly = dx / l; }
+      if (i < n - 1) { const dx = p[i * 2 + 2] - p[i * 2], dy = p[i * 2 + 3] - p[i * 2 + 1], l = Math.hypot(dx, dy) || 1; nx -= dy / l; ny += dx / l; k++; lx = -dy / l; ly = dx / l; }
+      const m = Math.hypot(nx, ny) || 1;
+      nx /= m; ny /= m;
+      const scale = k === 2 ? d / Math.max(0.5, nx * lx + ny * ly) : d;
+      out[i * 2] = p[i * 2] + nx * scale; out[i * 2 + 1] = p[i * 2 + 1] + ny * scale;
+    }
+    return out;
+  }
+  // Lines of direction (ax, ay), stepped along (nx, ny) from v0 to v1 about
+  // (cx, cy), each cut to the polygon once here (crossings paired even-odd).
+  function polyHatch(poly, cx, cy, ax, ay, nx, ny, v0, v1, step, out) {
+    const ts = [], n2 = poly.length, base = nx * cx + ny * cy;
+    for (let v = v0; v <= v1; v += step) {
+      const d = base + v;
+      ts.length = 0;
+      for (let i = 0, j = n2 - 2; i < n2; j = i, i += 2) {
+        const f1 = nx * poly[j] + ny * poly[j + 1] - d, f2 = nx * poly[i] + ny * poly[i + 1] - d;
+        if ((f1 > 0) === (f2 > 0)) continue;
+        const k = f1 / (f1 - f2), x = poly[j] + (poly[i] - poly[j]) * k, y = poly[j + 1] + (poly[i + 1] - poly[j + 1]) * k;
+        ts.push((x - cx) * ax + (y - cy) * ay);
+      }
+      ts.sort((a, b) => a - b);
+      const px = cx + v * nx, py = cy + v * ny;
+      for (let k = 0; k + 1 < ts.length; k += 2) out.push(px + ts[k] * ax, py + ts[k] * ay, px + ts[k + 1] * ax, py + ts[k + 1] * ay);
+    }
+    return out;
+  }
+  // The polygon's part on one side of a line (Sutherland-Hodgman, one plane).
+  function clipHalf(poly, nx, ny, d, sign) {
+    const out = [], n2 = poly.length;
+    for (let i = 0, j = n2 - 2; i < n2; j = i, i += 2) {
+      const fj = (nx * poly[j] + ny * poly[j + 1] - d) * sign, fi = (nx * poly[i] + ny * poly[i + 1] - d) * sign;
+      if (fi >= 0) {
+        if (fj < 0) { const k = fj / (fj - fi); out.push(poly[j] + (poly[i] - poly[j]) * k, poly[j + 1] + (poly[i + 1] - poly[j + 1]) * k); }
+        out.push(poly[i], poly[i + 1]);
+      } else if (fj >= 0) { const k = fj / (fj - fi); out.push(poly[j] + (poly[i] - poly[j]) * k, poly[j + 1] + (poly[i + 1] - poly[j + 1]) * k); }
+    }
+    return out;
+  }
+  // Alternate mowing bands across a pitch, each its own polygon.
+  function polyBands(poly, o, width) {
+    const c = Math.cos(o[4]), s = Math.sin(o[4]), base = c * o[0] + s * o[1], out = [];
+    for (let v = -o[2]; v < o[2]; v += 2 * width) {
+      const q = clipHalf(clipHalf(poly, c, s, base + v, 1), c, s, base + v + width, -1);
+      if (q.length >= 6) out.push(new Float64Array(q));
+    }
+    return out.length ? out : null;
+  }
+  // Does the segment pass through the open rectangle? (Liang-Barsky.)
+  function segHitsRect(x0, y0, x1, y1, L, T, R, B) {
+    if (Math.max(x0, x1) <= L || Math.min(x0, x1) >= R || Math.max(y0, y1) <= T || Math.min(y0, y1) >= B) return false;
+    let t0 = 0, t1 = 1;
+    const dx = x1 - x0, dy = y1 - y0;
+    if (dx === 0) { if (x0 <= L || x0 >= R) return false; }
+    else {
+      let a = (L - x0) / dx, b = (R - x0) / dx;
+      if (a > b) { const t = a; a = b; b = t; }
+      if (a > t0) t0 = a;
+      if (b < t1) t1 = b;
+      if (t0 >= t1) return false;
+    }
+    if (dy === 0) { if (y0 <= T || y0 >= B) return false; }
+    else {
+      let a = (T - y0) / dy, b = (B - y0) / dy;
+      if (a > b) { const t = a; a = b; b = t; }
+      if (a > t0) t0 = a;
+      if (b < t1) t1 = b;
+      if (t0 >= t1) return false;
+    }
+    return true;
+  }
+  // Whether a simple polygon holds the whole rectangle: its four corners are
+  // inside and no edge of the polygon passes through it.
+  function coversRect(p, L, T, R, B) {
+    if (!inRing(p, L, T) || !inRing(p, R, T) || !inRing(p, R, B) || !inRing(p, L, B)) return false;
+    for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) if (segHitsRect(p[j], p[j + 1], p[i], p[i + 1], L, T, R, B)) return false;
+    return true;
+  }
+  // A square of half-side r about (x, y), turned by (c, s), as a closed subpath.
+  function traceSquare(ctx, x, y, r, c, s) {
+    ctx.moveTo(x + (-r * c + r * s), y + (-r * s - r * c)); ctx.lineTo(x + (r * c + r * s), y + (r * s - r * c));
+    ctx.lineTo(x + (r * c - r * s), y + (r * s + r * c)); ctx.lineTo(x + (-r * c - r * s), y + (-r * s + r * c)); ctx.closePath();
+  }
+  function sortIds(list, n) {
+    for (let i = 1; i < n; i++) { const v = list[i]; let j = i - 1; while (j >= 0 && list[j] > v) { list[j + 1] = list[j]; j--; } list[j + 1] = v; }
+  }
+
+  function prepGround() {
+    const nA = A.areas.length, nR = A.roads.length, nW = A.water.length, nD = A.decks.length, nL = A.rails.length;
+    gsA = new Int32Array(nA); glA = new Int32Array(nA); gsR = new Int32Array(nR); glR = new Int32Array(nR);
+    gsW = new Int32Array(nW); glW = new Int32Array(nW); gsD = new Int32Array(nD); glD = new Int32Array(nD);
+    gsL = new Int32Array(nL); glL = new Int32Array(nL); gsB = new Int32Array(shells.length); glB = new Int32Array(shells.length);
+    glC = new Int32Array(grid.cols * grid.rows); gFrame = 0;
+    JOINT_DASH = [.07 * UK, 1.43 * UK]; ZEBRA_DASH = [.55 * UK, .55 * UK]; SLEEPER_DASH = [.26 * UK, .34 * UK];
+    STEP_DASH = [.05 * UK, .28 * UK]; CENTRE_DASH = [22 * SK, 18 * SK];
+    fenceKind = A.propKinds.indexOf('fence');
+    // World boxes, so a pass skips whatever its cells hold off the screen.
+    const box = (p, pad, out, k) => {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let q = 0; q < p.length; q += 2) { x0 = Math.min(x0, p[q]); x1 = Math.max(x1, p[q]); y0 = Math.min(y0, p[q + 1]); y1 = Math.max(y1, p[q + 1]); }
+      out[k] = x0 - pad; out[k + 1] = y0 - pad; out[k + 2] = x1 + pad; out[k + 3] = y1 + pad;
+    };
+    rBox = new Float32Array(nR * 4); aBox = new Float32Array(nA * 4); wBox = new Float32Array(nW * 4);
+    dBox = new Float32Array(nD * 4); lBox = new Float32Array(nL * 4);
+    for (let i = 0; i < nR; i++) box(A.roads[i].p, A.roads[i].w / 2 + 3 * UK, rBox, i * 4);
+    for (let i = 0; i < nA; i++) box(A.areas[i].p, 4, aBox, i * 4);
+    for (let i = 0; i < nW; i++) box(A.water[i].p, UK, wBox, i * 4);
+    for (let i = 0; i < nD; i++) box(A.decks[i].p, (A.decks[i].w || 0) / 2 + UK, dBox, i * 4);
+    for (let i = 0; i < nL; i++) box(A.rails[i].p, 2.5 * UK, lBox, i * 4);
+    // Road kinds, and widths in groups so each pass strokes a group at once.
+    rKind = new Uint8Array(nR); rGroup = new Uint8Array(nR); rFoot = new Uint8Array(nR); rMarked = new Uint8Array(nR);
+    const ws = [];
+    for (let i = 0; i < nR; i++) {
+      const r = A.roads[i], cls = A.roadClasses[r.c];
+      rKind[i] = cls === 'crossing' ? R_CROSS : FOOT.has(cls) ? R_FOOT : LANES.has(cls) ? R_LANE : R_STREET;
+      rFoot[i] = cls === 'steps' ? 2 : cls === 'track' ? 3 : cls === 'sidewalk' || cls === 'footway' || cls === 'pedestrian' ? 1 : 0;
+      rMarked[i] = rKind[i] === R_STREET && MARKED.has(cls) && r.w >= 10.5 * UK ? 1 : 0;
+      if (rKind[i] <= R_LANE && ws.indexOf(r.w) < 0) ws.push(r.w);
+    }
+    ws.sort((a, b) => a - b); rWidths = ws;
+    edgeLines = new Array(nR).fill(null);
+    for (let i = 0; i < nR; i++) {
+      if (rKind[i] <= R_LANE) rGroup[i] = ws.indexOf(A.roads[i].w);
+      if (rMarked[i]) { const r = A.roads[i], d = r.w / 2 - .5 * UK; edgeLines[i] = [offsetLine(r.p, d), offsetLine(r.p, -d)]; }
+    }
+    // The two rails of every working track, standard gauge.
+    railLines = new Array(nL).fill(null);
+    for (let i = 0; i < nL; i++) { const r = A.rails[i]; if (!r.k) railLines[i] = [offsetLine(r.p, .7175 * UK), offsetLine(r.p, -.7175 * UK)]; }
+    // Stall lines, slab joints and mowing bands, cut to their lots once.
+    areaLines = new Array(nA).fill(null); areaBands = new Array(nA).fill(null); areaInfield = new Uint8Array(nA);
+    for (let i = 0; i < nA; i++) {
+      const a = A.areas[i], kind = A.areaKinds[a.k], o = a.o;
+      if (!o) continue;
+      const c = Math.cos(o[4]), s = Math.sin(o[4]);
+      if (kind === 'parking') {
+        const segs = [];
+        if (a.t !== 2) polyHatch(a.p, o[0], o[1], -s, c, c, s, -o[2], o[2], Math.max(62, 2.6 * UK), segs);
+        else { const st = 46 * SK * .6; polyHatch(a.p, o[0], o[1], -s, c, c, s, -o[2], o[2], st, segs); polyHatch(a.p, o[0], o[1], c, s, -s, c, -o[3], o[3], st, segs); }
+        if (segs.length) areaLines[i] = { segs: new Float64Array(segs), style: a.t !== 2 ? 'rgba(232,228,214,.75)' : 'rgba(120,110,96,.45)',
+          width: a.t !== 2 ? 2.2 * Math.sqrt(SK) : 1.6 * Math.sqrt(SK) };
+      } else if (kind === 'platform') {
+        const segs = [], st = 40 * Math.max(1, SK * .6);
+        polyHatch(a.p, o[0], o[1], -s, c, c, s, -o[2], o[2], st, segs); polyHatch(a.p, o[0], o[1], c, s, -s, c, -o[3], o[3], st, segs);
+        if (segs.length) areaLines[i] = { segs: new Float64Array(segs), style: 'rgba(120,112,100,.35)', width: 1.4 * Math.sqrt(SK) };
+      } else if (kind === 'pitch' || kind === 'stadium') {
+        areaInfield[i] = a.sp && /baseball|softball/.test(a.sp) ? 1 : 0;
+        areaBands[i] = polyBands(a.p, o, 4.5 * UK);
+      }
+    }
+    cellDecals = DETAIL ? layDecals() : null;
+    groundTiles = makeGroundTiles();
+    groundFill = null;
+  }
+
+  // ---- Wear: laid once, bucketed by chunk ----------------------------------------------
+  function layDecals() {
+    const N = grid.cols * grid.rows, D = new Array(N).fill(null), Q = [0, 0, 0, 0];
+    const bucket = (x, y) => {
+      const i = Math.floor(x / A.chunk) - grid.cx0, j = Math.floor(y / A.chunk) - grid.cy0;
+      if (i < 0 || j < 0 || i >= grid.cols || j >= grid.rows) return null;
+      const k = j * grid.cols + i;
+      return D[k] || (D[k] = { mh: [], dr: [], pa: [], cr: [], st: [], la: [] });
+    };
+    // Is (x, y) on, or at the kerb of, another paved road than `self`?
+    const onOtherRoad = (self, x, y) => {
+      const c = cellAt(Math.floor(x / A.chunk), Math.floor(y / A.chunk));
+      if (!c || !c.r) return false;
+      for (let q = 0; q < c.r.length; q++) {
+        const id = c.r[q];
+        if (id === self || rKind[id] > R_LANE) continue;
+        if (lineDistance(A.roads[id].p, x, y) < A.roads[id].w / 2 + .6 * UK) return true;
+      }
+      return false;
+    };
+    for (let i = 0; i < A.roads.length; i++) {
+      const r = A.roads[i], kind = rKind[i];
+      if (kind > R_LANE || r.br) continue;
+      const p = r.p, hw = r.w / 2, total = lineLength(p);
+      if (total < 4 * UK) continue;
+      // Manholes down the lanes, every 45 m or so (70 m on service lanes).
+      const mh = (kind === R_STREET ? 45 : 70) * UK;
+      for (let s = mh * (.25 + .5 * hash(i, 601)), k = 0; s < total - UK; s += mh * (.75 + .5 * hash(i, 602 + k)), k++) {
+        along(p, s, Q);
+        const lat = r.w >= 8 * UK ? (hash(i, 650 + k) < .5 ? -1 : 1) * r.w * .25 : 0;
+        const x = Q[0] - Q[3] * lat, y = Q[1] + Q[2] * lat, b = bucket(x, y);
+        if (b) b.mh.push(x, y, .36 * UK);
+      }
+      // Storm drains at the kerb, both sides in turn, clear of the junctions.
+      if (kind === R_STREET) {
+        const dr = 38 * UK;
+        for (let s = dr * (.2 + .6 * hash(i, 701)), k = 0; s < total - 2 * UK; s += dr * (.8 + .4 * hash(i, 702 + k)), k++) {
+          along(p, s, Q);
+          const lat = (k & 1 ? 1 : -1) * (hw - .38 * UK), x = Q[0] - Q[3] * lat, y = Q[1] + Q[2] * lat;
+          if (onOtherRoad(i, x, y)) continue;
+          const b = bucket(x, y);
+          if (b) b.dr.push(x, y, Q[2], Q[3]);
+        }
+      }
+      // Patches: fresh tar (dark) or worn seal (light), each an uneven hexagon.
+      const pa = 55 * UK;
+      for (let s = pa * hash(i, 801), k = 0; s < total; s += pa * (.6 + .8 * hash(i, 802 + k)), k++) {
+        if (hash(i, 850 + k) > .6) continue;
+        along(p, s, Q);
+        const L = (.8 + 1.8 * hash(i, 900 + k)) * UK, W = Math.min(hw - .4 * UK, (.5 + 1.1 * hash(i, 950 + k)) * UK);
+        if (W < .3 * UK) continue;
+        const lat = (hash(i, 1000 + k) * 2 - 1) * Math.max(0, hw - W - .3 * UK);
+        const cx = Q[0] - Q[3] * lat, cy = Q[1] + Q[2] * lat, ux = Q[2], uy = Q[3], b = bucket(cx, cy);
+        if (!b) continue;
+        b.pa.push(hash(i, 1050 + k) < .62 ? 0 : 1);
+        for (let q = 0; q < 6; q++) {
+          const fu = q === 1 || q === 4 ? 0 : q === 0 || q === 5 ? -1 : 1, fv = q < 3 ? -1 : 1;
+          const ju = (.75 + .35 * hash(i * 7 + q, 1100 + k)) * fu * L, jv = (.75 + .35 * hash(i * 7 + q, 1150 + k)) * fv * W * (fu ? 1 : 1.12);
+          b.pa.push(cx + ux * ju - uy * jv, cy + uy * ju + ux * jv);
+        }
+      }
+      // Cracks: across the road or along it, kept inside the carriageway.
+      const cr = 30 * UK;
+      for (let s = cr * hash(i, 1201), k = 0; s < total; s += cr * (.6 + .8 * hash(i, 1202 + k)), k++) {
+        if (hash(i, 1250 + k) > .55) continue;
+        along(p, s, Q);
+        const ux = Q[2], uy = Q[3], across = hash(i, 1300 + k) < .5, lim = hw - .25 * UK;
+        if (lim <= 0) continue;
+        let lat = (hash(i, 1350 + k) * 2 - 1) * lim, x = Q[0] - uy * lat, y = Q[1] + ux * lat;
+        let ang = Math.atan2(uy, ux) + (across ? Math.PI / 2 : 0) + (hash(i, 1400 + k) - .5) * .7;
+        const step = (across ? Math.min(r.w * .8, (1.5 + 3 * hash(i, 1450 + k)) * UK) : (2 + 4 * hash(i, 1450 + k)) * UK) / 4;
+        const b = bucket(x, y);
+        if (!b) continue;
+        b.cr.push(x, y);
+        for (let q = 0; q < 4; q++) {
+          ang += (hash(i * 5 + q, 1500 + k) - .5) * .9;
+          x += Math.cos(ang) * step; y += Math.sin(ang) * step;
+          lat = (x - Q[0]) * -uy + (y - Q[1]) * ux;
+          if (Math.abs(lat) > lim) { const pull = Math.sign(lat) * lim - lat; x -= uy * pull; y += ux * pull; }
+          b.cr.push(x, y);
+        }
+      }
+    }
+    // Oil under the parked cars, and bald patches in the lawns.
+    for (let i = 0; i < A.areas.length; i++) {
+      const a = A.areas[i], kind = A.areaKinds[a.k], lot = kind === 'parking' && a.t !== 2, lawn = LAWNS.has(kind);
+      if (!lot && !lawn) continue;
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let q = 0; q < a.p.length; q += 2) { x0 = Math.min(x0, a.p[q]); x1 = Math.max(x1, a.p[q]); y0 = Math.min(y0, a.p[q + 1]); y1 = Math.max(y1, a.p[q + 1]); }
+      const m2 = Math.abs(ringArea(a.p)) / (UK * UK), want = lot ? Math.min(80, Math.floor(m2 / 45)) : Math.min(30, Math.floor(m2 / 700));
+      for (let k = 0, got = 0; k < want * 3 && got < want; k++) {
+        const x = x0 + (x1 - x0) * hash(i, 2000 + k), y = y0 + (y1 - y0) * hash(i, 2100 + k);
+        if (!inRing(a.p, x, y)) continue;
+        const b = bucket(x, y);
+        if (!b) continue;
+        got++;
+        if (lot) b.st.push(x, y, (.35 + .6 * hash(i, 2300 + k)) * UK, (.25 + .4 * hash(i, 2400 + k)) * UK, (a.o ? a.o[4] : 0) + (hash(i, 2200 + k) - .5) * .6);
+        else b.la.push(x, y, (.8 + 1.6 * hash(i, 2300 + k)) * UK, (.6 + 1.0 * hash(i, 2400 + k)) * UK, hash(i, 2200 + k) * Math.PI);
+      }
+    }
+    for (let k = 0; k < N; k++) {
+      const b = D[k];
+      if (!b) continue;
+      for (const key of ['mh', 'dr', 'pa', 'cr', 'st', 'la']) b[key] = b[key].length ? new Float64Array(b[key]) : null;
+    }
+    return D;
+  }
+
+  // ---- Texture tiles ---------------------------------------------------------------------
+  // One small canvas per surface, painted once from a seeded generator. A tile
+  // texel is a world unit, so a 256 tile repeats every 12.8 m at 20 units a
+  // metre; everything that crosses a tile edge is drawn again on the far side,
+  // so the repeat has no seam.
+  function mulberry(seed) {
+    let s = seed >>> 0;
+    return () => {
+      s = (s + 0x6D2B79F5) >>> 0;
+      let t = s;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const c255 = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  const mix = (c, k, t) => t ? [c255(c[0] * k + t[0]), c255(c[1] * k + t[1]), c255(c[2] * k + t[2])] : [c255(c[0] * k), c255(c[1] * k), c255(c[2] * k)];
+  function blotch(q, n, R, count, r0, r1, base, a0, a1) {
+    for (let i = 0; i < count; i++) {
+      const x = R() * n, y = R() * n, r = r0 + (r1 - r0) * R(), c = mix(base, R() < .5 ? 1.12 : .88), a = a0 + (a1 - a0) * R();
+      for (let ox = -n; ox <= n; ox += n) for (let oy = -n; oy <= n; oy += n) {
+        const px = x + ox, py = y + oy;
+        if (px + r < 0 || py + r < 0 || px - r > n || py - r > n) continue;
+        const g = q.createRadialGradient(px, py, 0, px, py, r);
+        g.addColorStop(0, rgb(c, a)); g.addColorStop(1, rgb(c, 0));
+        q.fillStyle = g; q.fillRect(px - r, py - r, 2 * r, 2 * r);
+      }
+    }
+  }
+  function speck(q, n, R, count, col, alpha, s0, s1) {
+    q.globalAlpha = alpha; q.fillStyle = rgb(col); q.beginPath();
+    for (let i = 0; i < count; i++) {
+      const s = s0 + Math.floor((s1 - s0 + 1) * R()), x = Math.floor(R() * n), y = Math.floor(R() * n);
+      q.rect(x, y, s, s);
+      if (x + s > n) q.rect(x - n, y, s, s);
+      if (y + s > n) q.rect(x, y - n, s, s);
+      if (x + s > n && y + s > n) q.rect(x - n, y - n, s, s);
+    }
+    q.fill(); q.globalAlpha = 1;
+  }
+  function strokes(q, n, R, count, col, alpha, l0, l1, ang0, spread) {
+    q.globalAlpha = alpha; q.strokeStyle = rgb(col); q.lineWidth = 1; q.lineCap = 'round'; q.beginPath();
+    for (let i = 0; i < count; i++) {
+      const x = R() * n, y = R() * n, a = ang0 + (R() - .5) * spread, l = l0 + (l1 - l0) * R();
+      const x2 = x + Math.cos(a) * l, y2 = y + Math.sin(a) * l;
+      for (let ox = -n; ox <= n; ox += n) for (let oy = -n; oy <= n; oy += n) {
+        if (Math.max(x, x2) + ox < 0 || Math.min(x, x2) + ox > n || Math.max(y, y2) + oy < 0 || Math.min(y, y2) + oy > n) continue;
+        q.moveTo(x + ox, y + oy); q.lineTo(x2 + ox, y2 + oy);
+      }
+    }
+    q.stroke(); q.globalAlpha = 1;
+  }
+  const TILE_PAINT = {
+    asphalt(q, n, R, c) {
+      q.fillStyle = rgb(c); q.fillRect(0, 0, n, n);
+      blotch(q, n, R, 18, 12, 44, c, .07, .14);
+      speck(q, n, R, n * n / 16, mix(c, 1.30), .45, 1, 1);
+      speck(q, n, R, n * n / 18, mix(c, .70), .50, 1, 1);
+      speck(q, n, R, n * n / 300, mix(c, 1.45), .40, 2, 2);
+    },
+    concrete(q, n, R, c) {
+      q.fillStyle = rgb(c); q.fillRect(0, 0, n, n);
+      blotch(q, n, R, 10, 10, 36, c, .05, .10);
+      speck(q, n, R, n * n / 12, mix(c, 1.10), .35, 1, 1);
+      speck(q, n, R, n * n / 12, mix(c, .88), .35, 1, 1);
+      speck(q, n, R, n * n / 500, mix(c, .66), .45, 1, 2);
+    },
+    grass(q, n, R, c) {
+      q.fillStyle = rgb(c); q.fillRect(0, 0, n, n);
+      blotch(q, n, R, 24, 14, 56, c, .12, .24);
+      strokes(q, n, R, n * n / 34, mix(c, .76), .55, 1.5, 3.5, 0, TAU);
+      strokes(q, n, R, n * n / 40, mix(c, 1.14, [6, 8, 0]), .5, 1.5, 3, 0, TAU);
+      speck(q, n, R, n * n / 160, mix(c, 1.32, [10, 12, 0]), .45, 1, 1);
+    },
+    lawn(q, n, R, c) {
+      TILE_PAINT.grass(q, n, R, c);
+      speck(q, n, R, n * n / 2600, [236, 232, 214], .8, 1, 2);
+      speck(q, n, R, n * n / 3400, [232, 204, 72], .8, 1, 2);
+    },
+    turf(q, n, R, c) {
+      q.fillStyle = rgb(c); q.fillRect(0, 0, n, n);
+      blotch(q, n, R, 10, 20, 60, c, .06, .12);
+      strokes(q, n, R, n * n / 24, mix(c, .84), .45, 1, 2.2, 0, TAU);
+      strokes(q, n, R, n * n / 30, mix(c, 1.12), .4, 1, 2, 0, TAU);
+    },
+    gravel(q, n, R, c) {
+      q.fillStyle = rgb(mix(c, .86)); q.fillRect(0, 0, n, n);
+      speck(q, n, R, n * n / 7, c, .9, 1, 2);
+      speck(q, n, R, n * n / 9, mix(c, 1.22), .8, 1, 2);
+      speck(q, n, R, n * n / 12, mix(c, .72), .8, 1, 2);
+      speck(q, n, R, n * n / 60, mix(c, 1.4), .6, 2, 3);
+    },
+    dirt(q, n, R, c) {
+      q.fillStyle = rgb(c); q.fillRect(0, 0, n, n);
+      blotch(q, n, R, 14, 10, 40, c, .10, .20);
+      speck(q, n, R, n * n / 14, mix(c, .82), .40, 1, 1);
+      speck(q, n, R, n * n / 16, mix(c, 1.14), .35, 1, 1);
+      speck(q, n, R, n * n / 220, mix(c, .66), .6, 2, 2);
+    },
+    // Running-bond concrete pavers, 0.6 m by 0.3 m: four across, eight rows.
+    pavers(q, n, R, c) {
+      const bw = n / 4, bh = n / 8;
+      q.fillStyle = rgb(mix(c, .78)); q.fillRect(0, 0, n, n);
+      for (let row = 0; row < 8; row++) {
+        const tones = [R(), R(), R(), R()];
+        for (let col = -1; col <= 4; col++) {
+          const x = col * bw + (row & 1 ? bw / 2 : 0);
+          q.fillStyle = rgb(mix(c, .92 + .14 * tones[(col + 4) % 4])); q.fillRect(x + 1, row * bh + 1, bw - 1, bh - 1);
+        }
+      }
+      speck(q, n, R, n * n / 14, mix(c, .86), .25, 1, 1);
+    },
+    water(q, n, R, c) {
+      q.fillStyle = rgb(c); q.fillRect(0, 0, n, n);
+      blotch(q, n, R, 14, 24, 70, c, .08, .16);
+      strokes(q, n, R, n * n / 300, mix(c, 1.45), .22, 5, 14, 0, .5);
+      strokes(q, n, R, n * n / 500, mix(c, .78), .25, 6, 16, 0, .4);
+    },
+  };
+  function groundMaterials() {
+    const pal = districtPal(), pv = 8 * Math.max(4, Math.round(.3 * UK));
+    return {
+      base: ['grass', GROUND.base, 256], residential: ['lawn', GROUND.residential, 256], grass: ['grass', GROUND.grass, 256],
+      school: ['grass', GROUND.school, 256], park: ['lawn', GROUND.park, 256], cemetery: ['grass', GROUND.cemetery, 256],
+      pitch: ['turf', GROUND.pitch, 128], stadium: ['turf', GROUND.stadium, 128],
+      commercial: ['concrete', GROUND.commercial, 128], industrial: ['concrete', GROUND.industrial, 128],
+      platform: ['concrete', GROUND.platform, 128], railway: ['gravel', GROUND.railway, 128],
+      brownfield: ['dirt', GROUND.brownfield, 128], playground: ['dirt', GROUND.playground, 128],
+      parking: ['asphalt', GROUND.parking, 256], plaza: ['pavers', GROUND.plaza, pv],
+      road: ['asphalt', pal.road, 256], walk: ['concrete', pal.walk, 128], foot: ['concrete', [196, 192, 180], 128],
+      steps: ['concrete', [170, 166, 156], 128], track: ['dirt', [150, 136, 110], 128], deck: ['concrete', [140, 140, 136], 128],
+      ballast: ['gravel', [132, 124, 114], 128], ballastK: ['gravel', [128, 118, 104], 128], water: ['water', [66, 112, 140], 256],
+    };
+  }
+  function makeGroundTiles() {
+    try {
+      if (typeof document === 'undefined' || !document || typeof document.createElement !== 'function') return null;
+      const M = groundMaterials(), T = {};
+      for (const k in M) {
+        const cv = document.createElement('canvas'), n = M[k][2];
+        cv.width = n; cv.height = n;
+        const q = cv.getContext ? cv.getContext('2d') : null;
+        // A test stand-in hands back something that is not a real 2D context:
+        // flat colours throughout, then.
+        if (!q || typeof q !== 'object' || typeof q.fillRect !== 'function' || typeof q.createRadialGradient !== 'function') return null;
+        let seed = 7;
+        for (let i = 0; i < k.length; i++) seed = Math.imul(seed ^ k.charCodeAt(i), 0x01000193);
+        TILE_PAINT[M[k][0]](q, n, mulberry(seed), M[k][1]);
+        T[k] = cv;
+      }
+      return T;
+    } catch (e) { return null; }
+  }
+  // Fill styles for every surface: a pattern where a tile was made, else its colour.
+  function groundPatterns(ctx) {
+    if (groundFill) return groundFill;
+    const M = groundMaterials(), F = {};
+    for (const k in M) {
+      let pat = null;
+      if (groundTiles && groundTiles[k]) { try { pat = ctx.createPattern(groundTiles[k], 'repeat'); } catch (e) { pat = null; } }
+      F[k] = pat || rgb(M[k][1]);
+    }
+    groundOriented = typeof F.plaza === 'object' && !!F.plaza && typeof F.plaza.setTransform === 'function';
+    F.mark = rgb(districtPal().mark);
+    groundFill = F;
+    return F;
+  }
+
+  // ---- The live pass --------------------------------------------------------------------
+  const boxHit = (bx, k, L, T, R, B) => !(bx[k] > R || bx[k + 2] < L || bx[k + 1] > B || bx[k + 3] < T);
+  function gatherGround(L, T, R, B) {
+    if (++gFrame > 2e9) { gFrame = 1; gsA.fill(0); gsR.fill(0); gsW.fill(0); gsD.fill(0); gsL.fill(0); gsB.fill(0); }
+    const f = gFrame, ch = A.chunk;
+    gnA = gnR = gnW = gnD = gnL = gnB = gnC = 0;
+    const c0 = Math.max(0, Math.floor(L / ch) - grid.cx0), c1 = Math.min(grid.cols - 1, Math.floor(R / ch) - grid.cx0);
+    const r0 = Math.max(0, Math.floor(T / ch) - grid.cy0), r1 = Math.min(grid.rows - 1, Math.floor(B / ch) - grid.cy0);
+    for (let j = r0; j <= r1; j++) for (let i = c0; i <= c1; i++) {
+      const k = j * grid.cols + i, c = cells[k];
+      if (!c) continue;
+      glC[gnC++] = k;
+      let v;
+      if ((v = c.a)) for (let q = 0; q < v.length; q++) { const id = v[q]; if (gsA[id] !== f) { gsA[id] = f; if (boxHit(aBox, id * 4, L, T, R, B)) glA[gnA++] = id; } }
+      if ((v = c.r)) for (let q = 0; q < v.length; q++) { const id = v[q]; if (gsR[id] !== f) { gsR[id] = f; if (boxHit(rBox, id * 4, L, T, R, B)) glR[gnR++] = id; } }
+      if ((v = c.w)) for (let q = 0; q < v.length; q++) { const id = v[q]; if (gsW[id] !== f) { gsW[id] = f; if (boxHit(wBox, id * 4, L, T, R, B)) glW[gnW++] = id; } }
+      if ((v = c.d)) for (let q = 0; q < v.length; q++) { const id = v[q]; if (gsD[id] !== f) { gsD[id] = f; if (boxHit(dBox, id * 4, L, T, R, B)) glD[gnD++] = id; } }
+      if ((v = c.l)) for (let q = 0; q < v.length; q++) { const id = v[q]; if (gsL[id] !== f) { gsL[id] = f; if (boxHit(lBox, id * 4, L, T, R, B)) glL[gnL++] = id; } }
+      if ((v = c.b)) for (let q = 0; q < v.length; q++) {
+        const id = v[q];
+        if (gsB[id] !== f) { gsB[id] = f; const b = shells[id]; if (!(b.x0 > R || b.x1 < L || b.y0 > B || b.y1 < T)) glB[gnB++] = id; }
+      }
+    }
+    // Land use overlaps (a park inside a neighbourhood): keep the asset's order.
+    sortIds(glA, gnA);
+  }
+  // One path of every gathered road whose kind is in `mask` and width in group g.
+  function pathRoads(ctx, mask, g) {
+    let any = false;
+    ctx.beginPath();
+    for (let i = 0; i < gnR; i++) {
+      const id = glR[i];
+      if (!((1 << rKind[id]) & mask) || rGroup[id] !== g) continue;
+      traceLine(ctx, A.roads[id].p); any = true;
+    }
+    return any;
+  }
+  function drawLand(ctx, F, L, T, R, B) {
+    // Land use stacks (a ballpark in a park in a neighbourhood). Where one area
+    // holds the whole view, the lawn and everything under it are never seen.
+    let first = 0;
+    for (let i = gnA - 1; i >= 0; i--) if (coversRect(A.areas[glA[i]].p, L, T, R, B)) { first = i; break; }
+    if (first === 0 && !(gnA && coversRect(A.areas[glA[0]].p, L, T, R, B))) { ctx.fillStyle = F.base; ctx.fillRect(L, T, R - L, B - T); }
+    for (let i = first; i < gnA; i++) {
+      const id = glA[i], a = A.areas[id], kind = A.areaKinds[a.k];
+      const fill = F[kind] || F.base;
+      if (kind === 'plaza' && groundOriented && a.o) {
+        const c = Math.cos(a.o[4]), s = Math.sin(a.o[4]);
+        patM.a = c; patM.b = s; patM.c = -s; patM.d = c; patM.e = a.o[0]; patM.f = a.o[1];
+        fill.setTransform(patM);
+      }
+      ctx.fillStyle = fill; ctx.beginPath(); tracePoly(ctx, a.p); ctx.fill();
+      const bands = areaBands[id];
+      if (bands) {
+        ctx.fillStyle = 'rgba(255,255,255,.07)'; ctx.beginPath();
+        for (let k = 0; k < bands.length; k++) tracePoly(ctx, bands[k]);
+        ctx.fill();
+      }
+      const h = areaLines[id];
+      if (h) {
+        const g = h.segs;
+        ctx.strokeStyle = h.style; ctx.lineWidth = h.width; ctx.lineCap = 'butt'; ctx.beginPath();
+        for (let k = 0; k < g.length; k += 4) { ctx.moveTo(g[k], g[k + 1]); ctx.lineTo(g[k + 2], g[k + 3]); }
+        ctx.stroke(); ctx.lineCap = 'round';
+      }
+      if (kind === 'parking') {
+        ctx.strokeStyle = 'rgba(54,56,60,.9)'; ctx.lineWidth = 4; ctx.beginPath(); tracePoly(ctx, a.p); ctx.stroke();
+      } else if (kind === 'pitch' || kind === 'stadium') {
+        if (areaInfield[id]) {
+          // The infield: a dirt diamond, its grass, and the bases -- laid in
+          // world space, so the textures run on from the field round it.
+          const o = a.o, r = Math.min(o[2], o[3]) * 0.42, bs = 4 * Math.sqrt(SK), t = o[4] + Math.PI / 4, c = Math.cos(t), s = Math.sin(t);
+          ctx.fillStyle = F.playground; ctx.beginPath(); traceSquare(ctx, o[0], o[1], r, c, s); ctx.fill();
+          ctx.fillStyle = F.pitch; ctx.beginPath(); traceSquare(ctx, o[0], o[1], r * .72, c, s); ctx.fill();
+          ctx.fillStyle = '#f2f0ea'; ctx.beginPath();
+          for (let q = 0; q < 4; q++) {
+            const u = q === 0 || q === 3 ? -r : r, v = q < 2 ? -r : r;
+            traceSquare(ctx, o[0] + u * c - v * s, o[1] + u * s + v * c, bs, c, s);
+          }
+          ctx.fill();
+        } else {
+          ctx.strokeStyle = 'rgba(244,244,236,.8)'; ctx.lineWidth = 3; ctx.beginPath(); tracePoly(ctx, a.p); ctx.stroke();
+        }
+      }
+    }
+    if (!cellDecals) return;
+    // Bald lawn, then oil in the lots: under everything that follows.
+    let any = false;
+    ctx.beginPath();
+    for (let ci = 0; ci < gnC; ci++) {
+      const d = cellDecals[glC[ci]], v = d && d.la;
+      if (!v) continue;
+      for (let k = 0; k < v.length; k += 5) {
+        ctx.moveTo(v[k] + v[k + 2] * Math.cos(v[k + 4]), v[k + 1] + v[k + 2] * Math.sin(v[k + 4]));
+        ctx.ellipse(v[k], v[k + 1], v[k + 2], v[k + 3], v[k + 4], 0, TAU); any = true;
+      }
+    }
+    if (any) { ctx.fillStyle = 'rgba(138,120,84,.26)'; ctx.fill(); }
+    any = false; ctx.beginPath();
+    for (let ci = 0; ci < gnC; ci++) {
+      const d = cellDecals[glC[ci]], v = d && d.st;
+      if (!v) continue;
+      for (let k = 0; k < v.length; k += 5) {
+        ctx.moveTo(v[k] + v[k + 2] * Math.cos(v[k + 4]), v[k + 1] + v[k + 2] * Math.sin(v[k + 4]));
+        ctx.ellipse(v[k], v[k + 1], v[k + 2], v[k + 3], v[k + 4], 0, TAU); any = true;
+      }
+    }
+    if (any) { ctx.fillStyle = 'rgba(26,26,30,.16)'; ctx.fill(); }
+  }
+  function drawWaterLive(ctx, F) {
+    if (gnW) {
+      ctx.beginPath();
+      for (let i = 0; i < gnW; i++) {
+        const w = A.water[glW[i]];
+        tracePoly(ctx, w.p);
+        if (w.i) for (let k = 0; k < w.i.length; k++) tracePoly(ctx, w.i[k]);
+      }
+      if (groundOriented && typeof F.water === 'object') {
+        // The current: the surface drifts downstream (south, +x) at a walk.
+        const t = (typeof millis === 'function' ? +millis() || 0 : 0) / 1000;
+        patM.a = 1; patM.b = 0; patM.c = 0; patM.d = 1; patM.e = (t * .3 * UK) % 256; patM.f = 0;
+        F.water.setTransform(patM);
+      }
+      ctx.fillStyle = F.water; ctx.fill('evenodd');
+      ctx.strokeStyle = 'rgb(150,148,138)'; ctx.lineWidth = 1.3 * UK; ctx.stroke();
+      ctx.strokeStyle = 'rgba(40,66,84,.8)'; ctx.lineWidth = 0.4 * UK; ctx.stroke();
+    }
+    for (let i = 0; i < gnD; i++) {
+      const d = A.decks[glD[i]];
+      ctx.beginPath();
+      if (d.k === 3) { tracePoly(ctx, d.p); ctx.fillStyle = F.deck; ctx.fill(); ctx.strokeStyle = 'rgb(58,58,62)'; ctx.lineWidth = 5; ctx.stroke(); }
+      else {
+        traceLine(ctx, d.p); ctx.strokeStyle = 'rgb(58,58,62)'; ctx.lineWidth = d.w + 0.8 * UK; ctx.stroke();
+        ctx.strokeStyle = F.deck; ctx.lineWidth = d.w; ctx.stroke();
+      }
+    }
+  }
+  function drawRoadsLive(ctx, F) {
+    const nG = rWidths.length;
+    // Sidewalks along the streets, and their slab joints every 1.5 m.
+    for (let g = 0; g < nG; g++) {
+      if (!pathRoads(ctx, M_STREET, g)) continue;
+      ctx.strokeStyle = F.walk; ctx.lineWidth = rWidths[g] + 5 * UK; ctx.stroke();
+      ctx.lineCap = 'butt'; ctx.setLineDash(JOINT_DASH); ctx.strokeStyle = JOINT; ctx.stroke();
+      ctx.setLineDash(NO_DASH); ctx.lineCap = 'round';
+    }
+    // Foot ways, under the streets as the bake has them.
+    for (let i = 0; i < gnR; i++) {
+      const id = glR[i];
+      if (rKind[id] !== R_FOOT) continue;
+      const r = A.roads[id], ft = rFoot[id];
+      ctx.strokeStyle = ft === 2 ? F.steps : ft === 3 ? F.track : F.foot; ctx.lineWidth = Math.max(12, r.w);
+      ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
+      if (ft === 1 || ft === 2) {
+        ctx.lineCap = 'butt'; ctx.setLineDash(ft === 2 ? STEP_DASH : JOINT_DASH);
+        ctx.strokeStyle = ft === 2 ? 'rgba(60,58,54,.45)' : JOINT; ctx.stroke();
+        ctx.setLineDash(NO_DASH); ctx.lineCap = 'round';
+      }
+    }
+    // The kerb: once the asphalt is down, a light kerb top and a dark gutter
+    // line are left along each edge.
+    for (let g = 0; g < nG; g++) {
+      if (!pathRoads(ctx, M_STREET, g)) continue;
+      ctx.strokeStyle = KERB; ctx.lineWidth = rWidths[g] + .6 * UK; ctx.stroke();
+      ctx.strokeStyle = GUTTER; ctx.lineWidth = rWidths[g] + .16 * UK; ctx.stroke();
+    }
+    ctx.strokeStyle = F.road;
+    for (let g = 0; g < nG; g++) {
+      if (!pathRoads(ctx, M_PAVED, g)) continue;
+      ctx.lineWidth = rWidths[g]; ctx.stroke();
+    }
+    if (cellDecals) drawRoadWear(ctx);
+    // Paint: the centre dashes, the lane edges, and the crosswalks.
+    let any = false;
+    ctx.beginPath();
+    for (let i = 0; i < gnR; i++) { const id = glR[i]; if (rMarked[id]) { traceLine(ctx, A.roads[id].p); any = true; } }
+    if (any) { ctx.strokeStyle = F.mark; ctx.lineWidth = 3 * Math.sqrt(SK); ctx.setLineDash(CENTRE_DASH); ctx.stroke(); ctx.setLineDash(NO_DASH); }
+    any = false; ctx.beginPath();
+    for (let i = 0; i < gnR; i++) { const e = edgeLines[glR[i]]; if (e) { traceLine(ctx, e[0]); traceLine(ctx, e[1]); any = true; } }
+    if (any) { ctx.strokeStyle = 'rgba(236,236,228,.7)'; ctx.lineWidth = .12 * UK; ctx.stroke(); }
+    ctx.lineCap = 'butt'; ctx.setLineDash(ZEBRA_DASH); ctx.strokeStyle = 'rgba(238,238,230,.9)';
+    for (let i = 0; i < gnR; i++) {
+      const id = glR[i];
+      if (rKind[id] !== R_CROSS) continue;
+      ctx.lineWidth = A.roads[id].w; ctx.beginPath(); traceLine(ctx, A.roads[id].p); ctx.stroke();
+    }
+    ctx.setLineDash(NO_DASH); ctx.lineCap = 'round';
+    if (cellDecals) drawRoadIron(ctx);
+  }
+  // Patches and cracks in the asphalt.
+  function drawRoadWear(ctx) {
+    for (let tone = 0; tone < 2; tone++) {
+      let any = false;
+      ctx.beginPath();
+      for (let ci = 0; ci < gnC; ci++) {
+        const d = cellDecals[glC[ci]], v = d && d.pa;
+        if (!v) continue;
+        for (let k = 0; k < v.length; k += 13) {
+          if (v[k] !== tone) continue;
+          ctx.moveTo(v[k + 1], v[k + 2]);
+          for (let q = 3; q < 13; q += 2) ctx.lineTo(v[k + q], v[k + q + 1]);
+          ctx.closePath(); any = true;
+        }
+      }
+      if (any) { ctx.fillStyle = tone ? 'rgba(170,170,166,.15)' : 'rgba(34,36,40,.36)'; ctx.fill(); }
+    }
+    let any = false;
+    ctx.beginPath();
+    for (let ci = 0; ci < gnC; ci++) {
+      const d = cellDecals[glC[ci]], v = d && d.cr;
+      if (!v) continue;
+      for (let k = 0; k < v.length; k += 10) {
+        ctx.moveTo(v[k], v[k + 1]);
+        for (let q = 2; q < 10; q += 2) ctx.lineTo(v[k + q], v[k + q + 1]);
+        any = true;
+      }
+    }
+    if (any) { ctx.strokeStyle = 'rgba(28,28,32,.5)'; ctx.lineWidth = Math.max(1, .07 * UK); ctx.stroke(); }
+  }
+  // Manhole covers and kerb drains.
+  function drawRoadIron(ctx) {
+    let any = false;
+    ctx.beginPath();
+    for (let ci = 0; ci < gnC; ci++) {
+      const d = cellDecals[glC[ci]], v = d && d.mh;
+      if (!v) continue;
+      for (let k = 0; k < v.length; k += 3) { ctx.moveTo(v[k] + v[k + 2], v[k + 1]); ctx.arc(v[k], v[k + 1], v[k + 2], 0, TAU); any = true; }
+    }
+    if (any) {
+      ctx.fillStyle = 'rgb(62,62,66)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(146,146,144,.75)'; ctx.lineWidth = .07 * UK; ctx.stroke();
+      ctx.beginPath();
+      for (let ci = 0; ci < gnC; ci++) {
+        const d = cellDecals[glC[ci]], v = d && d.mh;
+        if (!v) continue;
+        for (let k = 0; k < v.length; k += 3) { const r = v[k + 2] * .58; ctx.moveTo(v[k] + r, v[k + 1]); ctx.arc(v[k], v[k + 1], r, 0, TAU); }
+      }
+      ctx.strokeStyle = 'rgba(30,30,34,.5)'; ctx.lineWidth = .05 * UK; ctx.stroke();
+    }
+    any = false; ctx.beginPath();
+    const hl = .45 * UK, hw = .22 * UK;
+    for (let ci = 0; ci < gnC; ci++) {
+      const d = cellDecals[glC[ci]], v = d && d.dr;
+      if (!v) continue;
+      for (let k = 0; k < v.length; k += 4) {
+        const x = v[k], y = v[k + 1], ux = v[k + 2], uy = v[k + 3];
+        ctx.moveTo(x - ux * hl + uy * hw, y - uy * hl - ux * hw); ctx.lineTo(x + ux * hl + uy * hw, y + uy * hl - ux * hw);
+        ctx.lineTo(x + ux * hl - uy * hw, y + uy * hl + ux * hw); ctx.lineTo(x - ux * hl - uy * hw, y - uy * hl + ux * hw); ctx.closePath();
+        any = true;
+      }
+    }
+    if (any) {
+      ctx.fillStyle = 'rgb(38,38,42)'; ctx.fill();
+      ctx.beginPath();
+      for (let ci = 0; ci < gnC; ci++) {
+        const d = cellDecals[glC[ci]], v = d && d.dr;
+        if (!v) continue;
+        for (let k = 0; k < v.length; k += 4) {
+          const x = v[k], y = v[k + 1], ux = v[k + 2], uy = v[k + 3];
+          for (let b = -2; b <= 2; b++) {
+            const t = b * hl * .36;
+            ctx.moveTo(x + ux * t + uy * hw * .7, y + uy * t - ux * hw * .7); ctx.lineTo(x + ux * t - uy * hw * .7, y + uy * t + ux * hw * .7);
+          }
+        }
+      }
+      ctx.strokeStyle = 'rgba(128,128,126,.7)'; ctx.lineWidth = .05 * UK; ctx.lineCap = 'butt'; ctx.stroke(); ctx.lineCap = 'round';
+    }
+  }
+  function drawRailsLive(ctx, F) {
+    if (!gnL) return;
+    ctx.lineWidth = 4 * UK;
+    for (let i = 0; i < gnL; i++) {
+      const r = A.rails[glL[i]];
+      ctx.strokeStyle = r.k ? F.ballastK : F.ballast; ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
+    }
+    let any = false;
+    ctx.beginPath();
+    for (let i = 0; i < gnL; i++) { const r = A.rails[glL[i]]; if (!r.k) { traceLine(ctx, r.p); any = true; } }
+    if (!any) return;
+    ctx.lineCap = 'butt'; ctx.setLineDash(SLEEPER_DASH); ctx.strokeStyle = 'rgb(96,78,60)'; ctx.lineWidth = 2.6 * UK; ctx.stroke();
+    ctx.setLineDash(NO_DASH); ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i = 0; i < gnL; i++) { const rl = railLines[glL[i]]; if (rl) { traceLine(ctx, rl[0]); traceLine(ctx, rl[1]); } }
+    ctx.strokeStyle = 'rgb(66,68,74)'; ctx.lineWidth = .17 * UK; ctx.stroke();
+    ctx.strokeStyle = 'rgba(206,208,214,.6)'; ctx.lineWidth = .06 * UK; ctx.stroke();
+  }
+  function drawFencesAndPlinths(ctx) {
+    let any = false;
+    ctx.beginPath();
+    for (let ci = 0; ci < gnC; ci++) {
+      const c = cells[glC[ci]], v = c && c.p;
+      if (!v) continue;
+      for (let q = 0; q < v.length; q++) {
+        const p = A.props[v[q]];
+        if (p.k !== fenceKind) continue;
+        const h = (p.l || 22) / 2, dx = Math.cos(p.a) * h, dy = Math.sin(p.a) * h;
+        ctx.moveTo(p.x - dx, p.y - dy); ctx.lineTo(p.x + dx, p.y + dy); any = true;
+      }
+    }
+    if (any) { ctx.strokeStyle = 'rgba(70,74,78,.9)'; ctx.lineWidth = 2.4 * Math.sqrt(SK); ctx.stroke(); }
+    any = false; ctx.beginPath();
+    for (let i = 0; i < gnB; i++) { const b = shells[glB[i]]; if (b.roof !== 'canopy') { tracePoly(ctx, b.poly); any = true; } }
+    if (any) { ctx.fillStyle = 'rgb(70,70,72)'; ctx.fill(); }
+  }
+  // The district's ground for the view [L, R] x [T, B] in world units, under the
+  // world transform, right after the chunk bake is blitted. False when it did
+  // not draw (off, not loaded, out of the district, or zoomed far out).
+  // The part of a view the live pass draws, into LR; false when it draws
+  // nothing (off, not loaded, out of the district, or zoomed far out, where
+  // the bake is sharp already and the pass would walk half the city).
+  function liveRect(L, T, R, B) {
+    if (!LIVE_GROUND || !ready() || !gsA || typeof drawingContext === 'undefined' || !drawingContext) return false;
+    const ch = A.chunk, X0 = grid.cx0 * ch, Y0 = grid.cy0 * ch, X1 = X0 + grid.cols * ch, Y1 = Y0 + grid.rows * ch;
+    LR[0] = Math.max(L - 24, X0); LR[1] = Math.max(T - 24, Y0); LR[2] = Math.min(R + 24, X1); LR[3] = Math.min(B + 24, Y1);
+    if (!(LR[0] < LR[2] && LR[1] < LR[3])) return false;
+    return (LR[2] - LR[0]) * (LR[3] - LR[1]) <= 4 * ch * ch;
+  }
+  // Whether the live pass will cover this view's district chunks, so the
+  // chunk blit can leave them out (ChunkManager.drawTerrain asks first).
+  function groundLiveCovers(L, T, R, B) { return liveRect(L, T, R, B); }
+  function drawGroundLive(L, T, R, B) {
+    if (!liveRect(L, T, R, B)) return false;
+    const ctx = drawingContext;
+    frameStats();
+    L = LR[0]; T = LR[1]; R = LR[2]; B = LR[3];
+    const F = groundPatterns(ctx);
+    gatherGround(L, T, R, B);
+    ctx.save();
+    try {
+      ctx.beginPath(); ctx.rect(L, T, R - L, B - T); ctx.clip();
+      ctx.globalAlpha = 1; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.setLineDash(NO_DASH);
+      drawLand(ctx, F, L, T, R, B);
+      drawWaterLive(ctx, F);
+      drawRoadsLive(ctx, F);
+      drawRailsLive(ctx, F);
+      drawFencesAndPlinths(ctx);
+    } finally { ctx.restore(); }
+    stats.ground = 1; stats.groundAreas = gnA; stats.groundRoads = gnR; stats.groundCells = gnC;
+    return true;
   }
 
   // ---- Shells in the depth pass ------------------------------------------------------
@@ -1018,11 +1867,12 @@ const CityDistrict = (() => {
   function diagnostics() {
     return Object.assign({ flag: FLAG, ready: ready(), failed: failed ? String(failed.message || failed) : null,
       asset: A ? { id: A.id, buildings: A.buildings.length, roads: A.roads.length, solids: A.solids.length, props: A.props.length,
-        chunks: grid.cols * grid.rows, attribution: A.attribution } : null, detail }, stats);
+        chunks: grid.cols * grid.rows, attribution: A.attribution } : null, detail,
+      groundLive: { on: LIVE_GROUND, textured: !!groundTiles, tiles: groundTiles ? Object.keys(groundTiles).length : 0 } }, stats);
   }
   function resetStats() { stats.frame = -1; frameStats(); }
 
-  return { preload, load, request, setEnabled, ready, ownsChunk, chunkContent, paintGround, collectMasses, draw, castShadows,
+  return { preload, load, request, setEnabled, ready, ownsChunk, chunkContent, paintGround, drawGroundLive, groundLiveCovers, collectMasses, draw, castShadows,
     paintHeight, spawn, bounds, diagnostics, resetStats, get flag() { return FLAG; }, get loaded() { return !!A; },
     get loading() { return loading; }, get failed() { return failed; }, get shells() { return shells; } };
 })();

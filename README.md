@@ -13,7 +13,14 @@ Level 1 can be played in a city baked from OpenStreetMap: downtown Joliet, IL. O
 The district is baked at `WORLD_SCALE` 2.0, which is 20 game units per real metre. Downtown's blocks therefore stand larger than Stick City's own buildings.
 - Window bays, roof seams, rails and kerbs are sized in real metres, so they grow with the scale.
 - The game's own cars, benches and lamps keep their size.
-- `?city=joliet&citydetail=0` turns off the small dressing (roof seams, vents, skylights, shingles, house chimneys and shop floors). Use it for A/B checks on slow devices.
+- `?city=joliet&citydetail=0` turns off the small dressing (roof seams, vents, skylights, shingles, house chimneys and shop floors, plus the ground wear below). Use it for A/B checks on slow devices.
+
+The district's ground is drawn live every frame, over the baked chunk textures, straight from the asset's vectors. The bake is about 3 world units a texel, which a phone magnifies about four times, so the live pass is what keeps kerbs, markings and edges crisp.
+- **Textures:** every surface is filled from a texture tile painted once at load and anchored to the world: asphalt aggregate, concrete, grass and lawns, turf, gravel ballast, pavers, dirt and water. The river's texture drifts downstream.
+- **Road and rail detail:** sidewalks with slab joints, kerbs and gutters, centre and edge lines, zebra crosswalks, sleepers and twin rails.
+- **Wear:** placed once at load and bucketed by chunk. It includes manholes, kerb drains, tar patches, cracks, oil stains in the parking lots and bald patches in the lawns.
+- **Far zoom:** zoomed far out, the bake carries the ground on its own.
+- **Switch:** `?city=joliet&cityground=0` turns the live pass off and shows the bake alone, for comparison.
 
 - `tools/city/bake-joliet.js` is the offline baker. It uses Node built-ins only, and its scale, rotation and bounding box are constants at the top of the file.
   - The first bake makes one Overpass query and caches it in `tools/city/joliet-osm-raw.json`.

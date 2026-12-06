@@ -159,9 +159,35 @@ test('the district is dressed at its own scale, and ?citydetail=0 takes the dres
   const on = JSON.parse(level1().r(`JSON.stringify(CityDistrict.diagnostics().detail)`));
   assert.equal(on.on, true);
   assert.equal(on.unitsPerMeter, A.units.unitsPerRealMeter);
-  for (const k of ['seams', 'vents', 'skylights', 'chimneys', 'storefronts']) assert.ok(on[k] > 0, k + ' ' + JSON.stringify(on));
+  for (const k of ['seams', 'vents', 'skylights', 'chimneys', 'storefronts', 'manholes', 'drains', 'patches', 'cracks', 'stains', 'lawnPatches'])
+    assert.ok(on[k] > 0, k + ' ' + JSON.stringify(on));
   const off = JSON.parse(level1('?city=joliet&citydetail=0').r(`JSON.stringify(CityDistrict.diagnostics().detail)`));
-  assert.deepEqual(off, { on: false, unitsPerMeter: on.unitsPerMeter, seams: 0, vents: 0, skylights: 0, chimneys: 0, storefronts: 0 });
+  assert.deepEqual(off, { on: false, unitsPerMeter: on.unitsPerMeter, seams: 0, vents: 0, skylights: 0, chimneys: 0, storefronts: 0,
+    manholes: 0, drains: 0, patches: 0, cracks: 0, stains: 0, lawnPatches: 0 });
+});
+
+test('the district ground is drawn live over the bake where the view is, and ?cityground=0 leaves it to the bake', () => {
+  const { r, at } = level1();
+  at(A.spawn.x, A.spawn.y);
+  const live = JSON.parse(r(`JSON.stringify({ covers: CityDistrict.groundLiveCovers(viewLeft, viewTop, viewRight, viewBottom),
+    drew: CityDistrict.drawGroundLive(viewLeft, viewTop, viewRight, viewBottom), d: CityDistrict.diagnostics() })`));
+  // The chunk blit leaves out exactly what the live pass then paints.
+  assert.equal(live.covers, true);
+  assert.equal(live.drew, true);
+  assert.equal(live.d.groundLive.on, true);
+  assert.equal(live.d.ground, 1);
+  assert.ok(live.d.groundRoads > 0 && live.d.groundAreas > 0 && live.d.groundCells > 0, JSON.stringify(live.d));
+  // Zoomed far out the bake is sharp enough, and carries the ground alone.
+  assert.equal(r(`CityDistrict.groundLiveCovers(viewLeft - 4000, viewTop - 4000, viewRight + 4000, viewBottom + 4000)`), false);
+  assert.equal(r(`CityDistrict.drawGroundLive(viewLeft - 4000, viewTop - 4000, viewRight + 4000, viewBottom + 4000)`), false);
+  // Outside the district there is nothing of the district's to draw.
+  const b = A.bounds;
+  assert.equal(r(`CityDistrict.groundLiveCovers(${b[2] + 3000}, ${b[3] + 3000}, ${b[2] + 3600}, ${b[3] + 4400})`), false);
+  const off = level1('?city=joliet&cityground=0');
+  off.at(A.spawn.x, A.spawn.y);
+  assert.equal(off.r(`CityDistrict.groundLiveCovers(viewLeft, viewTop, viewRight, viewBottom)`), false);
+  assert.equal(off.r(`CityDistrict.drawGroundLive(viewLeft, viewTop, viewRight, viewBottom)`), false);
+  assert.equal(off.r(`CityDistrict.diagnostics().groundLive.on`), false);
 });
 
 test('without ?city=joliet, level 1 is Stick City as before', () => {

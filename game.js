@@ -56919,11 +56919,17 @@ class ChunkManager {
     // noise (-8%, +7%, -4%) -- Skia already discards the off-screen texels
     // before it pays to sample them, so the extra arithmetic bought nothing and
     // this stays the simpler path.
+    // ?city=joliet: the district's live ground (city-district.js) paints over
+    // every district chunk in view right after this, so their blits would never
+    // be seen. The bakes stay: the far zoom and ?cityground=0 still show them.
+    const liveCity = currentBiome === 1 && typeof cityDistrictOn === 'function' && cityDistrictOn() &&
+      CityDistrict.groundLiveCovers(viewLeft, viewTop, viewRight, viewBottom);
     for (const ch of this.chunks.values()) {
       if (!ch.tex) continue;
       const wx = ch.cx * CHUNK_W, wy = ch.cy * CHUNK_W;
       if (wx > viewRight + 80 || wx + CHUNK_W < viewLeft - 80)  continue;
       if (wy > viewBottom + 80 || wy + CHUNK_W < viewTop - 80)  continue;
+      if (liveCity && CityDistrict.ownsChunk(ch.cx, ch.cy)) continue;
       // Half-texel overdraw on the far edges. Filtered sampling reads past the
       // buffer at its border, and two adjacent chunks each fading to their own
       // edge texel leaves a hairline seam that flickers as the camera moves.
@@ -84420,6 +84426,10 @@ function drawGround() {
   // Before any chunk bakes: whether the 3D gulch runs decides if decks bake.
   if (currentBiome === 3) canyon3dInit();
   chunkMgr.drawTerrain();
+  // ?city=joliet: the district's ground again, live and textured, at screen
+  // resolution over a bake the phone magnifies about four times.
+  if (currentBiome === 1 && typeof cityDistrictOn === 'function' && cityDistrictOn())
+    CityDistrict.drawGroundLive(viewLeft, viewTop, viewRight, viewBottom);
   if (currentBiome === 3) drawCanyon3D();
   let terrain3dDrawn = false;
   const relief = reliefActive();
