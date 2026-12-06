@@ -22,7 +22,10 @@ const G = require('./geometry.js');
 const { loadOsm } = require('./osm-fetch.js');
 
 // ---- Configuration -----------------------------------------------------------
-const BBOX = { minLat: 41.5195, maxLat: 41.5315, minLon: -88.0935, maxLon: -88.0680 };
+// North past the 1000 block of Nicholson, and a few blocks west of it (the
+// user's extension, 2026-12-05). CENTER stays the first bake's, so everything
+// already placed keeps its world coordinates.
+const BBOX = { minLat: 41.5195, maxLat: 41.5450, minLon: -88.0985, maxLon: -88.0680 };
 const CENTER = { lat: 41.5255, lon: -88.08075 };
 // Real metres to game metres. 1.0 is 1:1. Stick City's figures, cars and
 // props are drawn about twice real size, so the district is built at twice
@@ -768,16 +771,21 @@ async function main() {
     if (cx < CX0 || cx > CX1 || cy < CY0 || cy > CY1) return false;
     cells[(cy - CY0) * cols + (cx - CX0)][list].push(id); return true;
   };
+  // A piece past the grid (a building straddling the box's edge) belongs to
+  // no chunk, so nothing would ever stream it in: it is not kept at all.
+  const inGrid = (x, y) => { const cx = Math.floor(x / CHUNK), cy = Math.floor(y / CHUNK); return cx >= CX0 && cx <= CX1 && cy >= CY0 && cy <= CY1; };
   outBuildings.forEach((b, i) => putBox('b', i, G.bbox(b.p)));
   let droppedSolids = 0;
-  outSolids.forEach((q, i) => { if (!putPoint('s', i, q[0], q[1])) droppedSolids++; });
+  for (let i = outSolids.length - 1; i >= 0; i--) if (!inGrid(outSolids[i][0], outSolids[i][1])) { outSolids.splice(i, 1); droppedSolids++; }
+  outSolids.forEach((q, i) => putPoint('s', i, q[0], q[1]));
   outRoads.forEach((r, i) => putBox('r', i, G.bbox(r.p), r.w / 2 + 3 * K));
   outAreas.forEach((a, i) => putBox('a', i, G.bbox(a.p)));
   outWater.forEach((w, i) => putBox('w', i, G.bbox(w.p), 2 * K));
   outDecks.forEach((d, i) => putBox('d', i, G.bbox(d.p), (d.w || 0) / 2 + 2 * K));
   outRails.forEach((r, i) => putBox('l', i, G.bbox(r.p), 4 * K));
   let droppedProps = 0;
-  outProps.forEach((p, i) => { if (!putPoint('p', i, p.x, p.y)) droppedProps++; });
+  for (let i = outProps.length - 1; i >= 0; i--) if (!inGrid(outProps[i].x, outProps[i].y)) { outProps.splice(i, 1); droppedProps++; }
+  outProps.forEach((p, i) => putPoint('p', i, p.x, p.y));
   const outCells = cells.map((c) => {
     const o = {};
     for (const k of Object.keys(c)) if (c[k].length) o[k] = c[k];

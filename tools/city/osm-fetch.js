@@ -93,8 +93,13 @@ async function fetchOverpass(query, log, maxMinutes) {
 
 async function loadOsm({ bbox, cacheFile, offline = false, refresh = false, log = () => {}, maxMinutes = 30 }) {
   if (!refresh && fs.existsSync(cacheFile)) {
-    log(`osm: cache ${cacheFile}`);
-    return JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    // A cache fetched for another box is another map: never bake it silently.
+    const was = cached.fetched && cached.fetched.bbox;
+    const same = !was || ['minLat', 'maxLat', 'minLon', 'maxLon'].every((k) => Math.abs(was[k] - bbox[k]) < 1e-9);
+    if (same) { log(`osm: cache ${cacheFile}`); return cached; }
+    if (offline) throw new Error(`--offline, and the cache at ${cacheFile} was fetched for another bbox (${JSON.stringify(was)})`);
+    log(`osm: cache is for another bbox, fetching again`);
   }
   if (offline) throw new Error(`--offline and no cache at ${cacheFile}`);
   const { json, url } = await fetchOverpass(overpassQuery(bbox), log, maxMinutes);

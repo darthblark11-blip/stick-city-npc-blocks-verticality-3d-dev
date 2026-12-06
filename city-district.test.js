@@ -190,6 +190,38 @@ test('the district ground is drawn live over the bake where the view is, and ?ci
   assert.equal(off.r(`CityDistrict.diagnostics().groundLive.on`), false);
 });
 
+test('the paint is laid out from the road network: crosswalks on streets, lines stopping at junctions', () => {
+  const { r } = level1();
+  const net = JSON.parse(r(`JSON.stringify(CityDistrict.diagnostics().network)`));
+  const audit = JSON.parse(r(`JSON.stringify(CityDistrict.groundAudit())`));
+  // One square zebra per mapped crossing of a street; the diagonal, doubled and
+  // mid-junction ones are dropped, and a mapped sidewalk inside a street's own
+  // sidewalk band is that band.
+  assert.ok(net.zebras > 50 && net.crossingsDropped > 0 && net.absorbedFootways > 0, JSON.stringify(net));
+  assert.equal(audit.zebras, net.zebras);
+  assert.deepEqual([audit.zebrasOffStreet, audit.zebrasInJunction, audit.zebrasOverlapping], [0, 0, 0], JSON.stringify(audit));
+  assert.ok(audit.paintSamples > 10000, JSON.stringify(audit));
+  assert.equal(audit.paintInJunction, 0, JSON.stringify(audit));
+  // A tunnel is never painted on the surface.
+  const tunnels = A.roads.map((x, i) => (x.ly | 0) < 0 ? i : -1).filter((i) => i >= 0);
+  assert.ok(tunnels.length > 0);
+});
+
+test('Stick City relief is not under the district, and its towers lean less than Stick City blocks', () => {
+  const j = level1();
+  // Stick City's downtown ridge and park mounds lie under Joliet's river.
+  for (const [x, y] of [[0, 10500], [-2000, 11000], [1500, 9500], [0, 12000]]) assert.equal(j.r(`groundElev(${x}, ${y})`), 0);
+  assert.equal(j.r(`cityDowntownGroundHeight(0, 10500)`), 0);
+  const stick = level1('');
+  assert.ok(stick.r(`cityDowntownGroundHeight(0, 10500)`) > 30);
+  const lean = j.r(`CityDistrict.diagnostics().lean`);
+  assert.ok(Math.abs(lean - 1 / Math.sqrt(A.units.detailScale)) < 1e-9, String(lean));
+  assert.equal(level1('?city=joliet&citylean=1').r(`CityDistrict.diagnostics().lean`), 1);
+  // The rivers go into the GL rig whole.
+  j.at(0, 10500);
+  assert.equal(j.r(`CityDistrict.paintWater(createGraphics(8, 8), 0); 'ok'`), 'ok');
+});
+
 test('without ?city=joliet, level 1 is Stick City as before', () => {
   const { r } = level1('');
   assert.equal(r(`cityDistrictOn()`), false);

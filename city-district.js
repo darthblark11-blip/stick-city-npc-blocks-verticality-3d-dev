@@ -46,6 +46,15 @@ const CityDistrict = (() => {
   // (window bays, plant rooms, rails, kerbs) grow with it; the game's own
   // props (cars, benches, lamps) keep the game's size.
   let UK = 7.5, SK = 1, LEAN_REACH = 176, maxRise = 80, detail = null;
+  // The camera's lean (massLean) was tuned for Stick City's blocks, which rise
+  // 26 to 40 units. At 20 units a metre a tower rises nearly 190, and the full
+  // lean flung its roof a quarter of a portrait screen off its footprint -- off
+  // the bottom of the screen, so the user saw walls and no top. The district's
+  // shells lean by 1/sqrt(SK) of it: taller on screen than Stick City still,
+  // with the roof where you can see it.
+  let LEAN_K = 1;
+  // ?citylean=0.8 sets the factor outright (1 is the camera's full lean).
+  const LEAN_FLAG = typeof location !== 'undefined' && /[?&]citylean=([0-9.]+)/.exec(location.search || '');
   let grid = null, cells = null;
   // Per-frame counts (the last frame drawn) beside running totals.
   const stats = { frame: -1, shells: 0, visible: 0, drawn: 0, walls: 0, patterned: 0, roofs: 0, shadows: 0, shadowBuilds: 0,
@@ -118,6 +127,7 @@ const CityDistrict = (() => {
     A = j; grid = j.grid; cells = j.cells;
     UK = (j.units && j.units.unitsPerRealMeter) || 7.5;
     SK = (j.units && j.units.detailScale) || UK / 7.5;
+    LEAN_K = LEAN_FLAG && +LEAN_FLAG[1] >= 0 ? Math.min(2, +LEAN_FLAG[1]) : Math.min(1, 1 / Math.sqrt(SK));
     const st = j.styles;
     shells = new Array(j.buildings.length);
     for (let i = 0; i < j.buildings.length; i++) shells[i] = makeShell(i, j.buildings[i], st);
@@ -128,7 +138,7 @@ const CityDistrict = (() => {
       const top = b.rise + (b.gable ? b.gable.pitch : 0) + (b.feature === 'clocktower' ? 24 * SK : 0);
       if (top > maxRise) maxRise = top;
     }
-    LEAN_REACH = maxRise * 2.2 + 20;
+    LEAN_REACH = maxRise * 2.7 * LEAN_K + 20;
     prepGround();
     detail = { on: DETAIL, unitsPerMeter: UK, seams: 0, vents: 0, skylights: 0, chimneys: 0, storefronts: 0,
       manholes: 0, drains: 0, patches: 0, cracks: 0, stains: 0, lawnPatches: 0 };
@@ -428,7 +438,8 @@ const CityDistrict = (() => {
     }
     // Roads: kerbs and sidewalks, then asphalt, then paint -- each pass over
     // every road, so junctions merge.
-    const roads = c.r || [];
+    // A tunnel is not on the surface.
+    const roads = (c.r || []).filter((id) => (A.roads[id].ly | 0) >= 0);
     ctx.strokeStyle = rgb(pal.walk);
     for (const id of roads) {
       const r = A.roads[id], cls = A.roadClasses[r.c];
@@ -512,7 +523,7 @@ const CityDistrict = (() => {
   let rBox = null, aBox = null, wBox = null, dBox = null, lBox = null;
   const LR = [0, 0, 0, 0];
   let cellDecals = null, groundTiles = null, groundFill = null, groundOriented = false;
-  let JOINT_DASH = NO_DASH, ZEBRA_DASH = NO_DASH, SLEEPER_DASH = NO_DASH, STEP_DASH = NO_DASH, CENTRE_DASH = NO_DASH;
+  let JOINT_DASH = NO_DASH, ZEBRA_DASH = NO_DASH, SLEEPER_DASH = NO_DASH, STEP_DASH = NO_DASH, CENTRE_DASH = NO_DASH, LANE_DASH = NO_DASH;
 
   function districtPal() {
     return typeof BIOMES !== 'undefined' && BIOMES[1] ? BIOMES[1].pal : { road: [78, 81, 86], walk: [162, 166, 172], mark: [226, 208, 126] };
@@ -648,7 +659,7 @@ const CityDistrict = (() => {
     gsL = new Int32Array(nL); glL = new Int32Array(nL); gsB = new Int32Array(shells.length); glB = new Int32Array(shells.length);
     glC = new Int32Array(grid.cols * grid.rows); gFrame = 0;
     JOINT_DASH = [.07 * UK, 1.43 * UK]; ZEBRA_DASH = [.55 * UK, .55 * UK]; SLEEPER_DASH = [.26 * UK, .34 * UK];
-    STEP_DASH = [.05 * UK, .28 * UK]; CENTRE_DASH = [22 * SK, 18 * SK];
+    STEP_DASH = [.05 * UK, .28 * UK]; CENTRE_DASH = [22 * SK, 18 * SK]; LANE_DASH = [3 * UK, 9 * UK];
     fenceKind = A.propKinds.indexOf('fence');
     // World boxes, so a pass skips whatever its cells hold off the screen.
     const box = (p, pad, out, k) => {
@@ -658,7 +669,7 @@ const CityDistrict = (() => {
     };
     rBox = new Float32Array(nR * 4); aBox = new Float32Array(nA * 4); wBox = new Float32Array(nW * 4);
     dBox = new Float32Array(nD * 4); lBox = new Float32Array(nL * 4);
-    for (let i = 0; i < nR; i++) box(A.roads[i].p, A.roads[i].w / 2 + 3 * UK, rBox, i * 4);
+    for (let i = 0; i < nR; i++) box(A.roads[i].p, A.roads[i].w / 2 + 3.5 * UK, rBox, i * 4);
     for (let i = 0; i < nA; i++) box(A.areas[i].p, 4, aBox, i * 4);
     for (let i = 0; i < nW; i++) box(A.water[i].p, UK, wBox, i * 4);
     for (let i = 0; i < nD; i++) box(A.decks[i].p, (A.decks[i].w || 0) / 2 + UK, dBox, i * 4);
@@ -677,7 +688,6 @@ const CityDistrict = (() => {
     edgeLines = new Array(nR).fill(null);
     for (let i = 0; i < nR; i++) {
       if (rKind[i] <= R_LANE) rGroup[i] = ws.indexOf(A.roads[i].w);
-      if (rMarked[i]) { const r = A.roads[i], d = r.w / 2 - .5 * UK; edgeLines[i] = [offsetLine(r.p, d), offsetLine(r.p, -d)]; }
     }
     // The two rails of every working track, standard gauge.
     railLines = new Array(nL).fill(null);
@@ -703,9 +713,189 @@ const CityDistrict = (() => {
         areaBands[i] = polyBands(a.p, o, 4.5 * UK);
       }
     }
+    prepNetwork();
     cellDecals = DETAIL ? layDecals() : null;
     groundTiles = makeGroundTiles();
     groundFill = null;
+  }
+
+  // ---- The road network: junctions, cut markings, crosswalks -----------------------------
+  // Paint belongs on the carriageway between junctions, and a crosswalk goes
+  // square across a street, kerb to kerb, just outside the junction box. The
+  // map does not say that: its centre lines are whole ways that run straight
+  // through every junction, and its crossings are footway lines drawn kerb to
+  // kerb, across the corners, or twice. So the paint is laid out here, once,
+  // from the geometry: every line is cut where it enters another street's
+  // carriageway, and every mapped crossing becomes one canonical zebra.
+  let rLayer = null, nbr = null, joints = null, centres = null, centreMode = null, laneLines = null, rParkway = null;
+  const PARKWAY = new Set(['residential', 'unclassified', 'living_street']);
+  let absorbed = null, zebraCells = null, netStats = null;
+  function cumLengths(p) {
+    const n = p.length / 2, c = new Float64Array(n);
+    for (let i = 1; i < n; i++) c[i] = c[i - 1] + Math.hypot(p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1]);
+    return c;
+  }
+  // The point at arc length s, into out[0..1], given the cumulative lengths.
+  function pointAtCum(p, cum, s, out) {
+    const n = cum.length;
+    let i = 1;
+    while (i < n - 1 && cum[i] < s) i++;
+    const l = cum[i] - cum[i - 1], t = l > 0 ? Math.max(0, Math.min(1, (s - cum[i - 1]) / l)) : 0;
+    out[0] = p[i * 2 - 2] + (p[i * 2] - p[i * 2 - 2]) * t; out[1] = p[i * 2 - 1] + (p[i * 2 + 1] - p[i * 2 - 1]) * t;
+    return out;
+  }
+  // The polyline between arc lengths s0 and s1.
+  function cutLine(p, cum, s0, s1) {
+    const out = [], P = [0, 0], n = cum.length;
+    pointAtCum(p, cum, s0, P); out.push(P[0], P[1]);
+    for (let i = 1; i < n - 1; i++) if (cum[i] > s0 && cum[i] < s1) out.push(p[i * 2], p[i * 2 + 1]);
+    pointAtCum(p, cum, s1, P); out.push(P[0], P[1]);
+    return new Float64Array(out);
+  }
+  // Is (x, y) inside the carriageway (+margin) of a street in `list` other than `self`?
+  function inOtherStreet(list, self, x, y, margin) {
+    for (let q = 0; q < list.length; q++) {
+      const id = list[q];
+      if (id === self) continue;
+      const k = id * 4;
+      if (x < rBox[k] || x > rBox[k + 2] || y < rBox[k + 1] || y > rBox[k + 3]) continue;
+      if (lineDistance(A.roads[id].p, x, y) < A.roads[id].w / 2 + margin) return true;
+    }
+    return false;
+  }
+  // The stretches of p that stay out of every other street's carriageway.
+  function openPieces(p, list, self, margin, step) {
+    const cum = cumLengths(p), L = cum[cum.length - 1], out = [], P = [0, 0];
+    if (!(L > 0)) return out;
+    let start = -1;
+    for (let s = 0; ; s += step) {
+      const ss = Math.min(s, L);
+      pointAtCum(p, cum, ss, P);
+      const blocked = inOtherStreet(list, self, P[0], P[1], margin);
+      if (!blocked && start < 0) start = ss;
+      if ((blocked || ss >= L) && start >= 0) {
+        const end = blocked ? Math.max(start, ss - step * .5) : ss;
+        if (end - start >= step) out.push(cutLine(p, cum, start, end));
+        start = -1;
+      }
+      if (ss >= L) break;
+    }
+    return out;
+  }
+  function prepNetwork() {
+    const nR = A.roads.length, P = [0, 0];
+    rLayer = new Int8Array(nR);
+    for (let i = 0; i < nR; i++) rLayer[i] = Math.max(-1, Math.min(1, A.roads[i].ly | 0));
+    // Each road's neighbours: the same-layer streets whose boxes meet its own.
+    nbr = new Array(nR);
+    const seen = new Int32Array(nR).fill(-1);
+    for (let i = 0; i < nR; i++) {
+      const k = i * 4, list = [];
+      const c0 = Math.max(0, Math.floor(rBox[k] / A.chunk) - grid.cx0), c1 = Math.min(grid.cols - 1, Math.floor(rBox[k + 2] / A.chunk) - grid.cx0);
+      const r0 = Math.max(0, Math.floor(rBox[k + 1] / A.chunk) - grid.cy0), r1 = Math.min(grid.rows - 1, Math.floor(rBox[k + 3] / A.chunk) - grid.cy0);
+      for (let cj = r0; cj <= r1; cj++) for (let ci = c0; ci <= c1; ci++) {
+        const c = cells[cj * grid.cols + ci];
+        if (!c || !c.r) continue;
+        for (let q = 0; q < c.r.length; q++) {
+          const j = c.r[q];
+          if (j === i || seen[j] === i || rKind[j] !== R_STREET || rLayer[j] !== rLayer[i]) continue;
+          seen[j] = i;
+          const m = j * 4;
+          if (rBox[m] > rBox[k + 2] || rBox[m + 2] < rBox[k] || rBox[m + 1] > rBox[k + 3] || rBox[m + 3] < rBox[k + 1]) continue;
+          list.push(j);
+        }
+      }
+      nbr[i] = Int32Array.from(list);
+    }
+    joints = new Array(nR).fill(null); centres = new Array(nR).fill(null); laneLines = new Array(nR).fill(null);
+    rParkway = new Uint8Array(nR);
+    for (let i = 0; i < nR; i++) rParkway[i] = rKind[i] === R_STREET && PARKWAY.has(A.roadClasses[A.roads[i].c]) ? 1 : 0;
+    centreMode = new Uint8Array(nR); absorbed = new Uint8Array(nR);
+    netStats = { zebras: 0, crossingsDropped: 0, absorbedFootways: 0, centrePieces: 0, edgePieces: 0 };
+    const step = .9 * UK;
+    for (let i = 0; i < nR; i++) {
+      const r = A.roads[i];
+      if (rKind[i] !== R_STREET || rLayer[i] < 0) continue;
+      // Slab joints stop short of a junction's corner, where two sidewalks meet.
+      joints[i] = openPieces(r.p, nbr[i], i, 3 * UK, 1.5 * UK);
+      if (!rMarked[i]) continue;
+      // An arterial (14 m and over) gets a double yellow line and white lane
+      // dashes; a two-lane street a broken yellow centre line.
+      if (r.w >= 14 * UK) {
+        centreMode[i] = 2;
+        centres[i] = openPieces(offsetLine(r.p, .14 * UK), nbr[i], i, 1.2 * UK, step)
+          .concat(openPieces(offsetLine(r.p, -.14 * UK), nbr[i], i, 1.2 * UK, step));
+        laneLines[i] = openPieces(offsetLine(r.p, r.w / 4), nbr[i], i, 1.2 * UK, step)
+          .concat(openPieces(offsetLine(r.p, -r.w / 4), nbr[i], i, 1.2 * UK, step));
+      } else {
+        centreMode[i] = 1;
+        centres[i] = openPieces(r.p, nbr[i], i, 1.2 * UK, step);
+      }
+      const d = r.w / 2 - .5 * UK;
+      edgeLines[i] = openPieces(offsetLine(r.p, d), nbr[i], i, .4 * UK, step).concat(openPieces(offsetLine(r.p, -d), nbr[i], i, .4 * UK, step));
+      netStats.centrePieces += centres[i].length; netStats.edgePieces += edgeLines[i].length;
+    }
+    // A mapped sidewalk lying inside a street's own sidewalk band is that band:
+    // drawing it again only lays a second strip, off by a metre, over the first.
+    for (let i = 0; i < nR; i++) {
+      if (rKind[i] !== R_FOOT || rFoot[i] !== 1) continue;
+      const p = A.roads[i].p, cum = cumLengths(p), L = cum[cum.length - 1];
+      if (!(L > 0)) continue;
+      let inside = 0, total = 0;
+      for (let s = 0; s <= L; s += UK) {
+        pointAtCum(p, cum, s, P); total++;
+        const list = nbr[i];
+        for (let q = 0; q < list.length; q++) {
+          const j = list[q], rj = A.roads[j];
+          if (lineDistance(rj.p, P[0], P[1]) < rj.w / 2 + 2.5 * UK + .8 * UK) { inside++; break; }
+        }
+      }
+      if (inside >= total * .6) { absorbed[i] = 1; netStats.absorbedFootways++; }
+    }
+    zebraCells = layCrosswalks();
+  }
+  // One zebra for each place a mapped crossing crosses a street: square to the
+  // street, kerb to kerb, outside any junction box, and only once.
+  function layCrosswalks() {
+    const N = grid.cols * grid.rows, Z = new Array(N).fill(null), placed = [];
+    for (let i = 0; i < A.roads.length; i++) {
+      if (rKind[i] !== R_CROSS || rLayer[i] < 0) continue;
+      const c = A.roads[i], p = c.p, width = Math.max(2.4 * UK, Math.min(4 * UK, c.w || 3 * UK));
+      let hit = false;
+      for (let a = 0; a + 3 < p.length; a += 2) {
+        const ax = p[a], ay = p[a + 1], bx = p[a + 2], by = p[a + 3], dx = bx - ax, dy = by - ay, dl = Math.hypot(dx, dy);
+        if (!(dl > 0)) continue;
+        for (let q = 0; q < nbr[i].length; q++) {
+          const j = nbr[i][q], rj = A.roads[j], s = rj.p;
+          for (let b = 0; b + 3 < s.length; b += 2) {
+            const cx = s[b], cy = s[b + 1], ex = s[b + 2] - cx, ey = s[b + 3] - cy, den = dx * ey - dy * ex;
+            if (Math.abs(den) < 1e-9) continue;
+            const t = ((cx - ax) * ey - (cy - ay) * ex) / den, u = ((cx - ax) * dy - (cy - ay) * dx) / den;
+            if (t < 0 || t > 1 || u < 0 || u > 1) continue;
+            const el = Math.hypot(ex, ey), ux = ex / el, uy = ey / el;
+            hit = true;
+            // Mapped along the street rather than across it: not a crosswalk.
+            if (Math.abs((dx * ux + dy * uy) / dl) > .6) { netStats.crossingsDropped++; continue; }
+            const px = ax + dx * t, py = ay + dy * t;
+            // In another street's carriageway: the middle of a junction.
+            if (inOtherStreet(nbr[j], j, px, py, 0)) { netStats.crossingsDropped++; continue; }
+            let dup = false;
+            for (let k = 0; k < placed.length; k += 3) if (placed[k] === j && Math.hypot(placed[k + 1] - px, placed[k + 2] - py) < 3.5 * UK) { dup = true; break; }
+            if (dup) { netStats.crossingsDropped++; continue; }
+            placed.push(j, px, py);
+            const half = rj.w / 2 - .35 * UK, nx = -uy, ny = ux;
+            const ci = Math.floor(px / A.chunk) - grid.cx0, cj = Math.floor(py / A.chunk) - grid.cy0;
+            if (ci < 0 || cj < 0 || ci >= grid.cols || cj >= grid.rows) continue;
+            const key = cj * grid.cols + ci;
+            (Z[key] || (Z[key] = [])).push(px - nx * half, py - ny * half, px + nx * half, py + ny * half, width);
+            netStats.zebras++;
+          }
+        }
+      }
+      if (!hit) netStats.crossingsDropped++;
+    }
+    for (let k = 0; k < N; k++) if (Z[k]) Z[k] = new Float64Array(Z[k]);
+    return Z;
   }
 
   // ---- Wear: laid once, bucketed by chunk ----------------------------------------------
@@ -730,7 +920,7 @@ const CityDistrict = (() => {
     };
     for (let i = 0; i < A.roads.length; i++) {
       const r = A.roads[i], kind = rKind[i];
-      if (kind > R_LANE || r.br) continue;
+      if (kind > R_LANE || r.br || rLayer[i] !== 0) continue;
       const p = r.p, hw = r.w / 2, total = lineLength(p);
       if (total < 4 * UK) continue;
       // Manholes down the lanes, every 45 m or so (70 m on service lanes).
@@ -998,7 +1188,10 @@ const CityDistrict = (() => {
       glC[gnC++] = k;
       let v;
       if ((v = c.a)) for (let q = 0; q < v.length; q++) { const id = v[q]; if (gsA[id] !== f) { gsA[id] = f; if (boxHit(aBox, id * 4, L, T, R, B)) glA[gnA++] = id; } }
-      if ((v = c.r)) for (let q = 0; q < v.length; q++) { const id = v[q]; if (gsR[id] !== f) { gsR[id] = f; if (boxHit(rBox, id * 4, L, T, R, B)) glR[gnR++] = id; } }
+      if ((v = c.r)) for (let q = 0; q < v.length; q++) {
+        const id = v[q];
+        if (gsR[id] !== f) { gsR[id] = f; if (rLayer[id] >= 0 && boxHit(rBox, id * 4, L, T, R, B)) glR[gnR++] = id; }
+      }
       if ((v = c.w)) for (let q = 0; q < v.length; q++) { const id = v[q]; if (gsW[id] !== f) { gsW[id] = f; if (boxHit(wBox, id * 4, L, T, R, B)) glW[gnW++] = id; } }
       if ((v = c.d)) for (let q = 0; q < v.length; q++) { const id = v[q]; if (gsD[id] !== f) { gsD[id] = f; if (boxHit(dBox, id * 4, L, T, R, B)) glD[gnD++] = id; } }
       if ((v = c.l)) for (let q = 0; q < v.length; q++) { const id = v[q]; if (gsL[id] !== f) { gsL[id] = f; if (boxHit(lBox, id * 4, L, T, R, B)) glL[gnL++] = id; } }
@@ -1011,12 +1204,12 @@ const CityDistrict = (() => {
     sortIds(glA, gnA);
   }
   // One path of every gathered road whose kind is in `mask` and width in group g.
-  function pathRoads(ctx, mask, g) {
+  function pathRoads(ctx, mask, g, layer) {
     let any = false;
     ctx.beginPath();
     for (let i = 0; i < gnR; i++) {
       const id = glR[i];
-      if (!((1 << rKind[id]) & mask) || rGroup[id] !== g) continue;
+      if (!((1 << rKind[id]) & mask) || rGroup[id] !== g || rLayer[id] !== layer) continue;
       traceLine(ctx, A.roads[id].p); any = true;
     }
     return any;
@@ -1123,19 +1316,31 @@ const CityDistrict = (() => {
   }
   function drawRoadsLive(ctx, F) {
     const nG = rWidths.length;
-    // Sidewalks along the streets, and their slab joints every 1.5 m.
+    drawRailBed(ctx, F, false);
+    // Sidewalks along the streets, and their slab joints every 1.5 m, short of
+    // each junction's corner.
     for (let g = 0; g < nG; g++) {
-      if (!pathRoads(ctx, M_STREET, g)) continue;
+      if (!pathRoads(ctx, M_STREET, g, 0)) continue;
       ctx.strokeStyle = F.walk; ctx.lineWidth = rWidths[g] + 5 * UK; ctx.stroke();
-      ctx.lineCap = 'butt'; ctx.setLineDash(JOINT_DASH); ctx.strokeStyle = JOINT; ctx.stroke();
-      ctx.setLineDash(NO_DASH); ctx.lineCap = 'round';
+      if (pathPieces(ctx, joints, M_STREET, g, 0)) {
+        ctx.lineCap = 'butt'; ctx.setLineDash(JOINT_DASH); ctx.strokeStyle = JOINT; ctx.stroke();
+        ctx.setLineDash(NO_DASH); ctx.lineCap = 'round';
+      }
     }
-    // Foot ways, under the streets as the bake has them.
+    // Residential streets keep a grass parkway between the kerb and the
+    // sidewalk. It stops short of each corner, where the sidewalk runs on to
+    // the crossing, and a driveway's apron cuts it on its way to the street.
+    for (let g = 0; g < nG; g++) {
+      if (!pathPieces(ctx, joints, M_STREET, g, 0, rParkway)) continue;
+      ctx.strokeStyle = F.residential; ctx.lineCap = 'butt'; ctx.lineWidth = rWidths[g] + 2.6 * UK; ctx.stroke(); ctx.lineCap = 'round';
+    }
+    // Foot ways, under the streets as the bake has them. A mapped sidewalk is
+    // the same concrete as the street's own, so where the two meet they join.
     for (let i = 0; i < gnR; i++) {
       const id = glR[i];
-      if (rKind[id] !== R_FOOT) continue;
+      if (rKind[id] !== R_FOOT || absorbed[id] || rLayer[id] !== 0) continue;
       const r = A.roads[id], ft = rFoot[id];
-      ctx.strokeStyle = ft === 2 ? F.steps : ft === 3 ? F.track : F.foot; ctx.lineWidth = Math.max(12, r.w);
+      ctx.strokeStyle = ft === 1 ? F.walk : ft === 2 ? F.steps : ft === 3 ? F.track : F.foot; ctx.lineWidth = Math.max(12, r.w);
       ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
       if (ft === 1 || ft === 2) {
         ctx.lineCap = 'butt'; ctx.setLineDash(ft === 2 ? STEP_DASH : JOINT_DASH);
@@ -1146,32 +1351,129 @@ const CityDistrict = (() => {
     // The kerb: once the asphalt is down, a light kerb top and a dark gutter
     // line are left along each edge.
     for (let g = 0; g < nG; g++) {
-      if (!pathRoads(ctx, M_STREET, g)) continue;
+      if (!pathRoads(ctx, M_STREET, g, 0)) continue;
       ctx.strokeStyle = KERB; ctx.lineWidth = rWidths[g] + .6 * UK; ctx.stroke();
       ctx.strokeStyle = GUTTER; ctx.lineWidth = rWidths[g] + .16 * UK; ctx.stroke();
     }
     ctx.strokeStyle = F.road;
     for (let g = 0; g < nG; g++) {
-      if (!pathRoads(ctx, M_PAVED, g)) continue;
+      if (!pathRoads(ctx, M_PAVED, g, 0)) continue;
       ctx.lineWidth = rWidths[g]; ctx.stroke();
     }
     if (cellDecals) drawRoadWear(ctx);
-    // Paint: the centre dashes, the lane edges, and the crosswalks.
+    drawRoadPaint(ctx, F, 0);
+    if (cellDecals) drawRoadIron(ctx);
+    drawRailSteel(ctx, false);
+    // What crosses over: bridges and overpasses, then the rail bridges.
+    drawElevated(ctx, F);
+  }
+  // One path of the gathered roads' pieces (of `table`) whose kind is in mask,
+  // width in group g and layer `layer`.
+  function pathPieces(ctx, table, mask, g, layer, only) {
     let any = false;
     ctx.beginPath();
-    for (let i = 0; i < gnR; i++) { const id = glR[i]; if (rMarked[id]) { traceLine(ctx, A.roads[id].p); any = true; } }
-    if (any) { ctx.strokeStyle = F.mark; ctx.lineWidth = 3 * Math.sqrt(SK); ctx.setLineDash(CENTRE_DASH); ctx.stroke(); ctx.setLineDash(NO_DASH); }
-    any = false; ctx.beginPath();
-    for (let i = 0; i < gnR; i++) { const e = edgeLines[glR[i]]; if (e) { traceLine(ctx, e[0]); traceLine(ctx, e[1]); any = true; } }
-    if (any) { ctx.strokeStyle = 'rgba(236,236,228,.7)'; ctx.lineWidth = .12 * UK; ctx.stroke(); }
-    ctx.lineCap = 'butt'; ctx.setLineDash(ZEBRA_DASH); ctx.strokeStyle = 'rgba(238,238,230,.9)';
     for (let i = 0; i < gnR; i++) {
-      const id = glR[i];
-      if (rKind[id] !== R_CROSS) continue;
-      ctx.lineWidth = A.roads[id].w; ctx.beginPath(); traceLine(ctx, A.roads[id].p); ctx.stroke();
+      const id = glR[i], pcs = table[id];
+      if (!pcs || !((1 << rKind[id]) & mask) || rGroup[id] !== g || rLayer[id] !== layer || (only && !only[id])) continue;
+      for (let k = 0; k < pcs.length; k++) { traceLine(ctx, pcs[k]); any = true; }
+    }
+    return any;
+  }
+  // Centre lines, lane dashes, lane edges and crosswalks, for one layer.
+  function drawRoadPaint(ctx, F, layer) {
+    let any = false;
+    // A broken yellow centre line on two-lane streets...
+    ctx.beginPath();
+    for (let i = 0; i < gnR; i++) {
+      const id = glR[i], pcs = centres[id];
+      if (!pcs || centreMode[id] !== 1 || rLayer[id] !== layer) continue;
+      for (let k = 0; k < pcs.length; k++) { traceLine(ctx, pcs[k]); any = true; }
+    }
+    if (any) { ctx.strokeStyle = F.mark; ctx.lineWidth = 3 * Math.sqrt(SK); ctx.setLineDash(CENTRE_DASH); ctx.stroke(); ctx.setLineDash(NO_DASH); }
+    // ...and a double one down the arterials.
+    any = false; ctx.beginPath();
+    for (let i = 0; i < gnR; i++) {
+      const id = glR[i], pcs = centres[id];
+      if (!pcs || centreMode[id] !== 2 || rLayer[id] !== layer) continue;
+      for (let k = 0; k < pcs.length; k++) { traceLine(ctx, pcs[k]); any = true; }
+    }
+    if (any) { ctx.strokeStyle = F.mark; ctx.lineWidth = .12 * UK; ctx.stroke(); }
+    any = false; ctx.beginPath();
+    for (let i = 0; i < gnR; i++) {
+      const id = glR[i], pcs = laneLines[id];
+      if (!pcs || rLayer[id] !== layer) continue;
+      for (let k = 0; k < pcs.length; k++) { traceLine(ctx, pcs[k]); any = true; }
+    }
+    if (any) { ctx.strokeStyle = 'rgba(238,238,230,.8)'; ctx.lineWidth = .12 * UK; ctx.lineCap = 'butt'; ctx.setLineDash(LANE_DASH); ctx.stroke(); ctx.setLineDash(NO_DASH); ctx.lineCap = 'round'; }
+    any = false; ctx.beginPath();
+    for (let i = 0; i < gnR; i++) {
+      const id = glR[i], pcs = edgeLines[id];
+      if (!pcs || rLayer[id] !== layer) continue;
+      for (let k = 0; k < pcs.length; k++) { traceLine(ctx, pcs[k]); any = true; }
+    }
+    if (any) { ctx.strokeStyle = 'rgba(236,236,228,.7)'; ctx.lineWidth = .12 * UK; ctx.stroke(); }
+    if (layer !== 0 || !zebraCells) return;
+    // The crosswalks: bars a street's width long, laid along it.
+    ctx.lineCap = 'butt'; ctx.setLineDash(ZEBRA_DASH); ctx.strokeStyle = 'rgba(238,238,230,.9)';
+    for (let ci = 0; ci < gnC; ci++) {
+      const z = zebraCells[glC[ci]];
+      if (!z) continue;
+      for (let k = 0; k < z.length; k += 5) {
+        ctx.lineWidth = z[k + 4]; ctx.beginPath(); ctx.moveTo(z[k], z[k + 1]); ctx.lineTo(z[k + 2], z[k + 3]); ctx.stroke();
+      }
     }
     ctx.setLineDash(NO_DASH); ctx.lineCap = 'round';
-    if (cellDecals) drawRoadIron(ctx);
+  }
+  // Bridges and overpasses: their own sidewalk edge, asphalt and paint, over
+  // everything at grade; then the rail bridges.
+  function drawElevated(ctx, F) {
+    let any = false;
+    ctx.beginPath();
+    for (let i = 0; i < gnR; i++) { const id = glR[i]; if (rLayer[id] === 1 && rKind[id] <= R_LANE) { traceLine(ctx, A.roads[id].p); any = true; } }
+    if (any) {
+      for (let g = 0; g < rWidths.length; g++) {
+        if (!pathRoads(ctx, M_STREET, g, 1)) continue;
+        ctx.strokeStyle = 'rgb(58,58,62)'; ctx.lineWidth = rWidths[g] + 3.2 * UK; ctx.stroke();
+        ctx.strokeStyle = F.walk; ctx.lineWidth = rWidths[g] + 2.4 * UK; ctx.stroke();
+        ctx.strokeStyle = KERB; ctx.lineWidth = rWidths[g] + .6 * UK; ctx.stroke();
+      }
+      ctx.strokeStyle = F.road;
+      for (let g = 0; g < rWidths.length; g++) {
+        if (!pathRoads(ctx, M_PAVED, g, 1)) continue;
+        ctx.lineWidth = rWidths[g]; ctx.stroke();
+      }
+      drawRoadPaint(ctx, F, 1);
+    }
+    drawRailBed(ctx, F, true);
+    drawRailSteel(ctx, true);
+  }
+  // Ballast and sleepers. At grade they go down before the roads, so a level
+  // crossing is asphalt with the rails let into it; a rail bridge goes over.
+  function drawRailBed(ctx, F, bridges) {
+    if (!gnL) return;
+    ctx.lineWidth = 4 * UK;
+    for (let i = 0; i < gnL; i++) {
+      const r = A.rails[glL[i]];
+      if (!!r.br !== bridges) continue;
+      ctx.strokeStyle = r.k ? F.ballastK : F.ballast; ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
+    }
+    let any = false;
+    ctx.beginPath();
+    for (let i = 0; i < gnL; i++) { const r = A.rails[glL[i]]; if (!r.k && !!r.br === bridges) { traceLine(ctx, r.p); any = true; } }
+    if (!any) return;
+    ctx.lineCap = 'butt'; ctx.setLineDash(SLEEPER_DASH); ctx.strokeStyle = 'rgb(96,78,60)'; ctx.lineWidth = 2.6 * UK; ctx.stroke();
+    ctx.setLineDash(NO_DASH); ctx.lineCap = 'round';
+  }
+  function drawRailSteel(ctx, bridges) {
+    let any = false;
+    ctx.beginPath();
+    for (let i = 0; i < gnL; i++) {
+      const id = glL[i], rl = railLines[id];
+      if (rl && !!A.rails[id].br === bridges) { traceLine(ctx, rl[0]); traceLine(ctx, rl[1]); any = true; }
+    }
+    if (!any) return;
+    ctx.strokeStyle = 'rgb(66,68,74)'; ctx.lineWidth = .17 * UK; ctx.stroke();
+    ctx.strokeStyle = 'rgba(206,208,214,.6)'; ctx.lineWidth = .06 * UK; ctx.stroke();
   }
   // Patches and cracks in the asphalt.
   function drawRoadWear(ctx) {
@@ -1252,24 +1554,6 @@ const CityDistrict = (() => {
       ctx.strokeStyle = 'rgba(128,128,126,.7)'; ctx.lineWidth = .05 * UK; ctx.lineCap = 'butt'; ctx.stroke(); ctx.lineCap = 'round';
     }
   }
-  function drawRailsLive(ctx, F) {
-    if (!gnL) return;
-    ctx.lineWidth = 4 * UK;
-    for (let i = 0; i < gnL; i++) {
-      const r = A.rails[glL[i]];
-      ctx.strokeStyle = r.k ? F.ballastK : F.ballast; ctx.beginPath(); traceLine(ctx, r.p); ctx.stroke();
-    }
-    let any = false;
-    ctx.beginPath();
-    for (let i = 0; i < gnL; i++) { const r = A.rails[glL[i]]; if (!r.k) { traceLine(ctx, r.p); any = true; } }
-    if (!any) return;
-    ctx.lineCap = 'butt'; ctx.setLineDash(SLEEPER_DASH); ctx.strokeStyle = 'rgb(96,78,60)'; ctx.lineWidth = 2.6 * UK; ctx.stroke();
-    ctx.setLineDash(NO_DASH); ctx.lineCap = 'round';
-    ctx.beginPath();
-    for (let i = 0; i < gnL; i++) { const rl = railLines[glL[i]]; if (rl) { traceLine(ctx, rl[0]); traceLine(ctx, rl[1]); } }
-    ctx.strokeStyle = 'rgb(66,68,74)'; ctx.lineWidth = .17 * UK; ctx.stroke();
-    ctx.strokeStyle = 'rgba(206,208,214,.6)'; ctx.lineWidth = .06 * UK; ctx.stroke();
-  }
   function drawFencesAndPlinths(ctx) {
     let any = false;
     ctx.beginPath();
@@ -1287,6 +1571,50 @@ const CityDistrict = (() => {
     any = false; ctx.beginPath();
     for (let i = 0; i < gnB; i++) { const b = shells[glB[i]]; if (b.roof !== 'canopy') { tracePoly(ctx, b.poly); any = true; } }
     if (any) { ctx.fillStyle = 'rgb(70,70,72)'; ctx.fill(); }
+  }
+  // Checks on the laid-out paint, made from the geometry independently of how
+  // it was laid: every zebra on a street and clear of junction boxes and of
+  // other zebras, and no line deep inside another street's carriageway.
+  function groundAudit() {
+    if (!A || !nbr) return null;
+    const out = { zebras: 0, zebrasOffStreet: 0, zebrasInJunction: 0, zebrasOverlapping: 0, paintSamples: 0, paintInJunction: 0 };
+    const centersX = [], centersY = [];
+    const streetsAt = (x, y, depth) => {
+      const c = cellAt(Math.floor(x / A.chunk), Math.floor(y / A.chunk));
+      let n = 0;
+      if (c && c.r) for (let q = 0; q < c.r.length; q++) {
+        const id = c.r[q];
+        if (rKind[id] !== R_STREET || rLayer[id] !== 0) continue;
+        if (lineDistance(A.roads[id].p, x, y) < A.roads[id].w / 2 - depth) n++;
+      }
+      return n;
+    };
+    if (zebraCells) for (const z of zebraCells) {
+      if (!z) continue;
+      for (let k = 0; k < z.length; k += 5) {
+        const x = (z[k] + z[k + 2]) / 2, y = (z[k + 1] + z[k + 3]) / 2;
+        out.zebras++;
+        const n = streetsAt(x, y, 0);
+        if (n === 0) out.zebrasOffStreet++;
+        if (n > 1) out.zebrasInJunction++;
+        for (let q = 0; q < centersX.length; q++) if (Math.hypot(centersX[q] - x, centersY[q] - y) < 2.5 * UK) { out.zebrasOverlapping++; break; }
+        centersX.push(x); centersY.push(y);
+      }
+    }
+    // A line may graze a kerb where it is cut; it may not run 0.3 m into another street.
+    const P = [0, 0];
+    for (const table of [centres, laneLines, edgeLines]) for (let id = 0; id < table.length; id++) {
+      const pcs = table[id];
+      if (!pcs) continue;
+      for (const piece of pcs) {
+        const cum = cumLengths(piece), L = cum[cum.length - 1];
+        for (let sp = 0; sp <= L; sp += UK) {
+          pointAtCum(piece, cum, sp, P); out.paintSamples++;
+          if (inOtherStreet(nbr[id], id, P[0], P[1], -.3 * UK)) out.paintInJunction++;
+        }
+      }
+    }
+    return out;
   }
   // The district's ground for the view [L, R] x [T, B] in world units, under the
   // world transform, right after the chunk bake is blitted. False when it did
@@ -1318,7 +1646,6 @@ const CityDistrict = (() => {
       drawLand(ctx, F, L, T, R, B);
       drawWaterLive(ctx, F);
       drawRoadsLive(ctx, F);
-      drawRailsLive(ctx, F);
       drawFencesAndPlinths(ctx);
     } finally { ctx.restore(); }
     stats.ground = 1; stats.groundAreas = gnA; stats.groundRoads = gnR; stats.groundCells = gnC;
@@ -1347,10 +1674,14 @@ const CityDistrict = (() => {
     return count;
   }
   // Lean this frame, and whether the leaned solid reaches the view.
-  function inViewNow(b) {
+  // The camera's lean for one unit of rise at the shell, scaled for the district.
+  function shellLean(b) {
     massLean(b.x, b.y, 1, lean);
-    const ux = lean[0], uy = lean[1], z = b.rise + (b.gable ? b.gable.pitch : 0) + (b.feature === 'clocktower' ? 24 * SK : 0);
-    b.ux = ux; b.uy = uy; b.frame = frameCount;
+    b.ux = lean[0] * LEAN_K; b.uy = lean[1] * LEAN_K; b.frame = frameCount;
+  }
+  function inViewNow(b) {
+    shellLean(b);
+    const ux = b.ux, uy = b.uy, z = b.rise + (b.gable ? b.gable.pitch : 0) + (b.feature === 'clocktower' ? 24 * SK : 0);
     const ex0 = Math.min(b.x0, b.x0 + ux * z), ex1 = Math.max(b.x1, b.x1 + ux * z);
     const ey0 = Math.min(b.y0, b.y0 + uy * z), ey1 = Math.max(b.y1, b.y1 + uy * z);
     return !(ex1 < viewLeft - 8 || ex0 > viewRight + 8 || ey1 < viewTop - 8 || ey0 > viewBottom + 8);
@@ -1368,7 +1699,7 @@ const CityDistrict = (() => {
     }
   }
   function project(b) {
-    if (b.frame !== frameCount) { massLean(b.x, b.y, 1, lean); b.ux = lean[0]; b.uy = lean[1]; b.frame = frameCount; }
+    if (b.frame !== frameCount) shellLean(b);
     const ux = b.ux, uy = b.uy, zx = ux * b.rise, zy = uy * b.rise, n = b.n, p = b.poly, t = b.top;
     for (let k = 0; k < n * 2; k += 2) { t[k] = p[k] + zx; t[k + 1] = p[k + 1] + zy; }
     let m = 0;
@@ -1861,6 +2192,46 @@ const CityDistrict = (() => {
     }
   }
 
+  // The district's water in the GL rig's height buffer: the river polygons
+  // whole (its collision is a staircase of rectangles, and painting those put
+  // a jagged glossy edge along a smooth bank), then the bridge decks over it
+  // as dry road. Before the masses, so whatever stands on or in it paints over.
+  let waterStyle = '', deckStyle = '', waterKey = -1;
+  function paintWater(g, wet) {
+    if (!ready() || !gsW) return;
+    const ctx = g && (g.drawingContext || g);
+    if (!ctx || typeof ctx.fill !== 'function') return;
+    // Water at the ground's height, gloss .95; a deck 1.5 up, as the rig paints its own.
+    const hb = typeof glRigHeightByte === 'function' ? Math.round(glRigHeightByte(0)) : 0;
+    const db = typeof glRigHeightByte === 'function' ? Math.round(glRigHeightByte(1.5)) : hb;
+    const dg = Math.min(255, Math.round((.10 + .35 * (wet || 0)) * 255)), key = (hb * 256 + db) * 256 + dg;
+    if (key !== waterKey) { waterKey = key; waterStyle = 'rgb(' + hb + ',242,0)'; deckStyle = 'rgb(' + db + ',' + dg + ',0)'; }
+    if (++gFrame > 2e9) { gFrame = 1; gsA.fill(0); gsR.fill(0); gsW.fill(0); gsD.fill(0); gsL.fill(0); gsB.fill(0); }
+    const f = gFrame, ch = A.chunk, pad = 200;
+    const c0 = Math.max(0, Math.floor((viewLeft - pad) / ch) - grid.cx0), c1 = Math.min(grid.cols - 1, Math.floor((viewRight + pad) / ch) - grid.cx0);
+    const r0 = Math.max(0, Math.floor((viewTop - pad) / ch) - grid.cy0), r1 = Math.min(grid.rows - 1, Math.floor((viewBottom + pad) / ch) - grid.cy0);
+    let nw = 0, nd = 0;
+    for (let j = r0; j <= r1; j++) for (let i = c0; i <= c1; i++) {
+      const c = cells[j * grid.cols + i];
+      if (!c) continue;
+      if (c.w) for (let q = 0; q < c.w.length; q++) { const id = c.w[q]; if (gsW[id] !== f) { gsW[id] = f; glW[nw++] = id; } }
+      if (c.d) for (let q = 0; q < c.d.length; q++) { const id = c.d[q]; if (gsD[id] !== f) { gsD[id] = f; glD[nd++] = id; } }
+    }
+    if (!nw) return;
+    ctx.beginPath();
+    for (let i = 0; i < nw; i++) { const w = A.water[glW[i]]; tracePoly(ctx, w.p); if (w.i) for (let k = 0; k < w.i.length; k++) tracePoly(ctx, w.i[k]); }
+    ctx.fillStyle = waterStyle; ctx.fill('evenodd');
+    ctx.save();
+    ctx.fillStyle = deckStyle; ctx.strokeStyle = deckStyle; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    for (let i = 0; i < nd; i++) {
+      const d = A.decks[glD[i]];
+      ctx.beginPath();
+      if (d.k === 3) { tracePoly(ctx, d.p); ctx.fill(); }
+      else { traceLine(ctx, d.p); ctx.lineWidth = d.w + .8 * UK; ctx.stroke(); }
+    }
+    ctx.restore();
+  }
+
   // ---- Arrival -----------------------------------------------------------------------------
   function spawn() { return A ? A.spawn : null; }
   function bounds() { return A ? A.bounds : null; }
@@ -1868,11 +2239,12 @@ const CityDistrict = (() => {
     return Object.assign({ flag: FLAG, ready: ready(), failed: failed ? String(failed.message || failed) : null,
       asset: A ? { id: A.id, buildings: A.buildings.length, roads: A.roads.length, solids: A.solids.length, props: A.props.length,
         chunks: grid.cols * grid.rows, attribution: A.attribution } : null, detail,
-      groundLive: { on: LIVE_GROUND, textured: !!groundTiles, tiles: groundTiles ? Object.keys(groundTiles).length : 0 } }, stats);
+      groundLive: { on: LIVE_GROUND, textured: !!groundTiles, tiles: groundTiles ? Object.keys(groundTiles).length : 0 },
+      network: netStats, lean: LEAN_K }, stats);
   }
   function resetStats() { stats.frame = -1; frameStats(); }
 
-  return { preload, load, request, setEnabled, ready, ownsChunk, chunkContent, paintGround, drawGroundLive, groundLiveCovers, collectMasses, draw, castShadows,
+  return { preload, load, request, setEnabled, ready, ownsChunk, chunkContent, paintGround, drawGroundLive, groundLiveCovers, groundAudit, paintWater, collectMasses, draw, castShadows,
     paintHeight, spawn, bounds, diagnostics, resetStats, get flag() { return FLAG; }, get loaded() { return !!A; },
     get loading() { return loading; }, get failed() { return failed; }, get shells() { return shells; } };
 })();

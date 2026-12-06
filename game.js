@@ -45628,6 +45628,10 @@ function cityDowntownParkHeight(x,y) {
   return 28*smooth01(Math.min((410-dx)/110,(350-dy)/110));
 }
 function cityDowntownGroundHeight(x,y) {
+  // ?city=joliet is flat ground. Stick City's ridge and park mounds lie under
+  // the district (under its river, at the 2.0 bake), and must not lift anyone
+  // there, nor light phantom hills in the GL rig.
+  if (cityDistrictOn()) return 0;
   // Compact C1 envelope: no steps at chunk seams, gate approaches, the canal
   // or the edge of downtown. This field is independent of streaming residency.
   const r=CITY_DOWNTOWN_RELIEF;
@@ -46786,7 +46790,7 @@ function civicLocalHeight(x, y) {
   return h;
 }
 function civicGroundHeight(x, y) {
-  if (!BIOME_ACTIVE || currentBiome !== 1) return 0;
+  if (!BIOME_ACTIVE || currentBiome !== 1 || cityDistrictOn()) return 0;
   const cx = Math.floor(x / CHUNK_W), cy = Math.floor(y / CHUNK_W);
   const dx = x - cx * CHUNK_W - 600, dy = y - cy * CHUNK_W - 600;
   if (Math.abs(dx) >= 410 || Math.abs(dy) >= 350 || !hasCivicTerrace(1, cx, cy)) return 0;
@@ -70233,7 +70237,7 @@ function glRigMat(g, hWorld, gloss, turns) {
 
 const _cityDowntownLightHeights = new Float32Array(2048);
 function paintCityDowntownHeightfield(g) {
-  if (!BIOME_ACTIVE || currentBiome !== 1 || typeof cityDowntownGroundHeight !== 'function') return;
+  if (!BIOME_ACTIVE || currentBiome !== 1 || typeof cityDowntownGroundHeight !== 'function' || cityDistrictOn()) return;
   const relief=CITY_DOWNTOWN_RELIEF;
   if(viewRight<=relief.x0||viewLeft>=relief.x1||viewBottom<=relief.y0||viewTop>=relief.y1)return;
   const spanX=viewRight-viewLeft,spanY=viewBottom-viewTop;
@@ -70576,6 +70580,10 @@ function glRigPaintHeightInto(g, k, wet, mL, mT) {
     }
   }
 
+  // The district's rivers go in whole, and its bridges dry over them, before
+  // anything that stands on them (city-district.js).
+  if (cityDistrictOn()) CityDistrict.paintWater(g, wet);
+
   // 2. Masses. The same cull and the same skips as the 2D shadow pass, so the
   //    two agree about what is a caster.
   for (const b of activeBuildings) {
@@ -70597,6 +70605,7 @@ function glRigPaintHeightInto(g, k, wet, mL, mT) {
     // Water is below the ground, not above it, and it is the glossiest thing in
     // the scene -- this is what puts a lamp's reflection on the canal.
     if (b.isRiver || b.isWater || b.isPond) {
+      if (b.cityPiece) continue;   // painted whole by CityDistrict.paintWater, above
       glRigMat(g, BIOME_ACTIVE && (currentBiome === 1 || currentBiome === 2 || currentBiome === 3) ? groundElev(b.x, b.y) : 0, 0.95, 0);
       g.rect(b.x - w / 2, b.y - h / 2, w, h);
       continue;
