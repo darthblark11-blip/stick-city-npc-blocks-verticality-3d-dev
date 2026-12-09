@@ -167,6 +167,9 @@ const HEROES = [
   { id: 'union_station', re: /joliet union station/i, style: 'historic_brick', feature: 'clocktower', minStoreys: 3, accent: [170, 128, 84] },
 ];
 const HERO_IDS = ['rialto', 'harrahs', 'duly_field', 'joliet_central', 'henry_mansion', 'union_station'];
+// Landmark set pieces drawn in place of a mapped building, by its OSM id. The
+// map has Bicentennial Park's band shell as a plain building.
+const SET_PIECES = { w539682204: 'bandshell' };
 
 function heroFor(name) {
   if (!name) return null;
@@ -257,7 +260,7 @@ async function main() {
   });
 
   // ---- Buildings ----------------------------------------------------------------
-  const buildings = [];
+  const buildings = [], setPieceRings = [];
   for (const el of els) {
     const t = el.tags || {};
     if (!t.building || t.building === 'no') continue;
@@ -270,6 +273,7 @@ async function main() {
       if (r.length < 6) continue;
       const areaM2 = Math.abs(G.signedArea(r)) / (K * K);
       if (areaM2 < 12) continue;
+      if (SET_PIECES[el.type[0] + el.id]) { setPieceRings.push({ kind: SET_PIECES[el.type[0] + el.id], ring: r, osm: el.type[0] + el.id }); continue; }
       buildings.push({ osm: el.type[0] + el.id, ring: r, inner: poly.inner, areaM2, tags: t, name: t.name || '' });
     }
   }
@@ -661,6 +665,142 @@ async function main() {
     `${jr.stats.ruledStops} by rule; ${oneWayIn} one-way approaches; poles: ${ft(0)} signals (${furniture.filter((f) => f[0] === 0 && !f[7]).length} on posts), ` +
     `${ft(1)} stop and ${ft(2)} yield signs; ${barOnly} stop lines with no kerb for their pole`);
 
+  // ---- Parks: Bicentennial Park's band shell, riverwalks, fountains, name signs ---------
+  // pieces: [kind (0 band shell, 1 name sign, 2 grand fountain), x, y, facing (radians: the way
+  // its open side or its lettered face looks), half depth (along the facing),
+  // half width (across it), text (into pieceText) or -1].
+  // walks:  a park's promenade along the water: p, the water's edge; s, the
+  // side the land lies (+1 right of p's direction on screen, -1 left).
+  const setPieces = [], pieceText = [], walks = [], clearSpots = [];
+  const WALK_W = 4.5 * K;
+  const parks = areas.filter((a) => a.kind === 'park');
+  for (const a of parks) a.bb = a.bb || G.bbox(a.ring);
+  const parkOf = (x, y) => parks.find((a) => x >= a.bb[0] && x <= a.bb[2] && y >= a.bb[1] && y <= a.bb[3] && G.pointInRing(x, y, a.ring)) || null;
+  const keepClear = (x, y, r) => clearSpots.some((c) => Math.hypot(c[0] - x, c[1] - y) < c[2] + r) ||
+    walks.some((w) => { const p = w.p; for (let i = 0; i + 3 < p.length; i += 2) if (G.segDist(x, y, p[i], p[i + 1], p[i + 2], p[i + 3]) < WALK_W + r) return true; return false; });
+  // The band shell opens onto its lawn: of the four ways its sides look, the
+  // one with the most open park in front of it.
+  for (const sp of setPieceRings) {
+    if (sp.kind !== 'bandshell') continue;
+    const o = G.minAreaRect(sp.ring);
+    let best = -1, face = o.angle, depth = o.hw, width = o.hh;
+    for (let k = 0; k < 4; k++) {
+      const ang = o.angle + k * Math.PI / 2, fx = Math.cos(ang), fy = Math.sin(ang);
+      const hd = k % 2 ? o.hh : o.hw, hw = k % 2 ? o.hw : o.hh;
+      let open = 0;
+      for (let d = 4; d <= 40; d += 4) for (const s of [-0.6, 0, 0.6]) {
+        const px = o.cx + fx * (hd + d * K) - fy * s * hw, py = o.cy + fy * (hd + d * K) + fx * s * hw;
+        if (parkOf(px, py) && !inBuilding(px, py, 0) && !inWater(px, py) && !roadNear(px, py, 0)) open++;
+      }
+      if (open > best) { best = open; face = ang; depth = hd; width = hw; }
+    }
+    setPieces.push([0, o.cx, o.cy, Math.atan2(Math.sin(face), Math.cos(face)), depth, width, -1]);
+    clearSpots.push([o.cx, o.cy, Math.hypot(depth, width) + 3 * K]);
+    clearSpots.push([o.cx + Math.cos(face) * (depth + 14 * K), o.cy + Math.sin(face) * (depth + 14 * K), 12 * K]);
+  }
+  // A mapped fountain stands where the map has it, as big as it is, in place of
+  // any fountain a square was given there.
+  let mappedFountains = 0;
+  for (const e of els) {
+    const t = e.tags;
+    if (!t || t.amenity !== 'fountain' || t.drinking_water === 'yes') continue;
+    let x, y, d = 9.5 * K;
+    if (e.type === 'node') [x, y] = project(e.lat, e.lon);
+    else {
+      const ps = polygonsOf(e);
+      if (!ps.length) continue;
+      const ring = G.orientPositive(ps[0].outer), bb = G.bbox(ring);
+      [x, y] = G.centroid(ring);
+      d = Math.max(bb[2] - bb[0], bb[3] - bb[1]) * 0.9;
+    }
+    if (!inDistrict(x, y) || inBuilding(x, y, 0) || inWater(x, y)) continue;
+    for (let i = props.length - 1; i >= 0; i--) if (props[i].k === 'fountain' && Math.hypot(props[i].x - x, props[i].y - y) < 20 * K) props.splice(i, 1);
+    const s = Math.max(8 * K, Math.min(22 * K, d));
+    // One 12 m or more across is a grand fountain, drawn as a set piece; a
+    // smaller one is the game's own.
+    if (s >= 12 * K) setPieces.push([2, x, y, 0, s / 2, s / 2, -1]);
+    else props.push({ k: 'fountain', x, y, s });
+    clearSpots.push([x, y, s / 2 + 3 * K]);
+    mappedFountains++;
+  }
+  // A park on the water keeps a promenade along its edge: pavers, an iron
+  // railing on the wall, lanterns and benches looking out over the water.
+  for (const a of parks) {
+    if (!inDistrict(...G.centroid(a.ring), 20 * K)) continue;
+    for (const w of water) {
+      const wb = w.bb || (w.bb = G.bbox(w.ring));
+      if (wb[0] > a.bb[2] + 10 * K || wb[2] < a.bb[0] - 10 * K || wb[1] > a.bb[3] + 10 * K || wb[3] < a.bb[1] - 10 * K) continue;
+      const ring = w.ring, n = ring.length / 2;
+      let run = [], side = 0;
+      const flush = () => {
+        if (run.length >= 6 && G.lineLength(run) > 30 * K) walks.push({ p: G.simplifyLine(run, 0.3 * K), s: side, park: a.osm });
+        run = [];
+      };
+      for (let i = 0; i < n; i++) {
+        const ax = ring[i * 2], ay = ring[i * 2 + 1], bx = ring[((i + 1) % n) * 2], by = ring[((i + 1) % n) * 2 + 1];
+        const len = Math.hypot(bx - ax, by - ay);
+        if (len < 1) continue;
+        const nx = -(by - ay) / len, ny = (bx - ax) / len, steps = Math.max(1, Math.ceil(len / (2 * K)));
+        for (let s = 0; s < steps; s++) {
+          const x = ax + (bx - ax) * s / steps, y = ay + (by - ay) * s / steps;
+          // The land is whichever side of the edge is not water.
+          const sg = inWater(x + nx * 2 * K, y + ny * 2 * K) ? -1 : 1;
+          const lx = x + nx * sg * 3 * K, ly = y + ny * sg * 3 * K;
+          const ok = G.pointInRing(lx, ly, a.ring) && !inWater(lx, ly) && !inBuilding(lx, ly, 0) && !roadNear(lx, ly, 0) && !onDeck(x, y);
+          if (!ok) { flush(); continue; }
+          if (run.length && sg !== side) flush();
+          if (!run.length) side = sg;
+          run.push(x, y);
+        }
+      }
+      flush();
+    }
+  }
+  // A named park shows its name at its gates: a low stone sign by the biggest
+  // street along it, its lettered face sloped up to the sky; a long frontage
+  // gets one at each end.
+  const SIGN_RANK = { primary: 4, secondary: 3, tertiary: 2, unclassified: 1, residential: 1 };
+  for (const a of parks) {
+    if (!a.name || a.areaM2 < 600 || !inDistrict(...G.centroid(a.ring))) continue;
+    const streets = roads.filter((r) => SIGN_RANK[r.cls] && !r.bridge && !(r.layer < 0) && (() => {
+      const b = r.bb || (r.bb = G.bbox(r.p));
+      return !(b[0] > a.bb[2] + 20 * K || b[2] < a.bb[0] - 20 * K || b[1] > a.bb[3] + 20 * K || b[3] < a.bb[1] - 20 * K);
+    })());
+    if (!streets.length) continue;
+    const ring = a.ring, n = ring.length / 2, cand = [];
+    for (let i = 0; i < n; i++) {
+      const ax = ring[i * 2], ay = ring[i * 2 + 1], bx = ring[((i + 1) % n) * 2], by = ring[((i + 1) % n) * 2 + 1];
+      const len = Math.hypot(bx - ax, by - ay);
+      for (let s = 2 * K; s < len - 2 * K; s += 4 * K) {
+        const x = ax + (bx - ax) * s / len, y = ay + (by - ay) * s / len;
+        let kd = Infinity, rank = 0, tx = 0, ty = 0;
+        for (const r of streets) for (let k = 0; k + 3 < r.p.length; k += 2) {
+          const px = r.p[k], py = r.p[k + 1], dx = r.p[k + 2] - px, dy = r.p[k + 3] - py, l2 = dx * dx + dy * dy;
+          const u = l2 > 0 ? Math.max(0, Math.min(1, ((x - px) * dx + (y - py) * dy) / l2)) : 0;
+          const qx = px + dx * u, qy = py + dy * u, d = Math.hypot(qx - x, qy - y) - r.w / 2;
+          if (d < kd) { kd = d; rank = SIGN_RANK[r.cls]; tx = qx; ty = qy; }
+        }
+        if (kd > 14 * K) continue;
+        cand.push({ x, y, ang: Math.atan2(ty - y, tx - x), score: rank * 100 - kd / K });
+      }
+    }
+    cand.sort((p, q) => q.score - p.score || p.x - q.x || p.y - q.y);
+    const placed = [];
+    for (const c of cand) {
+      if (placed.length >= 2) break;
+      if (placed.length && (c.score < placed[0].score - 150 || placed.some((p) => Math.hypot(p.x - c.x, p.y - c.y) < 120 * K))) continue;
+      const ix = c.x - Math.cos(c.ang) * 4 * K, iy = c.y - Math.sin(c.ang) * 4 * K;
+      if (!G.pointInRing(ix, iy, a.ring) || inBuilding(ix, iy, 2 * K) || inWater(ix, iy) || roadNear(ix, iy, 1.5 * K) || keepClear(ix, iy, 3 * K)) continue;
+      placed.push({ x: ix, y: iy, ang: c.ang, score: c.score });
+    }
+    if (!placed.length) continue;
+    const ti = pieceText.length;
+    pieceText.push(a.name);
+    for (const p of placed) { setPieces.push([1, p.x, p.y, p.ang, 0.9 * K, 3.4 * K, ti]); clearSpots.push([p.x, p.y, 5 * K]); }
+  }
+  log(`parks ${parks.length}: ${setPieces.filter((q) => q[0] === 0).length} band shell, ${setPieces.filter((q) => q[0] === 1).length} name signs ` +
+    `(${pieceText.length} parks), ${walks.length} riverwalks (${Math.round(walks.reduce((m, w) => m + G.lineLength(w.p), 0) / K)} m), ${mappedFountains} mapped fountains`);
+
   // ---- Street lamps ---------------------------------------------------------------
   // A column at the kerb at the corners of the junctions and down each block
   // between them -- never in a carriageway (a driveway's or an alley's mouth
@@ -685,11 +825,11 @@ async function main() {
   };
   const nearHardware = (x, y, d) => furniture.some((f) => f[0] !== 3 && Math.abs(f[1] - x) < d && Math.abs(f[2] - y) < d);
   const downtown = (x, y) => contextAt(x, y) === 'commercial';
-  const tryLamp = (x, y, toward, corner) => {
+  const tryLamp = (x, y, toward, corner, style) => {
     if (!inDistrict(x, y) || inBuilding(x, y, 0.6 * K) || inWater(x, y) || onDeck(x, y)) return false;
     if (inCarriage(x, y, 0.35 * K) || onCrossing(x, y, 2 * K) || (!corner && inJunction(x, y, 4 * K))) return false;
     if (nearLamp(x, y, 9 * K) || nearHardware(x, y, 2.5 * K)) return false;
-    const q = { k: 'lamp', x, y, a: toward, t: downtown(x, y) ? 1 : 0 };
+    const q = { k: 'lamp', x, y, a: toward, t: style !== undefined ? style : downtown(x, y) ? 1 : 0 };
     lamps.push(q); props.push(q);
     const key = Math.floor(x / LG) + ',' + Math.floor(y / LG);
     (lgrid.get(key) || lgrid.set(key, []).get(key)).push(q);
@@ -714,6 +854,31 @@ async function main() {
     if (e.type !== 'node' || !e.tags || e.tags.highway !== 'street_lamp') continue;
     const q = project(e.lat, e.lon);
     if (tryLamp(q[0], q[1], towardStreet(q[0], q[1]), true)) mappedLamps++;
+  }
+  // The riverwalks: a lantern at the wall, and between each two a bench at the
+  // promenade's inner edge, looking out over the water.
+  let walkLamps = 0, walkBenches = 0;
+  for (const w of walks) {
+    const p = w.p;
+    let next = 6 * K, acc = 0, flip = 0;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const ax = p[i], ay = p[i + 1], bx = p[i + 2], by = p[i + 3], len = Math.hypot(bx - ax, by - ay);
+      if (len < 1) continue;
+      const tx = (bx - ax) / len, ty = (by - ay) / len, nx = -ty * w.s, ny = tx * w.s;
+      while (next <= acc + len) {
+        const u = next - acc, x = ax + tx * u, y = ay + ty * u;
+        if (flip++ % 2 === 0) {
+          if (tryLamp(x + nx * 1.2 * K, y + ny * 1.2 * K, Math.atan2(-ny, -nx), true, 1)) walkLamps++;
+        } else {
+          const qx = x + nx * (WALK_W - 0.9 * K), qy = y + ny * (WALK_W - 0.9 * K);
+          if (!inBuilding(qx, qy, 1 * K) && !roadNear(qx, qy, 1 * K) && !keepClear(qx, qy, -WALK_W + 0.5 * K)) {
+            props.push({ k: 'bench', x: qx, y: qy, a: Math.atan2(ty, tx) - Math.PI / 2 }); walkBenches++;
+          }
+        }
+        next += 11 * K;
+      }
+      acc += len;
+    }
   }
   // Corners: where two arms of a junction meet, a lamp set back from both kerbs.
   for (const jn of junctions) {
@@ -755,7 +920,8 @@ async function main() {
       if (carry < 0) carry = 0;
     }
   }
-  log(`lamps ${lamps.length}: ${mappedLamps} mapped, ${cornerLamps} at corners, ${lampCount} down the blocks (${lamps.filter((q) => q.t === 1).length} downtown posts)`);
+  log(`lamps ${lamps.length}: ${mappedLamps} mapped, ${walkLamps} on the riverwalks (and ${walkBenches} benches), ${cornerLamps} at corners, ` +
+    `${lampCount} down the blocks (${lamps.filter((q) => q.t === 1).length} lantern posts)`);
   // Trees in the parks.
   for (const a of areas) {
     if (!['park', 'school', 'cemetery', 'grass'].includes(a.kind) || a.areaM2 < 150) continue;
@@ -764,7 +930,8 @@ async function main() {
       for (let y = bb[1] + step / 2; y < bb[3]; y += step) {
         const jx = x + (hash01(a.osm, 't', x, y) - 0.5) * step * 0.8, jy = y + (hash01(a.osm, 't', y, x) - 0.5) * step * 0.8;
         if (hash01(a.osm, 'keep', x, y) > (a.kind === 'park' ? 0.55 : 0.3)) continue;
-        if (!inDistrict(jx, jy) || !G.pointInRing(jx, jy, a.ring) || !fits(jx, jy, 34 * Math.max(1, SK * 0.6)) || roadNear(jx, jy, 2 * K)) continue;
+        if (!inDistrict(jx, jy) || !G.pointInRing(jx, jy, a.ring) || !fits(jx, jy, 34 * Math.max(1, SK * 0.6)) || roadNear(jx, jy, 2 * K) ||
+          keepClear(jx, jy, 2 * K)) continue;
         props.push({ k: 'tree', x: jx, y: jy });
       }
   }
@@ -913,6 +1080,8 @@ async function main() {
   let invented = 0;
   for (const b of buildings) {
     if (b.biz || b.hero || b.canopy || b.shape === 'steeple' || HISTORIC_B.has(b.tags.building)) continue;
+    // Nor is anything invented inside a public park (Bicentennial Park's theatre).
+    if (parkOf(b.cx, b.cy)) continue;
     if (!(b.style === 'downtown_midrise' || b.style === 'historic_brick') || b.areaM2 < 60 || b.areaM2 > 3000 || b.storeys > 5) continue;
     if (hash01(b.osm, 'invent') > 0.62) continue;
     const pad = 12 * K, rs = nearRoads(b.bb, pad);
@@ -1062,6 +1231,7 @@ async function main() {
     if (p.a !== undefined) o.a = Math.round(p.a * 1000) / 1000;
     if (p.l !== undefined) o.l = r1(p.l);
     if (p.t !== undefined) o.t = p.t;
+    if (p.s !== undefined) o.s = ri(p.s);
     return o;
   });
   const outSolids = allSolids.map((q) => {
@@ -1072,7 +1242,7 @@ async function main() {
 
   // ---- Spatial grid, one cell per game chunk ------------------------------------------
   const cols = CX1 - CX0 + 1, rows = CY1 - CY0 + 1;
-  const cells = Array.from({ length: cols * rows }, () => ({ b: [], s: [], r: [], a: [], w: [], d: [], l: [], p: [], f: [] }));
+  const cells = Array.from({ length: cols * rows }, () => ({ b: [], s: [], r: [], a: [], w: [], d: [], l: [], p: [], f: [], k: [], q: [] }));
   const putBox = (list, id, b, pad = 0) => {
     const c0 = Math.max(CX0, Math.floor((b[0] - pad) / CHUNK)), c1 = Math.min(CX1, Math.floor((b[2] + pad) / CHUNK));
     const r0 = Math.max(CY0, Math.floor((b[1] - pad) / CHUNK)), r1_ = Math.min(CY1, Math.floor((b[3] + pad) / CHUNK));
@@ -1100,6 +1270,11 @@ async function main() {
   outProps.forEach((p, i) => putPoint('p', i, p.x, p.y));
   for (let i = furniture.length - 1; i >= 0; i--) if (!inGrid(furniture[i][1], furniture[i][2])) furniture.splice(i, 1);
   furniture.forEach((f, i) => putPoint('f', i, f[1], f[2]));
+  for (let i = setPieces.length - 1; i >= 0; i--) if (!inGrid(setPieces[i][1], setPieces[i][2])) setPieces.splice(i, 1);
+  const outPieces = setPieces.map((q) => [q[0], ri(q[1]), ri(q[2]), Math.round(q[3] * 1000) / 1000, r1(q[4]), r1(q[5]), q[6]]);
+  outPieces.forEach((q, i) => putPoint('k', i, q[1], q[2]));
+  const outWalks = walks.map((w) => ({ p: intArr(w.p), s: w.s }));
+  outWalks.forEach((w, i) => putBox('q', i, G.bbox(w.p), WALK_W + 2 * K));
   const outCells = cells.map((c) => {
     const o = {};
     for (const k of Object.keys(c)) if (c[k].length) o[k] = c[k];
@@ -1125,6 +1300,10 @@ async function main() {
     // toward the traffic it faces), stop line x0, y0, x1, y1 (all 0 on an
     // approach's second pole), heads]. signals: [x, y, cycle offset x1000].
     furniture, signals: signalJ,
+    // Park set pieces: [kind (0 band shell, 1 name sign, 2 grand fountain), x, y, facing, half
+    // depth, half width, text (into pieceText) or -1]; walks: promenades along
+    // the water, p its edge and s the side the land lies (+1 right of p).
+    pieces: outPieces, pieceText, walks: outWalks,
   };
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
   const text = JSON.stringify(asset);

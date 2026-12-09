@@ -58,12 +58,12 @@ const CityDistrict = (() => {
   let grid = null, cells = null;
   // Per-frame counts (the last frame drawn) beside running totals.
   const stats = { frame: -1, shells: 0, visible: 0, drawn: 0, walls: 0, patterned: 0, roofs: 0, shadows: 0, shadowBuilds: 0,
-    heightDraws: 0, chunksBuilt: 0, groundBakes: 0, ground: 0, groundAreas: 0, groundRoads: 0, groundCells: 0, signs: 0, furniture: 0 };
+    heightDraws: 0, chunksBuilt: 0, groundBakes: 0, ground: 0, groundAreas: 0, groundRoads: 0, groundCells: 0, signs: 0, furniture: 0, pieces: 0 };
   function frameStats() {
     const f = typeof frameCount === 'number' ? frameCount : 0;
     if (stats.frame === f) return;
     stats.frame = f; stats.visible = stats.drawn = stats.walls = stats.patterned = stats.roofs = stats.shadows = stats.heightDraws = 0;
-    stats.ground = stats.groundAreas = stats.groundRoads = stats.groundCells = stats.signs = stats.furniture = 0;
+    stats.ground = stats.groundAreas = stats.groundRoads = stats.groundCells = stats.signs = stats.furniture = stats.pieces = 0;
   }
   const lean = [0, 0];
 
@@ -140,6 +140,7 @@ const CityDistrict = (() => {
     LEAN_REACH = maxRise * 2.7 * LEAN_K + 20;
     prepGround();
     prepFurniture();
+    prepPieces();
     detail = { on: DETAIL, unitsPerMeter: UK, seams: 0, vents: 0, skylights: 0, chimneys: 0, storefronts: 0,
       manholes: 0, drains: 0, patches: 0, cracks: 0, stains: 0, lawnPatches: 0 };
     if (cellDecals) for (const d of cellDecals) {
@@ -192,7 +193,7 @@ const CityDistrict = (() => {
       colourKey: -1, wallStyle: ['', '', ''], roofStyle: '', roofStyles: ['', '', ''], trimStyle: '', pats: [undefined, undefined, undefined],
       shadowPath: null, shadowOx: NaN, shadowOy: NaN, shadowStyle: '', shadowRGB: -1,
       heightKey: '', heightWall: '', heightRoof: '',
-      boxes: null, gable: null, roofDetail: null, chimney: -1, storefront: false, awning: null,
+      boxes: null, gable: null, gables: null, roofDetail: null, chimney: -1, storefront: false, awning: null,
       seamStyle: '', shingleStyles: ['', '', ''], awningStyle: '', shopPats: [undefined, undefined, undefined],
       biz: null, pole: null, deck: null, saw: null, steeple: null, topZ: d.h, brandM: '', brandA: '',
     };
@@ -208,12 +209,81 @@ const CityDistrict = (() => {
     sh.storefront = DETAIL && (style === 'downtown_midrise' || style === 'historic_brick' || style === 'casino_hotel') && (d.lv || 1) >= 2;
     if (sh.storefront) sh.awning = sh.biz ? sh.biz.a : AWNINGS[Math.floor(hash(i, 31) * AWNINGS.length)];
     if (sh.biz && d.pl && !sh.isHero) sh.pole = poleOf(sh);
-    if (d.ft === 'steeple') sh.steeple = steepleOf(sh);
+    if (d.ft === 'steeple') {
+      sh.steeple = steepleOf(sh);
+      // A church: Joliet limestone, three in four, under steep slate roofs
+      // that follow its plan.
+      if (hash(i, 51) < .75) sh.wall = vivid(LIMESTONE[Math.floor(hash(i, 52) * LIMESTONE.length)], 1.15);
+      sh.roofCol = vivid(SLATE[Math.floor(hash(i, 53) * SLATE.length)], 1.1);
+      sh.gables = churchGables(sh);
+      if (sh.gables) { sh.gable = null; sh.boxes = null; sh.roofDetail = null; }
+      // Its tower clears the ridge, its spire the more.
+      if (sh.gables && sh.steeple) {
+        const need = sh.rise + sh.gables[0].pitch + 2.5 * UK - sh.steeple[3];
+        if (need > 0) { sh.steeple[3] += need; sh.steeple[4] += need * 1.3; }
+      }
+    }
     // The highest thing on it, for the cull and the shadow's reach.
     sh.topZ = sh.rise + (sh.gable ? sh.gable.pitch : 0) + (sh.feature === 'clocktower' ? 24 * SK : 0);
+    if (sh.gables) sh.topZ = Math.max(sh.topZ, sh.rise + sh.gables[0].pitch);
     if (sh.steeple) sh.topZ = Math.max(sh.topZ, sh.steeple[4] + 1.6 * UK);
     if (sh.pole) sh.topZ = Math.max(sh.topZ, sh.pole[2]);
     return sh;
+  }
+  // A church's roofs from its plan. Stepping along the plan's long axis, its
+  // width at each step: the nave is the common width the whole length, and a
+  // transept the run of steps half again as wide. Each is a gable, steeply
+  // pitched, the two ridges level, the transept's across the nave's.
+  const LIMESTONE = [[200, 188, 156], [188, 176, 146], [210, 200, 174]];
+  const SLATE = [[66, 74, 88], [78, 84, 96], [58, 66, 78]];
+  function gableRect(cx, cy, ang, hw, hh, pitch) {
+    hw += 2 * SK; hh += 2 * SK;
+    const c = Math.cos(ang), s = Math.sin(ang);
+    const P = (u, v) => [cx + u * c - v * s, cy + u * s + v * c];
+    const e = [P(-hw, -hh), P(hw, -hh), P(hw, hh), P(-hw, hh)], r = [P(-hw, 0), P(hw, 0)];
+    return { e: new Float64Array(e.flat()), r: new Float64Array(r.flat()), pitch, ax: c, ay: s, hh, hip: false, proj: new Float64Array(12) };
+  }
+  function churchGables(sh) {
+    const o = sh.obb;
+    if (!o) return null;
+    const c = Math.cos(o[4]), s = Math.sin(o[4]), hw = o[2], N = 24, step = 2 * hw / N;
+    const lo = new Float64Array(N), hi = new Float64Array(N), wd = new Float64Array(N), p = sh.poly, n = sh.n;
+    for (let k = 0; k < N; k++) {
+      const u = -hw + (k + .5) * step;
+      let v0 = Infinity, v1 = -Infinity;
+      for (let e = 0; e < n; e++) {
+        const f = (e + 1) % n, ax = p[e * 2] - o[0], ay = p[e * 2 + 1] - o[1], bx = p[f * 2] - o[0], by = p[f * 2 + 1] - o[1];
+        const au = ax * c + ay * s, bu = bx * c + by * s;
+        if ((au - u) * (bu - u) > 0 || au === bu) continue;
+        const av = -ax * s + ay * c, bv = -bx * s + by * c, v = av + (bv - av) * (u - au) / (bu - au);
+        if (v < v0) v0 = v;
+        if (v > v1) v1 = v;
+      }
+      lo[k] = v0; hi[k] = v1; wd[k] = v1 > v0 ? v1 - v0 : 0;
+    }
+    const ws = Array.from(wd).filter((w) => w > 0).sort((a, b) => a - b);
+    if (ws.length < 6) return null;
+    const wn = ws[Math.floor(ws.length * .35)];
+    const cs = [];
+    for (let k = 0; k < N; k++) if (wd[k] > 0 && Math.abs(wd[k] - wn) < wn * .25) cs.push((lo[k] + hi[k]) / 2);
+    cs.sort((a, b) => a - b);
+    const vc = cs.length ? cs[cs.length >> 1] : 0;
+    let k0 = 0, k1 = N - 1;
+    while (k0 < N && wd[k0] < wn * .6) k0++;
+    while (k1 >= 0 && wd[k1] < wn * .6) k1--;
+    if (k1 <= k0) return null;
+    const pitch = Math.max(10 * SK, Math.min(70 * SK, wn * .55));
+    const u0 = -hw + k0 * step, u1 = -hw + (k1 + 1) * step, um = (u0 + u1) / 2;
+    const out = [gableRect(o[0] + c * um - s * vc, o[1] + s * um + c * vc, o[4], (u1 - u0) / 2, wn / 2, pitch)];
+    let t0 = -1, t1 = -1;
+    for (let k = k0; k <= k1; k++) if (wd[k] > wn * 1.45) { if (t0 < 0) t0 = k; t1 = k; }
+    if (t0 >= 0 && t1 - t0 + 1 <= N * .5) {
+      let tl = Infinity, th = -Infinity;
+      for (let k = t0; k <= t1; k++) { tl = Math.min(tl, lo[k]); th = Math.max(th, hi[k]); }
+      const ta = -hw + t0 * step, tb = -hw + (t1 + 1) * step, tc = (ta + tb) / 2, tv = (tl + th) / 2;
+      out.unshift(gableRect(o[0] + c * tc - s * tv, o[1] + s * tc + c * tv, o[4] + Math.PI / 2, (th - tl) / 2, (tb - ta) / 2, pitch));
+    }
+    return out;
   }
   // A ridge along the plan's long axis: eaves at the rise, ridge above it.
   function gableOf(sh) {
@@ -372,13 +442,18 @@ const CityDistrict = (() => {
       else if (kind === 'dumpster') solid.push({ x: p.x, y: p.y, w: 40, h: 25, isDumpster: true, angle: p.a || 0 });
       else if (kind === 'bench') solid.push({ x: p.x, y: p.y, w: 84, h: 26, isBiomeProp: true, propType: 'BENCH', angle: (p.a || 0) + Math.PI / 2 });
       else if (kind === 'planter') solid.push({ x: p.x, y: p.y, w: 70, h: 70, isBiomeProp: true, propType: 'PLANTER', tint: r });
-      else if (kind === 'fountain') solid.push({ x: p.x, y: p.y, w: 190, h: 190, isBiomeProp: true, propType: 'FOUNTAIN', tint: r });
+      else if (kind === 'fountain') solid.push({ x: p.x, y: p.y, w: p.s || 190, h: p.s || 190, isBiomeProp: true, propType: 'FOUNTAIN', tint: r });
     }
     // A signal mast or a sign post is solid where it stands.
     if (c.f && furn) for (const id of c.f) {
       const f = furn[id];
       if (f.kind === 3) continue;
       solid.push({ x: f.x, y: f.y, w: f.kind === 0 ? 10 : 6, h: f.kind === 0 ? 10 : 6, cityPiece: true });
+    }
+    // A band shell's stage and a park's sign are solid where they stand.
+    if (c.k && pieces) for (const id of c.k) {
+      const q = pieces[id];
+      solid.push({ x: q.x, y: q.y, w: 2 * q.ex, h: 2 * q.ey, cityPiece: true });
     }
     return { solid, decor, decorBake, cars };
   }
@@ -465,6 +540,8 @@ const CityDistrict = (() => {
       ctx.strokeStyle = 'rgb(150,148,138)'; ctx.lineWidth = 1.3 * UK; ctx.stroke();
       ctx.strokeStyle = 'rgba(40,66,84,.8)'; ctx.lineWidth = 0.4 * UK; ctx.stroke();
     }
+    // The riverwalks along it.
+    if (c.q && A.walks) { const ws = c.q.map((id) => A.walks[id]); drawWalks(ctx, ws, ws.length, 'rgb(186,178,162)'); }
     // Bridge decks over the water: concrete with dark parapets.
     if (c.d) for (const id of c.d) {
       const d = A.decks[id];
@@ -1718,6 +1795,7 @@ const CityDistrict = (() => {
       ctx.globalAlpha = 1; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.setLineDash(NO_DASH);
       drawLand(ctx, F, L, T, R, B);
       drawWaterLive(ctx, F);
+      drawWalksLive(ctx, F);
       drawRoadsLive(ctx, F);
       drawFencesAndPlinths(ctx);
     } finally { ctx.restore(); }
@@ -2138,6 +2216,328 @@ const CityDistrict = (() => {
     ctx.strokeStyle = 'rgba(240,240,232,.92)'; ctx.lineWidth = .45 * UK; ctx.lineCap = 'butt'; ctx.stroke(); ctx.lineCap = 'round';
   }
 
+  // ---- Park set pieces: the band shell, the name signs, the riverwalks -----------------
+  // Baked by bake-joliet's parks section: Bicentennial Park's band shell, each
+  // named park's sign at its gates, and the promenade a park keeps along the
+  // water -- pavers and an iron railing on the wall here; its lanterns and
+  // benches are ordinary lamp and bench props.
+  let pieces = null, gsQ = null;
+  const WALK_W = 4.5 * UK;
+  function prepPieces() {
+    pieces = [];
+    for (const q of A.pieces || []) {
+      const fx = Math.cos(q[3]), fy = Math.sin(q[3]), hd = q[4], hw = q[5];
+      const ex = Math.abs(fx) * hd + Math.abs(fy) * hw, ey = Math.abs(fy) * hd + Math.abs(fx) * hw;
+      pieces.push({ cityShell: true, piece: true, kind: q[0], x: q[1], y: q[2], fx, fy, hd, hw, ex, ey,
+        text: q[6] >= 0 && A.pieceText ? A.pieceText[q[6]] : '', w: 2 * ex, h: 2 * ey, _depthKey: q[2] + ey });
+    }
+    gsQ = new Uint32Array((A.walks || []).length);
+    for (const w of A.walks || []) { w.mid = offsetLine(w.p, w.s * WALK_W / 2); w.rail = offsetLine(w.p, w.s * .8 * UK); }
+  }
+  // The pieces standing in the view, for the depth pass.
+  function collectPieces(masses) {
+    if (!pieces || !pieces.length) return;
+    const ch = A.chunk, pad = 320;
+    const L = viewLeft - pad, R = viewRight + pad, T = viewTop - pad, B = viewBottom + pad;
+    const c0 = Math.max(0, Math.floor(L / ch) - grid.cx0), c1 = Math.min(grid.cols - 1, Math.floor(R / ch) - grid.cx0);
+    const r0 = Math.max(0, Math.floor(T / ch) - grid.cy0), r1 = Math.min(grid.rows - 1, Math.floor(B / ch) - grid.cy0);
+    for (let j = r0; j <= r1; j++) for (let i = c0; i <= c1; i++) {
+      const c = cells[j * grid.cols + i], v = c && c.k;
+      if (!v) continue;
+      for (let q = 0; q < v.length; q++) {
+        const b = pieces[v[q]];
+        if (b.x + b.ex < L || b.x - b.ex > R || b.y + b.ey < T || b.y - b.ey > B) continue;
+        masses.push(b);
+      }
+    }
+  }
+  function drawPiece(ctx, b) {
+    massLean(b.x, b.y, 1, lean);
+    const ux = lean[0] * LEAN_K, uy = lean[1] * LEAN_K;
+    ctx.save();
+    try {
+      ctx.globalAlpha = 1; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.setLineDash(NO_DASH);
+      if (b.kind === 0) drawBandShell(ctx, b, ux, uy);
+      else if (b.kind === 2) drawGrandFountain(ctx, b, ux, uy);
+      else drawParkSign(ctx, b, ux, uy);
+    } finally { ctx.restore(); }
+    stats.pieces++;
+  }
+  // The sun, as the shells see it: from the side the shadows leave, high up.
+  function sunVec(out) {
+    const dx = typeof LIGHT_DX === 'number' ? LIGHT_DX : .6, dy = typeof LIGHT_DY === 'number' ? LIGHT_DY : .8, m = Math.hypot(dx, dy, 1.1);
+    out[0] = -dx / m; out[1] = -dy / m; out[2] = 1.1 / m;
+    return out;
+  }
+  const SUN = [0, 0, 1];
+  const shade = (c, k) => 'rgb(' + Math.min(255, c[0] * k | 0) + ',' + Math.min(255, c[1] * k | 0) + ',' + Math.min(255, c[2] * k | 0) + ')';
+  // A box's upright faces, the ones the lean shows, between heights z0 and
+  // z1(u) (a sloped top), in the frame (f, r) at (x, y).
+  function drawBoxSides(ctx, b, ux, uy, hd, hw, zAt, col) {
+    const fx = b.fx, fy = b.fy, rx = -fy, ry = fx;
+    sunVec(SUN);
+    for (const [nu, nv] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = fx * nu + rx * nv, ny = fy * nu + ry * nv;
+      if (nx * ux + ny * uy >= 0) continue;
+      const lit = .62 + .38 * Math.max(0, nx * SUN[0] + ny * SUN[1]) / Math.hypot(SUN[0], SUN[1]);
+      const a = nu ? [nu * hd, -hw] : [-hd, nv * hw], c = nu ? [nu * hd, hw] : [hd, nv * hw];
+      const za0 = zAt(a[0]), zc0 = zAt(c[0]);
+      const P = (u, v, z) => [b.x + fx * u + rx * v + ux * z, b.y + fy * u + ry * v + uy * z];
+      const p0 = P(a[0], a[1], 0), p1 = P(c[0], c[1], 0), p2 = P(c[0], c[1], zc0), p3 = P(a[0], a[1], za0);
+      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.lineTo(p3[0], p3[1]); ctx.closePath();
+      ctx.fillStyle = shade(col, lit); ctx.fill(); ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.2; ctx.stroke();
+    }
+  }
+  // Bicentennial Park's band shell: a stage and, over its back half, a quarter
+  // dome of white ribbed panels opening onto the lawn, lit warm inside after
+  // dark. The dome is drawn panel by panel, far ones first, each shaded by the
+  // sun: its outside where the camera sees the outside, its inside through
+  // the opening.
+  const BS_NT = 10, BS_NP = 4, bsQ = [];
+  function drawBandShell(ctx, b, ux, uy) {
+    const fx = b.fx, fy = b.fy, rx = -fy, ry = fx, hd = b.hd, hw = b.hw;
+    const R = hw * .96, zs = 1.1 * UK, Hs = R * 1.15, uo = -(hd - R);
+    const night = (typeof sceneLightDaylight === 'function' ? sceneLightDaylight() : 1) < .48;
+    // The stage: its sides, then its boards.
+    drawBoxSides(ctx, b, ux, uy, hd, hw, () => zs, [150, 146, 138]);
+    const P = (u, v, z) => [b.x + fx * u + rx * v + ux * z, b.y + fy * u + ry * v + uy * z];
+    const d0 = P(-hd, -hw, zs), d1 = P(hd, -hw, zs), d2 = P(hd, hw, zs), d3 = P(-hd, hw, zs);
+    ctx.beginPath(); ctx.moveTo(d0[0], d0[1]); ctx.lineTo(d1[0], d1[1]); ctx.lineTo(d2[0], d2[1]); ctx.lineTo(d3[0], d3[1]); ctx.closePath();
+    ctx.fillStyle = night ? 'rgb(150,112,74)' : 'rgb(128,96,66)'; ctx.fill(); ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.2; ctx.stroke();
+    // The dome's panels, each with its depth toward the camera.
+    sunVec(SUN);
+    bsQ.length = 0;
+    const dx = -ux, dy = -uy;
+    for (let i = 0; i < BS_NT; i++) for (let j = 0; j < BS_NP; j++) {
+      const t0 = Math.PI / 2 + Math.PI * i / BS_NT, t1 = Math.PI / 2 + Math.PI * (i + 1) / BS_NT;
+      const p0 = Math.PI / 2 * j / BS_NP, p1 = Math.PI / 2 * (j + 1) / BS_NP, tm = (t0 + t1) / 2, pm = (p0 + p1) / 2;
+      const cu = Math.cos(pm) * Math.cos(tm), cv = Math.cos(pm) * Math.sin(tm);
+      let nx = (cu * fx + cv * rx) / R, ny = (cu * fy + cv * ry) / R, nz = Math.sin(pm) / Hs;
+      const nm = Math.hypot(nx, ny, nz); nx /= nm; ny /= nm; nz /= nm;
+      const facing = nx * dx + ny * dy + nz;
+      const mu = uo + R * cu, mv = R * cv, mz = zs + Hs * Math.sin(pm);
+      const wx = b.x + fx * mu + rx * mv, wy = b.y + fy * mu + ry * mv;
+      bsQ.push([wx * dx + wy * dy + mz, i, j, facing > 0 ? 1 : 0, nx, ny, nz]);
+    }
+    bsQ.sort((p, q) => p[0] - q[0]);
+    const corner = (t, ph) => P(uo + R * Math.cos(ph) * Math.cos(t), R * Math.cos(ph) * Math.sin(t), zs + Hs * Math.sin(ph));
+    ctx.lineWidth = Math.max(1, .07 * UK);
+    for (const q of bsQ) {
+      const i = q[1], j = q[2], outer = q[3];
+      const t0 = Math.PI / 2 + Math.PI * i / BS_NT, t1 = Math.PI / 2 + Math.PI * (i + 1) / BS_NT;
+      const p0 = Math.PI / 2 * j / BS_NP, p1 = Math.PI / 2 * (j + 1) / BS_NP;
+      const a = corner(t0, p0), c = corner(t1, p0), e = corner(t1, p1), g = corner(t0, p1);
+      const s = Math.max(0, (outer ? 1 : -1) * (q[4] * SUN[0] + q[5] * SUN[1] + q[6] * SUN[2]));
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(c[0], c[1]); ctx.lineTo(e[0], e[1]); ctx.lineTo(g[0], g[1]); ctx.closePath();
+      const rib = (i % 2 ? .93 : 1) * (j === 0 ? .9 : 1);
+      ctx.fillStyle = outer ? shade([232, 232, 224], (.42 + .66 * s) * rib) : night ? shade([255, 214, 150], .82 + .18 * s) : shade([238, 230, 210], (.66 + .34 * s) * rib);
+      ctx.fill();
+      ctx.strokeStyle = outer ? 'rgba(60,62,70,.35)' : 'rgba(120,96,60,.3)'; ctx.stroke();
+    }
+    // The lip of the opening, in one line over the panels' edges.
+    ctx.beginPath();
+    for (let k = 0; k <= 2 * BS_NP; k++) {
+      const ph = Math.PI / 2 * (k <= BS_NP ? k / BS_NP : (2 * BS_NP - k) / BS_NP), t = k <= BS_NP ? Math.PI / 2 : 3 * Math.PI / 2;
+      const p = corner(t, ph);
+      if (k) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]);
+    }
+    ctx.strokeStyle = CEL_INK; ctx.lineWidth = Math.max(2, .3 * UK); ctx.stroke();
+    ctx.strokeStyle = 'rgb(246,244,236)'; ctx.lineWidth = Math.max(1, .14 * UK); ctx.stroke();
+  }
+  // A park's name at its gates: a limestone plinth whose top slopes up from the
+  // street, and on that top its panel -- park green, the name in cream capitals,
+  // laid to read the right way up on screen.
+  const nameSprites = new Map();
+  function nameSprite(text) {
+    let cv = nameSprites.get(text);
+    if (cv !== undefined) return cv;
+    cv = null;
+    try {
+      if (typeof document !== 'undefined' && document.createElement) {
+        const words = text.toUpperCase().split(/\s+/);
+        let lines = [words.join(' ')];
+        if (lines[0].length > 14 && words.length > 1) {
+          let best = 1, bd = Infinity;
+          for (let k = 1; k < words.length; k++) { const d = Math.abs(words.slice(0, k).join(' ').length - words.slice(k).join(' ').length); if (d < bd) { bd = d; best = k; } }
+          lines = [words.slice(0, best).join(' '), words.slice(best).join(' ')];
+        }
+        const W = 512, H = 148, c = document.createElement('canvas');
+        c.width = W; c.height = H;
+        const q = c.getContext('2d');
+        if (q) {
+          q.fillStyle = 'rgb(36,70,50)'; q.fillRect(0, 0, W, H);
+          q.strokeStyle = 'rgb(206,176,98)'; q.lineWidth = 8; q.strokeRect(10, 10, W - 20, H - 20);
+          q.fillStyle = 'rgb(242,230,190)'; q.textAlign = 'center'; q.textBaseline = 'middle';
+          const px = lines.length > 1 ? 46 : 58;
+          q.font = '700 ' + px + 'px Georgia, serif';
+          lines.forEach((l, k) => q.fillText(l, W / 2, H / 2 + (k - (lines.length - 1) / 2) * px * 1.08, W - 44));
+          cv = c;
+        }
+      }
+    } catch (e) { cv = null; }
+    nameSprites.set(text, cv);
+    return cv;
+  }
+  function drawParkSign(ctx, b, ux, uy) {
+    const fx = b.fx, fy = b.fy, rx = -fy, ry = fx, hd = b.hd, hw = b.hw, z0 = .55 * UK, z1 = 1.35 * UK;
+    // The top runs from z1 at the back down to z0 at the street side.
+    const zAt = (u) => z1 + (z0 - z1) * (u + hd) / (2 * hd);
+    drawBoxSides(ctx, b, ux, uy, hd, hw, zAt, [204, 194, 170]);
+    const P = (u, v, z) => [b.x + fx * u + rx * v + ux * z, b.y + fy * u + ry * v + uy * z];
+    const fl = P(hd, -hw, z0), fr = P(hd, hw, z0), br = P(-hd, hw, z1), bl = P(-hd, -hw, z1);
+    ctx.beginPath(); ctx.moveTo(fl[0], fl[1]); ctx.lineTo(fr[0], fr[1]); ctx.lineTo(br[0], br[1]); ctx.lineTo(bl[0], bl[1]); ctx.closePath();
+    ctx.fillStyle = 'rgb(214,206,186)'; ctx.fill(); ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.2; ctx.stroke();
+    const cv = b.text ? nameSprite(b.text) : null;
+    if (!cv) return;
+    // The panel inset in the top, its lettering along whichever of its edges
+    // runs left to right on screen.
+    const k = .86, m = .78;
+    const c0 = P(hd * m, -hw * k, z0 + (z1 - z0) * (1 - m) / 2), c1 = P(hd * m, hw * k, z0 + (z1 - z0) * (1 - m) / 2);
+    const c3 = P(-hd * m, -hw * k, z1 - (z1 - z0) * (1 - m) / 2);
+    let ox = c0[0], oy = c0[1], ax = c1[0] - c0[0], ay = c1[1] - c0[1], bx = c3[0] - c0[0], by = c3[1] - c0[1];
+    if (Math.abs(ax) >= Math.abs(ay) ? ax < 0 : ay < 0) { ox += ax; oy += ay; ax = -ax; ay = -ay; }
+    // Down the lettering is clockwise from along it.
+    if (ax * by - ay * bx < 0) { ox += bx; oy += by; bx = -bx; by = -by; }
+    ctx.save();
+    ctx.transform(ax / cv.width, ay / cv.width, bx / cv.height, by / cv.height, ox, oy);
+    ctx.drawImage(cv, 0, 0);
+    ctx.restore();
+  }
+  // A grand fountain (one the map draws 12 m or more across): a limestone basin,
+  // its water rippling out from a two-tier bowl whose spray stands high, and a
+  // ring of jets arcing in from the rim; lit from under the water after dark.
+  const FJ = 8;
+  function drawGrandFountain(ctx, b, ux, uy) {
+    const r = b.hw, zc = .6 * UK, zw = .42 * UK, x = b.x, y = b.y;
+    const t = (typeof millis === 'function' ? +millis() || 0 : 0) / 1000;
+    const night = (typeof sceneLightDaylight === 'function' ? sceneLightDaylight() : 1) < .48;
+    const C = (cx, cy, rad, z) => { ctx.beginPath(); ctx.arc(cx + ux * z, cy + uy * z, rad, 0, TAU); };
+    // The basin wall (its side, where the lean shows it), its coping, the water.
+    C(x, y, r, 0); ctx.fillStyle = 'rgb(150,142,126)'; ctx.fill();
+    C(x, y, r, zc); ctx.fillStyle = 'rgb(206,198,178)'; ctx.fill(); ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.2; ctx.stroke();
+    C(x, y, r - .9 * UK, zw); ctx.fillStyle = night ? 'rgb(86,170,196)' : 'rgb(78,142,170)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(30,58,72,.55)'; ctx.lineWidth = .25 * UK; ctx.stroke();
+    // Ripples running out from the middle.
+    ctx.lineWidth = .12 * UK;
+    for (let k = 0; k < 4; k++) {
+      const q = (t * .22 + k / 4) % 1;
+      ctx.strokeStyle = 'rgba(214,240,250,' + (.5 * (1 - q)).toFixed(3) + ')';
+      C(x, y, (r - 1 * UK) * (.3 + .7 * q), zw); ctx.stroke();
+    }
+    // The ring of jets: each an arc from the rim into the water, its drops
+    // running down it.
+    const rj = r - .6 * UK, land = r * .42, peak = 2.2 * UK;
+    for (let k = 0; k < FJ; k++) {
+      const a = k / FJ * TAU, ca = Math.cos(a), sa = Math.sin(a);
+      const sx = x + ca * rj, sy = y + sa * rj, ex = x + ca * land, ey = y + sa * land;
+      const mx = (sx + ex) / 2, my = (sy + ey) / 2;
+      ctx.beginPath(); ctx.moveTo(sx + ux * zc, sy + uy * zc);
+      ctx.quadraticCurveTo(mx + ux * (peak * 2 - (zc + zw) / 2), my + uy * (peak * 2 - (zc + zw) / 2), ex + ux * zw, ey + uy * zw);
+      ctx.strokeStyle = 'rgba(236,248,255,.55)'; ctx.lineWidth = .3 * UK; ctx.stroke();
+      ctx.fillStyle = 'rgba(244,252,255,.85)';
+      for (let d = 0; d < 3; d++) {
+        const s = (t * .9 + d / 3 + k * .13) % 1, u1 = 1 - s;
+        const px = u1 * u1 * sx + 2 * u1 * s * mx + s * s * ex, py = u1 * u1 * sy + 2 * u1 * s * my + s * s * ey;
+        const pz = u1 * u1 * zc + 2 * u1 * s * (peak * 2 - (zc + zw) / 2) + s * s * zw;
+        ctx.beginPath(); ctx.arc(px + ux * pz, py + uy * pz, .16 * UK, 0, TAU); ctx.fill();
+      }
+      ctx.fillStyle = 'rgba(236,248,255,.45)';
+      ctx.beginPath(); ctx.arc(ex + ux * zw, ey + uy * zw, (.35 + .12 * Math.sin(t * 6 + k)) * UK, 0, TAU); ctx.fill();
+    }
+    // The bowls on their column, the lower one catching what spills.
+    const tiers = [[r * .3, 1.0 * UK], [r * .15, 1.9 * UK]];
+    for (const [br, bz] of tiers) {
+      C(x, y, br * .2, bz - .5 * UK); ctx.fillStyle = 'rgb(168,160,142)'; ctx.fill();
+      C(x, y, br, bz); ctx.fillStyle = 'rgb(198,190,170)'; ctx.fill(); ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1; ctx.stroke();
+      C(x, y, br * .78, bz); ctx.fillStyle = night ? 'rgb(120,196,220)' : 'rgb(110,170,196)'; ctx.fill();
+    }
+    // The spray from the top bowl, standing up and falling back in a veil.
+    const z0 = 1.9 * UK, z1 = (3.8 + .25 * Math.sin(t * 3.1)) * UK;
+    ctx.beginPath(); ctx.moveTo(x + ux * z0, y + uy * z0); ctx.lineTo(x + ux * z1, y + uy * z1);
+    ctx.strokeStyle = 'rgba(244,252,255,.8)'; ctx.lineWidth = .45 * UK; ctx.stroke();
+    C(x, y, r * .2, (z0 + z1) / 2); ctx.strokeStyle = 'rgba(236,248,255,.35)'; ctx.lineWidth = .2 * UK; ctx.stroke();
+    C(x, y, .5 * UK, z1); ctx.fillStyle = 'rgba(250,254,255,.9)'; ctx.fill();
+  }
+
+  // Their shadows: the outline of each, carried along the sun by its height.
+  const hullPts = [];
+  function pieceShadows(ctx, ox, oy) {
+    if (!pieces || !pieces.length) return 0;
+    let n = 0;
+    const count = pieces.length;
+    for (let i = 0; i < count; i++) {
+      const b = pieces[i];
+      if (b.x + b.ex + 400 < viewLeft || b.x - b.ex - 400 > viewRight || b.y + b.ey + 400 < viewTop || b.y - b.ey - 400 > viewBottom) continue;
+      const fx = b.fx, fy = b.fy, rx = -fy, ry = fx;
+      hullPts.length = 0;
+      const add = (u, v, z) => { hullPts.push([b.x + fx * u + rx * v + ox * z, b.y + fy * u + ry * v + oy * z]); };
+      if (b.kind === 0) {
+        const R = b.hw * .96, zs = 1.1 * UK, Hs = R * 1.15, uo = -(b.hd - R);
+        for (const u of [-b.hd, b.hd]) for (const v of [-b.hw, b.hw]) { add(u, v, 0); add(u, v, zs); }
+        for (let i2 = 0; i2 <= 8; i2++) for (let j = 0; j <= 4; j++) {
+          const t = Math.PI / 2 + Math.PI * i2 / 8, ph = Math.PI / 2 * j / 4;
+          add(uo + R * Math.cos(ph) * Math.cos(t), R * Math.cos(ph) * Math.sin(t), zs + Hs * Math.sin(ph));
+        }
+      } else if (b.kind === 2) {
+        for (let k = 0; k < 12; k++) { const a = k / 12 * TAU, c = Math.cos(a) * b.hw, s2 = Math.sin(a) * b.hw; add(c, s2, 0); add(c, s2, .6 * UK); }
+        add(0, 0, 3.8 * UK);
+      } else for (const u of [-b.hd, b.hd]) for (const v of [-b.hw, b.hw]) { add(u, v, 0); add(u, v, u < 0 ? 1.35 * UK : .55 * UK); }
+      const h = convexHull(hullPts);
+      ctx.beginPath();
+      for (let k = 0; k < h.length; k++) { if (k) ctx.lineTo(h[k][0], h[k][1]); else ctx.moveTo(h[k][0], h[k][1]); }
+      ctx.closePath(); ctx.fill();
+      n++;
+    }
+    return n;
+  }
+  function convexHull(pts) {
+    const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    if (p.length < 3) return p;
+    const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lo = [], up = [];
+    for (const q of p) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+    for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+    lo.pop(); up.pop();
+    return lo.concat(up);
+  }
+  // The riverwalks: a kerb, pavers the width of the walk on the land side of
+  // the wall, and on the wall an iron railing -- its shadow, the rail, a post
+  // every 2 m.
+  const RAIL_DASH = [.3 * UK, 1.7 * UK];
+  function drawWalks(ctx, list, n, paver) {
+    if (!n) return;
+    ctx.save();
+    try {
+      ctx.lineJoin = 'round'; ctx.lineCap = 'butt'; ctx.setLineDash(NO_DASH);
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) traceLine(ctx, list[i].mid);
+      ctx.strokeStyle = 'rgb(150,146,136)'; ctx.lineWidth = WALK_W + .5 * UK; ctx.stroke();
+      ctx.strokeStyle = paver; ctx.lineWidth = WALK_W; ctx.stroke();
+      const sx = (typeof LIGHT_DX === 'number' ? LIGHT_DX : .6) * .9 * UK, sy = (typeof LIGHT_DY === 'number' ? LIGHT_DY : .8) * .9 * UK;
+      ctx.save(); ctx.translate(sx, sy);
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) traceLine(ctx, list[i].rail);
+      ctx.strokeStyle = 'rgba(0,0,0,.22)'; ctx.lineWidth = .22 * UK; ctx.stroke();
+      ctx.restore();
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) traceLine(ctx, list[i].rail);
+      ctx.strokeStyle = 'rgb(30,32,36)'; ctx.lineWidth = .16 * UK; ctx.stroke();
+      ctx.setLineDash(RAIL_DASH); ctx.lineWidth = .36 * UK; ctx.stroke();
+    } finally { ctx.setLineDash(NO_DASH); ctx.restore(); }
+  }
+  // The live pass: the walks of the cells in view, once each.
+  const glQ = [];
+  function drawWalksLive(ctx, F) {
+    if (!A.walks || !A.walks.length || !gsQ) return;
+    glQ.length = 0;
+    for (let k = 0; k < gnC; k++) {
+      const c = cells[glC[k]], v = c && c.q;
+      if (!v) continue;
+      for (let q = 0; q < v.length; q++) { const id = v[q]; if (gsQ[id] !== gFrame) { gsQ[id] = gFrame; glQ.push(A.walks[id]); } }
+    }
+    drawWalks(ctx, glQ, glQ.length, F.plaza);
+  }
+
   // ---- Shells in the depth pass ------------------------------------------------------
   // Every shell whose footprint or leaned roof reaches the view, keyed for the
   // sort the way CityBuildings3D.depth() keys its blocks.
@@ -2184,6 +2584,7 @@ const CityDistrict = (() => {
       if (split) { b._splitMass = true; roofs.push(b); } else masses.push(b);
     }
     collectFurniture(masses);
+    collectPieces(masses);
   }
   function project(b) {
     if (b.frame !== frameCount) shellLean(b);
@@ -2253,7 +2654,7 @@ const CityDistrict = (() => {
     let pat = b.pats[band];
     if (pat !== undefined) return pat;
     const stone = !b.deck && !b.glass && (b.style === 'civic_campus' || !!b.steeple);
-    const key = b.wallStyle[band] + (b.glass ? 'g' : '') + (b.night ? 'n' : '') + b.style[0] + (b.deck ? 'd' : '') + (stone ? 'm' : '');
+    const key = b.wallStyle[band] + (b.glass ? 'g' : '') + (b.night ? 'n' : '') + b.style[0] + (b.deck ? 'd' : '') + (stone ? 'm' : '') + (b.steeple ? 'L' : '');
     pat = tiles.get(key);
     if (pat !== undefined) { b.pats[band] = pat; return pat; }
     pat = null;
@@ -2274,6 +2675,27 @@ const CityDistrict = (() => {
         } else if (b.style === 'industrial') {
           q.fillStyle = frame; q.fillRect(0, 2, TILE, 4); q.fillStyle = winStyle; q.fillRect(1, 3, TILE - 2, 2);
           q.fillStyle = 'rgba(0,0,0,.10)'; for (let x = 0; x < TILE; x += 3) q.fillRect(x, 6, 1, TILE - 6);
+        } else if (b.steeple && !b.glass) {
+          // A church's bay: coursed limestone and a lancet -- a tall window
+          // pointed at the top -- of stained glass in a stone frame, glowing
+          // warm from inside after dark.
+          q.fillStyle = 'rgba(46,42,36,.16)';
+          for (let y = 0; y < TILE; y += 4) {
+            q.fillRect(0, y, TILE, 1);
+            for (let x = ((y >> 2) & 1) ? 4 : 0; x < TILE; x += 8) q.fillRect(x, y, 1, 4);
+          }
+          const arch = (inset) => {
+            q.beginPath(); q.moveTo(4.5 + inset, 15); q.lineTo(4.5 + inset, 7.5);
+            q.quadraticCurveTo(4.5 + inset, 3.2 + inset, 8, 1.4 + inset * 1.4);
+            q.quadraticCurveTo(11.5 - inset, 3.2 + inset, 11.5 - inset, 7.5); q.lineTo(11.5 - inset, 15); q.closePath();
+          };
+          arch(0); q.fillStyle = frame; q.fill();
+          arch(1); q.save(); q.clip();
+          const glassCols = b.night ? ['rgb(255,206,120)', 'rgb(255,170,96)', 'rgb(255,226,150)'] : ['rgb(52,78,150)', 'rgb(150,44,52)', 'rgb(196,156,62)'];
+          for (let x = 5, k = 0; x < 11; x += 2, k++) { q.fillStyle = glassCols[(k + band) % 3]; q.fillRect(x, 0, 2, TILE); }
+          q.fillStyle = 'rgba(255,255,255,.18)'; q.fillRect(5, 0, 6, 1.5);
+          q.restore();
+          q.fillStyle = frame; q.fillRect(7.5, 5, 1, 10); q.fillRect(5, 10, 6, .8);
         } else if (b.glass) {
           q.fillStyle = frame; q.fillRect(0, 3, TILE, 10);
           q.fillStyle = winStyle; q.fillRect(1, 4, TILE - 2, 8);
@@ -2381,6 +2803,7 @@ const CityDistrict = (() => {
     const ctx = drawingContext;
     frameStats();
     if (b.furniture) { if (part !== 2) drawFurniture(ctx, b); return true; }
+    if (b.piece) { if (part !== 2) drawPiece(ctx, b); return true; }
     const m = project(b);
     colours(b);
     ctx.save();
@@ -2441,6 +2864,16 @@ const CityDistrict = (() => {
   }
   const DASH_BULBS = [2, 3], DASH_NONE = [];
   function drawRoof(ctx, b, edge) {
+    if (b.gables) {
+      // A church: what its gables leave of the plan (aisles, an apse) is a low
+      // slate flat at the eaves; then the transept and the nave over it.
+      const t = b.top;
+      ctx.fillStyle = b.roofStyle; ctx.beginPath(); tracePoly(ctx, t); ctx.fill();
+      ctx.lineJoin = 'bevel'; ctx.lineWidth = edge ? 1.3 : 1; ctx.strokeStyle = 'rgba(26,22,38,.7)'; ctx.stroke();
+      for (let k = 0; k < b.gables.length; k++) drawGable(ctx, b, edge, b.gables[k]);
+      drawRoofExtras(ctx, b);
+      return;
+    }
     if (b.gable) {
       if (b.gable.hip) drawHip(ctx, b, edge); else drawGable(ctx, b, edge);
       drawRoofExtras(ctx, b);
@@ -2515,8 +2948,8 @@ const CityDistrict = (() => {
     }
     ctx.fill(); ctx.stroke();
   }
-  function drawGable(ctx, b, edge) {
-    const G = b.gable, e = G.e, r = G.r, ux = b.ux, uy = b.uy, z = b.rise, zr = z + G.pitch, P = G.proj;
+  function drawGable(ctx, b, edge, G = b.gable) {
+    const e = G.e, r = G.r, ux = b.ux, uy = b.uy, z = b.rise, zr = z + G.pitch, P = G.proj;
     for (let i = 0; i < 4; i++) { P[i * 2] = e[i * 2] + ux * z; P[i * 2 + 1] = e[i * 2 + 1] + uy * z; }
     P[8] = r[0] + ux * zr; P[9] = r[1] + uy * zr; P[10] = r[2] + ux * zr; P[11] = r[3] + uy * zr;
     const dx = typeof LIGHT_DX === 'number' ? LIGHT_DX : .6, dy = typeof LIGHT_DY === 'number' ? LIGHT_DY : .8;
@@ -2634,6 +3067,28 @@ const CityDistrict = (() => {
       else { path.moveTo(ax + sx, ay + sy); path.lineTo(bx + sx, by + sy); path.lineTo(bx, by); path.lineTo(ax, ay); }
       path.closePath();
     }
+    // A church's roofs and steeple throw theirs as well: each gable's ridge
+    // above the eaves, and the spire's point far out along the sun.
+    if (b.gables || b.steeple) {
+      const ring = (list) => {
+        const h = convexHull(list);
+        if (h.length < 3) return;
+        path.moveTo(h[0][0], h[0][1]); for (let k = 1; k < h.length; k++) path.lineTo(h[k][0], h[k][1]); path.closePath();
+      };
+      if (b.gables) for (const G of b.gables) {
+        const zr = z + G.pitch, e = G.e, r = G.r, list = [];
+        for (let k = 0; k < 8; k += 2) list.push([e[k] + sx, e[k + 1] + sy]);
+        list.push([r[0] + qx * zr, r[1] + qy * zr], [r[2] + qx * zr, r[3] + qy * zr]);
+        ring(list);
+      }
+      if (b.steeple) {
+        const S = b.steeple, h = S[2], list = [[S[0] + qx * S[4], S[1] + qy * S[4]]];
+        for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+          list.push([S[0] + u * h + sx, S[1] + v * h + sy], [S[0] + u * h + qx * S[3], S[1] + v * h + qy * S[3]]);
+        }
+        ring(list);
+      }
+    }
     b.shadowPath = path; b.shadowOx = qx; b.shadowOy = qy; stats.shadowBuilds++;
     return path;
   }
@@ -2654,7 +3109,7 @@ const CityDistrict = (() => {
     const count = queryRect(L, R, T, B);
     {
       for (let k = 0; k < count; k++) {
-        const b = shells[visList[k]], z = b.rise;
+        const b = shells[visList[k]], z = b.gables || b.steeple ? b.topZ : b.rise;
         const ex0 = Math.min(b.x0, b.x0 + ox * z), ex1 = Math.max(b.x1, b.x1 + ox * z);
         const ey0 = Math.min(b.y0, b.y0 + oy * z), ey1 = Math.max(b.y1, b.y1 + oy * z);
         if (ex1 < viewLeft - 20 || ex0 > viewRight + 20 || ey1 < viewTop - 20 || ey0 > viewBottom + 20) continue;
@@ -2668,6 +3123,15 @@ const CityDistrict = (() => {
         } else ctx.fillStyle = fixed || 'rgba(' + (sr | 0) + ',' + (sg | 0) + ',' + (sb | 0) + ',' + (0.45 * SD) + ')';
         ctx.fill(path);
         stats.shadows++;
+      }
+      // The park pieces, in the same shade.
+      if (pieces && pieces.length) {
+        if (layer) {
+          const c = typeof celShadowRGB === 'function' ? celShadowRGB(viewLeft, viewTop) : null;
+          ctx.fillStyle = c ? 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')' : 'rgb(0,0,0)';
+          if (typeof celShadowLayerMark === 'function') celShadowLayerMark(viewLeft - 400, viewTop - 400, viewRight + 400, viewBottom + 400);
+        } else ctx.fillStyle = fixed || 'rgba(' + (sr | 0) + ',' + (sg | 0) + ',' + (sb | 0) + ',' + (0.45 * SD) + ')';
+        stats.shadows += pieceShadows(ctx, ox, oy);
       }
     }
     ctx.fillStyle = was;
@@ -2851,7 +3315,8 @@ const CityDistrict = (() => {
   function diagnostics() {
     return Object.assign({ flag: FLAG, ready: ready(), failed: failed ? String(failed.message || failed) : null,
       asset: A ? { id: A.id, buildings: A.buildings.length, roads: A.roads.length, solids: A.solids.length, props: A.props.length,
-        chunks: grid.cols * grid.rows, attribution: A.attribution, furniture: furn ? furn.length : 0, signals: (A.signals || []).length } : null, detail,
+        chunks: grid.cols * grid.rows, attribution: A.attribution, furniture: furn ? furn.length : 0, signals: (A.signals || []).length,
+        pieces: pieces ? pieces.length : 0, walks: (A.walks || []).length } : null, detail,
       groundLive: { on: LIVE_GROUND, textured: !!groundTiles, tiles: groundTiles ? Object.keys(groundTiles).length : 0 },
       network: netStats, lean: LEAN_K }, stats);
   }

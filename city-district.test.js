@@ -277,6 +277,69 @@ test('junctions carry their signals, signs and stop lines, and every post and la
   assert.ok(drawn.n > 0 && drawn.drawn === drawn.n, JSON.stringify(drawn));
 });
 
+test('Bicentennial Park keeps its band shell, fountain, riverwalk and name, and named parks show theirs', () => {
+  const K = A.units.unitsPerRealMeter, kinds = A.areaKinds, parkIdx = kinds.indexOf('park');
+  const parkOf = (x, y) => A.areas.find((a) => a.k === parkIdx && inRing(a.p, x, y));
+  const lineD = (p, x, y) => { let d = Infinity; for (let i = 0; i + 3 < p.length; i += 2) d = Math.min(d, segDist(x, y, p[i], p[i + 1], p[i + 2], p[i + 3])); return d; };
+  const streets = A.roads.filter((r) => ['primary', 'secondary', 'tertiary', 'unclassified', 'residential'].includes(A.roadClasses[r.c]) && !((r.ly | 0) < 0));
+  const kerbGap = (x, y) => Math.min(...streets.map((r) => lineD(r.p, x, y) - r.w / 2));
+  // The band shell stands in the park and opens onto its lawn, not the river.
+  const shells = A.pieces.filter((q) => q[0] === 0);
+  assert.equal(shells.length, 1);
+  const [, bx, by, ba, bd] = shells[0], park = parkOf(bx, by);
+  assert.ok(park, 'the band shell is in a park');
+  assert.equal(inWater(bx + Math.cos(ba) * (bd + 15 * K), by + Math.sin(ba) * (bd + 15 * K)), false);
+  // The Bicentennial Fountain is a grand fountain in the same park.
+  const fountains = A.pieces.filter((q) => q[0] === 2);
+  assert.ok(fountains.some((q) => parkOf(q[1], q[2]) === park && q[4] > 6 * K), JSON.stringify(fountains));
+  // Its name, at the gates: every sign stands in its park by a street, off the asphalt.
+  const signs = A.pieces.filter((q) => q[0] === 1);
+  assert.ok(signs.length >= 5 && A.pieceText.includes('Billie Limacher Bicentennial Park'), JSON.stringify(A.pieceText));
+  for (const q of signs) {
+    assert.ok(/park/i.test(A.pieceText[q[6]]) && parkOf(q[1], q[2]), JSON.stringify(q));
+    const gap = kerbGap(q[1], q[2]);
+    assert.ok(gap > 0.5 * K && gap < 20 * K, `sign ${JSON.stringify(q)} is ${gap / K} m from the kerb`);
+  }
+  assert.equal(signs.filter((q) => parkOf(q[1], q[2]) === park).length, 2);
+  // The riverwalk runs along the wall with the park on its land side.
+  const edgeD = (x, y) => Math.min(...A.water.map((w) => { const r = w.p.concat(w.p.slice(0, 2)); return lineD(r, x, y); }));
+  const walks = A.walks.filter((w) => parkOf(w.p[0] + 0, w.p[1]) || w.p.some((v, i) => i % 2 === 0 && parkOf(v, w.p[i + 1])));
+  assert.ok(walks.length >= 1);
+  let along = 0;
+  for (const w of A.walks) for (let i = 0; i + 3 < w.p.length; i += 2) {
+    along += Math.hypot(w.p[i + 2] - w.p[i], w.p[i + 3] - w.p[i + 1]);
+    assert.ok(edgeD(w.p[i], w.p[i + 1]) < 2 * K, `walk vertex off the water's edge: ${w.p[i]},${w.p[i + 1]}`);
+    const dx = w.p[i + 2] - w.p[i], dy = w.p[i + 3] - w.p[i + 1], l = Math.hypot(dx, dy) || 1;
+    const mx = (w.p[i] + w.p[i + 2]) / 2 - dy / l * w.s * 2.2 * K, my = (w.p[i + 1] + w.p[i + 3]) / 2 + dx / l * w.s * 2.2 * K;
+    assert.equal(inWater(mx, my), false, `promenade over the water at ${mx},${my}`);
+  }
+  assert.ok(along > 250 * K, String(along / K));
+  // Lanterns and benches along it, and no business invented in the park.
+  const lampK = A.propKinds.indexOf('lamp'), benchK = A.propKinds.indexOf('bench');
+  const onWalk = (p) => A.walks.some((w) => lineD(w.p, p.x, p.y) < 5 * K);
+  assert.ok(A.props.filter((p) => p.k === lampK && p.t === 1 && onWalk(p)).length >= 10);
+  assert.ok(A.props.filter((p) => p.k === benchK && onWalk(p)).length >= 10);
+  assert.deepEqual(A.buildings.filter((b) => b.bz && inRing(park.p, ...b.p.slice(0, 2))).map((b) => b.bz[1]), []);
+  // In the game: each piece is drawn and solid where it stands.
+  const { r, at, blocked } = level1();
+  const d = JSON.parse(r(`JSON.stringify(CityDistrict.diagnostics().asset)`));
+  assert.equal(d.pieces, A.pieces.length);
+  assert.equal(d.walks, A.walks.length);
+  for (const q of [shells[0], fountains[0], signs[0]]) {
+    at(q[1], q[2] + 300);
+    assert.equal(blocked(q[1], q[2]), true, `piece ${q[0]} is solid`);
+    const drawn = JSON.parse(r(`(() => { CityDistrict.resetStats(); const masses = [], roofs = [];
+      CityDistrict.collectMasses(masses, roofs, false);
+      const mine = masses.filter((b) => b.piece && b.kind === ${q[0]});
+      for (const b of mine) CityDistrict.draw(b, 0);
+      return JSON.stringify({ n: mine.length, drawn: CityDistrict.diagnostics().pieces }); })()`));
+    assert.ok(drawn.n > 0 && drawn.drawn === drawn.n, JSON.stringify(drawn));
+  }
+  // The riverwalk draws with the live ground.
+  at(A.walks[0].p[0], A.walks[0].p[1]);
+  assert.equal(r(`CityDistrict.drawGroundLive(viewLeft, viewTop, viewRight, viewBottom)`), true);
+});
+
 test('parked Leon EVs are drawn once a frame, in the depth pass, never again on top of it', () => {
   const files = FILES.slice(0, FILES.indexOf('city-district.js')).concat(['leon-ev.js', 'city-district.js', 'game.js']);
   const h = load({ seed: 5, search: '?city=joliet', files, globals: { __cityAsset: A } });

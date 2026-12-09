@@ -50,6 +50,19 @@ Building shapes:
 - Multi-storey car parks have open storeys and a top deck of bays and cars.
 - Big industrial sheds wear sawtooth north lights.
 
+Landmarks:
+- **Billie Limacher Bicentennial Park** lies along the river between the Cass and Jefferson Street bridges.
+  - Its band shell is a stage under a quarter dome of ribbed white panels, opening onto the lawn and lit warm inside after dark.
+  - The Bicentennial Fountain has a limestone basin, a two-tier bowl with its spray, and a ring of jets arcing in from the rim.
+  - A riverwalk runs along the wall: pavers, an iron railing, lantern posts, and benches looking out over the water.
+  - Its name stands at both gates.
+- **Parks:** every named park shows its name on a limestone sign by its busiest street. A park on the river keeps a riverwalk along it.
+  - Nothing is invented inside a public park, so the park's theatre stays itself.
+  - A fountain the map draws 12 m or more across stands as a grand fountain.
+- **Churches:** three in four are Joliet limestone, under steep slate roofs that follow the plan: the nave, plus a transept where the plan widens.
+  - Their walls carry stained-glass lancets.
+  - The tower clears the ridge, and the roofs and spire throw their shadows.
+
 Traffic control and street lighting (`tools/city/junctions.js`, which future maps can reuse):
 - **Junctions** are found where the streets meet in the map. Each one is controlled the way the map says: its traffic signals (including signalled crossings), stop signs and give-way signs.
   - Elsewhere the usual American rules apply. A street meeting a bigger one stops for it, two residential streets crossing stop all ways, and the stem of a residential T stops.
