@@ -1285,6 +1285,64 @@
       out.npc_hair_fade = mb.build();
     }
 
+    // 22. 60-Round Drum Modified Full-Auto Pistol (balanced handgun scale + twin-lobed drum + ported barrel + red auto switch)
+    {
+      const mb = createMeshBuilder('armor');
+      mb.addBox(0.10, 0.0, 0.05, 0.64, 0.11, 0.11, 'armor');
+      mb.addBox(0.06, 0.0, -0.02, 0.48, 0.10, 0.07, 'sole');
+      mb.addBox(0.46, 0.0, 0.06, 0.16, 0.07, 0.07, 'metal');
+      mb.addBox(-0.24, 0.0, 0.06, 0.06, 0.12, 0.09, 'trim');
+      mb.addBox(-0.16, 0.0, -0.13, 0.12, 0.09, 0.19, 'sole', 0, 0.22, 0);
+      mb.addEllipsoid(-0.08, -0.18, -0.20, 0.14, 0.14, 0.12, 'armor', 12, 8);
+      mb.addEllipsoid(-0.08,  0.18, -0.20, 0.14, 0.14, 0.12, 'armor', 12, 8);
+      mb.addEllipsoid(-0.08, -0.19, -0.20, 0.07, 0.07, 0.13, 'metal', 10, 6);
+      mb.addEllipsoid(-0.08,  0.19, -0.20, 0.07, 0.07, 0.13, 'metal', 10, 6);
+      mb.addBox(-0.08, 0.0, -0.18, 0.12, 0.22, 0.10, 'sole');
+      const m = mb.build();
+      m.grip = [-0.18, 0, -0.05];
+      m.muzzle = [0.54, 0, 0.06];
+      out.drum_auto_pistol = m;
+    }
+
+    // 23. Automatic Rifle-Stock Pistol (balanced braced auto-pistol + folding stock + reflex optic + foregrip)
+    {
+      const mb = createMeshBuilder('armor');
+      mb.addBox(-0.30, 0.0, 0.03, 0.38, 0.07, 0.06, 'armor');
+      mb.addBox(-0.30, 0.0, -0.06, 0.32, 0.05, 0.04, 'metal', 0, -0.18, 0);
+      mb.addBox(-0.48, 0.0, -0.02, 0.07, 0.10, 0.19, 'sole');
+      mb.addBox(0.12, 0.0, 0.04, 0.56, 0.12, 0.12, 'armor');
+      mb.addBox(0.16, 0.0, 0.11, 0.40, 0.08, 0.05, 'metal');
+      mb.addBox(0.06, 0.0, 0.16, 0.14, 0.09, 0.07, 'trim');
+      mb.addBox(0.44, 0.0, 0.05, 0.16, 0.07, 0.07, 'metal');
+      mb.addBox(-0.06, 0.0, -0.12, 0.11, 0.09, 0.19, 'sole', 0, 0.20, 0);
+      mb.addBox(-0.05, 0.0, -0.27, 0.07, 0.07, 0.20, 'metal', 0, 0.22, 0);
+      mb.addBox(0.25, 0.0, -0.10, 0.07, 0.07, 0.15, 'sole', 0, -0.16, 0);
+      const m = mb.build();
+      m.grip = [-0.06, 0, -0.04];
+      m.muzzle = [0.52, 0, 0.05];
+      out.stock_auto_pistol = m;
+    }
+
+    // 24. Compact AK Rifle / Micro Draco (balanced compact AK scale: blued steel receiver, warm hardwood handguard, Bakelite curved banana mag)
+    {
+      const mb = createMeshBuilder('armor');
+      mb.addBox(-0.04, 0.0, 0.05, 0.50, 0.14, 0.15, 'armor');
+      mb.addBox(-0.06, 0.0, 0.12, 0.42, 0.12, 0.06, 'metal');
+      mb.addBox(-0.30, 0.0, 0.05, 0.07, 0.14, 0.14, 'metal');
+      mb.addBox(0.28, 0.0, 0.05, 0.26, 0.16, 0.14, 'holster');
+      mb.addBox(0.28, 0.0, 0.12, 0.22, 0.12, 0.07, 'boots');
+      mb.addBox(0.44, 0.0, 0.06, 0.12, 0.08, 0.08, 'metal');
+      mb.addBox(0.43, 0.0, 0.14, 0.06, 0.07, 0.11, 'armor');
+      mb.addBox(0.51, 0.0, 0.06, 0.08, 0.11, 0.11, 'trim');
+      mb.addBox(-0.20, 0.0, -0.12, 0.11, 0.10, 0.18, 'boots', 0, 0.26, 0);
+      mb.addBox(0.12, 0.0, -0.15, 0.13, 0.10, 0.22, 'holster', 0, -0.18, 0);
+      mb.addBox(0.18, 0.0, -0.30, 0.12, 0.09, 0.20, 'boots', 0, -0.42, 0);
+      const m = mb.build();
+      m.grip = [-0.22, 0, -0.04];
+      m.muzzle = [0.55, 0, 0.06];
+      out.micro_draco = m;
+    }
+
     return out;
   }
 

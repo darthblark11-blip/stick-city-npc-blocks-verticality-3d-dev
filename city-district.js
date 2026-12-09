@@ -326,7 +326,8 @@ const CityDistrict = (() => {
     const i = cx - grid.cx0, j = cy - grid.cy0;
     return i >= 0 && j >= 0 && i < grid.cols && j < grid.rows;
   }
-  const CAR_COLS = [[200, 30, 30], [30, 80, 200], [200, 200, 200], [40, 40, 40], [200, 200, 30], [120, 120, 130]];
+  // Leon Bucks EV factory paint fleet (shared model, multi-color).
+  const CAR_COLS = [[232, 236, 242], [40, 44, 52], [204, 44, 52], [38, 98, 206], [166, 174, 184], [70, 186, 166], [216, 172, 46], [112, 64, 146]];
   // What generateChunkContent() returns for a district chunk. Fresh objects
   // every call: the streamer marks and keeps them.
   function chunkContent(cx, cy) {
@@ -344,8 +345,23 @@ const CityDistrict = (() => {
     if (c.p) for (const id of c.p) {
       const p = A.props[id], kind = A.propKinds[p.k];
       const r = hash(id, 5);
-      if (kind === 'car') cars.push({ x: p.x, y: p.y, w: 90, h: 50, isCar: true, isParkingCar: true,
-        col: CAR_COLS[(p.t || 0) % CAR_COLS.length].slice(), angle: p.a || 0, hp: 100 });
+      if (kind === 'car') {
+        const keepRate = (typeof LeonEV !== 'undefined' && LeonEV.PARKING_KEEP_RATE) ? LeonEV.PARKING_KEEP_RATE : 0.32;
+        const minSpace = (typeof LeonEV !== 'undefined' && LeonEV.PARKING_MIN_SPACING) ? LeonEV.PARKING_MIN_SPACING : 115;
+        if (hash(id, 17) >= keepRate) continue;
+        let crowded = false;
+        const minSq = minSpace * minSpace;
+        for (let ci = 0; ci < cars.length; ci++) {
+          const dx = cars[ci].x - p.x, dy = cars[ci].y - p.y;
+          if (dx * dx + dy * dy < minSq) { crowded = true; break; }
+        }
+        if (crowded) continue;
+        const colorIdx = ((p.t || 0) + (id % CAR_COLS.length)) % CAR_COLS.length;
+        cars.push(typeof LeonEV !== 'undefined' && typeof LeonEV.createVehicle === 'function'
+          ? LeonEV.createVehicle({ x: p.x, y: p.y, angle: p.a || 0, colorIndex: colorIdx, parked: true, isParkingCar: true })
+          : { x: p.x, y: p.y, w: 90, h: 50, isCar: true, isParkingCar: true, isLeonEV: true, model: 'LEON_EV_1',
+              colorIndex: colorIdx, col: CAR_COLS[colorIdx].slice(), angle: p.a || 0, hp: 100, maxHp: 100, parked: true });
+      }
       else if (kind === 'lamp') solid.push({ x: p.x, y: p.y, w: 16, h: 16, isStreetLight: true });
       // Street and park trees grow with the city, short of real size: a real
       // crown would bury the street under it at this camera.
@@ -1788,10 +1804,17 @@ const CityDistrict = (() => {
     if (!o) return null;
     const c = Math.cos(o[4]), s = Math.sin(o[4]), segs = [], cars = [];
     polyHatch(sh.poly, o[0], o[1], -s, c, c, s, -o[2], o[2], 2.7 * UK, segs);
-    for (let k = 0; k < 24 && cars.length < 5 * 14; k++) {
+    const maxDeckCars = (typeof LeonEV !== 'undefined' && LeonEV.PARKING_DECK_MAX_CARS) ? LeonEV.PARKING_DECK_MAX_CARS : 5;
+    for (let k = 0; k < 12 && cars.length < 4 * maxDeckCars; k++) {
       const u = (hash(i, 700 + k) - .5) * o[2] * 1.6, v = (hash(i, 760 + k) - .5) * o[3] * 1.4;
       const x = o[0] + u * c - v * s, y = o[1] + u * s + v * c;
       if (!inRing(sh.poly, x, y)) continue;
+      let tooClose = false;
+      for (let m = 0; m < cars.length; m += 4) {
+        const ddx = cars[m] - x, ddy = cars[m + 1] - y;
+        if (ddx * ddx + ddy * ddy < 100 * 100) { tooClose = true; break; }
+      }
+      if (tooClose) continue;
       cars.push(x, y, o[4] + (hash(i, 820 + k) < .5 ? Math.PI / 2 : -Math.PI / 2), Math.floor(hash(i, 880 + k) * CAR_COLS.length));
     }
     return { segs: segs.length ? new Float64Array(segs) : null, cars: cars.length ? new Float64Array(cars) : null };
@@ -1808,13 +1831,19 @@ const CityDistrict = (() => {
     }
     if (D.cars) {
       const v = D.cars, L = 2.3 * UK, W = .95 * UK;
+      const hasEvDeck = typeof LeonEV !== 'undefined' && typeof LeonEV.drawDeckCar === 'function';
       for (let k = 0; k < v.length; k += 4) {
-        const x = v[k] + zx, y = v[k + 1] + zy, c = Math.cos(v[k + 2]), s = Math.sin(v[k + 2]);
-        ctx.fillStyle = CAR_STYLES[v[k + 3]];
-        ctx.beginPath();
-        ctx.moveTo(x - L * c + W * s, y - L * s - W * c); ctx.lineTo(x + L * c + W * s, y + L * s - W * c);
-        ctx.lineTo(x + L * c - W * s, y + L * s + W * c); ctx.lineTo(x - L * c - W * s, y - L * s + W * c); ctx.closePath();
-        ctx.fill(); ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1; ctx.stroke();
+        const x = v[k] + zx, y = v[k + 1] + zy;
+        if (hasEvDeck) {
+          LeonEV.drawDeckCar(ctx, x, y, v[k + 2], v[k + 3], L, W);
+        } else {
+          const c = Math.cos(v[k + 2]), s = Math.sin(v[k + 2]);
+          ctx.fillStyle = CAR_STYLES[v[k + 3] % CAR_STYLES.length];
+          ctx.beginPath();
+          ctx.moveTo(x - L * c + W * s, y - L * s - W * c); ctx.lineTo(x + L * c + W * s, y + L * s - W * c);
+          ctx.lineTo(x + L * c - W * s, y + L * s + W * c); ctx.lineTo(x - L * c - W * s, y - L * s + W * c); ctx.closePath();
+          ctx.fill(); ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1; ctx.stroke();
+        }
       }
     }
     ctx.beginPath(); tracePoly(ctx, b.top); ctx.strokeStyle = 'rgb(176,176,170)'; ctx.lineWidth = .5 * UK; ctx.stroke();
@@ -2058,7 +2087,8 @@ const CityDistrict = (() => {
     // table only when one is new.
     let pat = b.pats[band];
     if (pat !== undefined) return pat;
-    const key = b.wallStyle[band] + (b.glass ? 'g' : '') + (b.night ? 'n' : '') + b.style[0] + (b.deck ? 'd' : '');
+    const stone = !b.deck && !b.glass && (b.style === 'civic_campus' || !!b.steeple);
+    const key = b.wallStyle[band] + (b.glass ? 'g' : '') + (b.night ? 'n' : '') + b.style[0] + (b.deck ? 'd' : '') + (stone ? 'm' : '');
     pat = tiles.get(key);
     if (pat !== undefined) { b.pats[band] = pat; return pat; }
     pat = null;
@@ -2088,7 +2118,17 @@ const CityDistrict = (() => {
           q.fillStyle = frame; q.fillRect(w0 - 1, 3, w1 - w0 + 2, 10);
           q.fillStyle = winStyle; q.fillRect(w0, 4, w1 - w0, 8);
           q.fillStyle = 'rgba(255,255,255,.25)'; q.fillRect(w0, 4, w1 - w0, 1);
-          if (b.style === 'historic_brick') { q.fillStyle = 'rgba(40,20,14,.12)'; for (let y = 1; y < TILE; y += 3) q.fillRect(0, y, TILE, 1); }
+          if (stone) {
+            // Joliet limestone / ashlar stone masonry for churches & civic buildings
+            q.fillStyle = 'rgba(46,42,36,.16)';
+            for (let y = 0; y < TILE; y += 4) {
+              q.fillRect(0, y, TILE, 1);
+              const off = ((y >> 2) & 1) ? 4 : 0;
+              for (let x = off; x < TILE; x += 8) q.fillRect(x, y, 1, 4);
+            }
+            q.fillStyle = 'rgba(255,248,232,.14)';
+            for (let y = 1; y < TILE; y += 4) q.fillRect(0, y, TILE, 1);
+          } else if (b.style === 'historic_brick') { q.fillStyle = 'rgba(40,20,14,.12)'; for (let y = 1; y < TILE; y += 3) q.fillRect(0, y, TILE, 1); }
         }
         pat = ctx.createPattern(cv, 'repeat');
         if (pat && typeof pat.setTransform !== 'function') pat = null;
@@ -2535,8 +2575,113 @@ const CityDistrict = (() => {
   }
 
   // ---- Arrival -----------------------------------------------------------------------------
-  function spawn() { return A ? A.spawn : null; }
+  const NICHOLSON_SPAWN = { x: -36251, y: 22435, aim: -Math.PI * 0.5, name: '1001 Nicholson St' };
+  function spawn() { return A ? NICHOLSON_SPAWN : null; }
   function bounds() { return A ? A.bounds : null; }
+  let _govPerimeters = null;
+  let _civSpawns = null;
+  let _gangSpawns = null;
+  function clearOfSolids(px, py, pad) {
+    if (!A || !A.cells || !A.solids) return true;
+    const cx = Math.floor(px / A.chunk), cy = Math.floor(py / A.chunk);
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const cell = A.cells[(cx + dx) + ',' + (cy + dy)];
+        const sids = cell && cell.s;
+        if (!sids) continue;
+        for (let i = 0; i < sids.length; i++) {
+          const q = A.solids[sids[i]];
+          if (!q) continue;
+          const hw = q[2] * 0.5 + pad, hh = q[3] * 0.5 + pad;
+          if (Math.abs(px - q[0]) < hw && Math.abs(py - q[1]) < hh) return false;
+        }
+      }
+    }
+    return true;
+  }
+  function govPerimeters() {
+    if (!A || !shells) return [];
+    if (_govPerimeters) return _govPerimeters;
+    const out = [];
+    for (let i = 0; i < shells.length; i++) {
+      const sh = shells[i];
+      if (!sh || sh.style !== 'civic_campus' || !sh.obb) continue;
+      out.push({ x: sh.obb[0], y: sh.obb[1], rx: (sh.obb[2] || 40) + 28, ry: (sh.obb[3] || 40) + 28, name: sh.name || 'Civic Building' });
+    }
+    _govPerimeters = out;
+    return out;
+  }
+  function buildDistrictSpawns() {
+    if (_civSpawns && _gangSpawns) return;
+    _civSpawns = [];
+    _gangSpawns = [];
+    if (!A) return;
+    const seen = new Set();
+    const tryAdd = (arr, x, y, meta, cellSize) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+      const gx = Math.round(x / cellSize), gy = Math.round(y / cellSize);
+      const key = gx + ',' + gy;
+      if (seen.has(key)) return false;
+      if (!clearOfSolids(x, y, 22)) return false;
+      seen.add(key);
+      meta.x = x; meta.y = y;
+      arr.push(meta);
+      return true;
+    };
+    // 0) Church & civic building landmark spawn points (Sunday mornings, midday civic flow)
+    for (let i = 0; i < shells.length; i++) {
+      const sh = shells[i];
+      if (!sh || !sh.obb) continue;
+      if (sh.steeple) {
+        tryAdd(_civSpawns, sh.obb[0] + (sh.obb[2] || 30) + 32, sh.obb[1], { kind: 'CHURCH', seed: 500 + i * 23 }, 220);
+      } else if (sh.style === 'civic_campus') {
+        tryAdd(_civSpawns, sh.obb[0] + (sh.obb[2] || 35) + 34, sh.obb[1], { kind: 'CIVIC', seed: 700 + i * 31 }, 240);
+      }
+    }
+    // 1) Park & plaza civilian spawn points (Bicentennial Park, neighborhood parks, civic plazas)
+    const areas = A.areas || [];
+    const kinds = A.areaKinds || [];
+    for (let i = 0; i < areas.length; i++) {
+      const a = areas[i], kind = kinds[a.k];
+      if (kind !== 'park' && kind !== 'plaza' && kind !== 'playground') continue;
+      const pts = a.p;
+      if (!pts || pts.length < 6) continue;
+      let sx = 0, sy = 0, n = pts.length >> 1;
+      for (let j = 0; j < pts.length; j += 2) { sx += pts[j]; sy += pts[j + 1]; }
+      tryAdd(_civSpawns, sx / n, sy / n, { kind: 'PARK', seed: 1000 + i * 37 }, 260);
+    }
+    // 2) Road sidewalk civilian & gang turf spawn points across the district
+    const roads = A.roads || [];
+    for (let i = 0; i < roads.length; i++) {
+      const r = roads[i], pts = r.p;
+      if (!pts || pts.length < 4) continue;
+      const sideOff = Math.max(26, (r.w || 120) * 0.42);
+      for (let j = 0; j < pts.length - 2; j += 2) {
+        const x0 = pts[j], y0 = pts[j + 1], x1 = pts[j + 2], y1 = pts[j + 3];
+        const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy);
+        if (len < 70) continue;
+        const nx = -dy / len, ny = dx / len;
+        const steps = Math.max(1, Math.min(8, Math.floor(len / 320)));
+        for (let st = 0; st < steps; st++) {
+          const frac = (st + 0.5) / steps;
+          const mx = x0 + dx * frac, my = y0 + dy * frac;
+          const side = ((i + j + st) & 1) ? 1 : -1;
+          const px = mx + nx * sideOff * side, py = my + ny * sideOff * side;
+          const seed = ((i * 73 + j * 19 + st * 41 + 17) >>> 0);
+          // Partition Joliet into 3 recognizable street-gang turf zones (1=Purple/Yellow, 2=Black/Red, 3=Olive/Tan)
+          const sector = ((Math.floor(px / 1400) * 3 + Math.floor(py / 1400) * 5) % 3 + 3) % 3;
+          const gangId = sector + 1;
+          if (((i + j + st) % 5) === 0) {
+            tryAdd(_gangSpawns, px, py, { gangId, seed, kind: 'GANG_TURF' }, 540);
+          } else {
+            tryAdd(_civSpawns, px, py, { kind: 'SIDEWALK', seed, dx: dx / len, dy: dy / len }, 260);
+          }
+        }
+      }
+    }
+  }
+  function civilianSpawnPoints() { buildDistrictSpawns(); return _civSpawns || []; }
+  function gangSpawnPoints() { buildDistrictSpawns(); return _gangSpawns || []; }
   function diagnostics() {
     return Object.assign({ flag: FLAG, ready: ready(), failed: failed ? String(failed.message || failed) : null,
       asset: A ? { id: A.id, buildings: A.buildings.length, roads: A.roads.length, solids: A.solids.length, props: A.props.length,
@@ -2547,7 +2692,7 @@ const CityDistrict = (() => {
   function resetStats() { stats.frame = -1; frameStats(); }
 
   return { preload, load, request, setEnabled, ready, ownsChunk, chunkContent, paintGround, drawGroundLive, groundLiveCovers, groundAudit, paintWater, collectMasses, draw, castShadows,
-    paintHeight, spawn, bounds, diagnostics, resetStats, get flag() { return FLAG; }, get loaded() { return !!A; },
+    paintHeight, spawn, bounds, govPerimeters, civilianSpawnPoints, gangSpawnPoints, diagnostics, resetStats, get flag() { return FLAG; }, get loaded() { return !!A; },
     get loading() { return loading; }, get failed() { return failed; }, get shells() { return shells; } };
 })();
 if (typeof window !== 'undefined') window.CityDistrict = CityDistrict;

@@ -1084,7 +1084,7 @@ function getSpatialKey(x, y) {
 }
 
 let totalKills = 0, killStreak = 0, flawlessHits = 0, streakMsgTimer = 0, streakMsgText = "";
-let smgUnlocked = false, dualSmgUnlocked = false, shotgunUnlocked = false, arUnlocked = false, jetpackUnlocked = true, meleeUnlocked = true;
+let smgUnlocked = false, dualSmgUnlocked = false, shotgunUnlocked = false, arUnlocked = false, drumAutoPistolUnlocked = false, stockAutoPistolUnlocked = false, microDracoUnlocked = false, jetpackUnlocked = true, meleeUnlocked = true;
 let killcamMode = false, killcamTarget = {x: 0, y: 0}, killcamTimer = 0, doTick = true, winTimer = 0;
 let jetpackFireExplosion = false; 
 let jetpackDoubleDash = false;
@@ -1146,9 +1146,55 @@ function setGamepadControlSetting(kind, value) {
   } catch (_) { gamepadSettingsSaved = false; }
   return true;
 }
-function pauseSettingsOpen() { return pauseMenuState === 'SETTINGS' || pauseMenuState === 'GAMEPAD_CONTROLS'; }
+const SUIT_SLOTS_STORAGE_KEY = 'stick_city_suit_slots_v1';
+let quickSuitSlots = (function () {
+  let saved = null;
+  try {
+    const raw = typeof localStorage !== 'undefined' && localStorage.getItem(SUIT_SLOTS_STORAGE_KEY);
+    if (raw) saved = JSON.parse(raw);
+  } catch (_) {}
+  return typeof TorusSwapFX === 'object' && TorusSwapFX && typeof TorusSwapFX.createSuitSlots === 'function'
+    ? TorusSwapFX.createSuitSlots(saved)
+    : { UP: 'NINJA', RIGHT: 'CHEMIST', DOWN: 'ARMOR', LEFT: 'COWBOY', NEUTRAL: 'NONE' };
+})();
+function saveQuickSuitSlots() {
+  try { if (typeof localStorage !== 'undefined') localStorage.setItem(SUIT_SLOTS_STORAGE_KEY, JSON.stringify(quickSuitSlots)); } catch (_) {}
+}
+function currentPlayerSuitKind() {
+  if (ninjaSuitUnlocked) return 'NINJA';
+  if (chemistSuitUnlocked) return 'CHEMIST';
+  if (explosiveArmorUnlocked) return 'ARMOR';
+  if (cowboySuitEquipped) return 'COWBOY';
+  return 'NONE';
+}
+function isPlayerSuitOwned(kind) {
+  if (kind === 'NONE') return true;
+  if (kind === 'NINJA') return !!(window.ninjaOwned || ninjaSuitUnlocked);
+  if (kind === 'CHEMIST') return !!(window.chemistOwned || chemistSuitUnlocked);
+  if (kind === 'ARMOR') return !!(window.armorOwned || explosiveArmorUnlocked);
+  if (kind === 'COWBOY') return !!(cowboyCostumeOwned || cowboySuitEquipped);
+  return false;
+}
+function triggerQuickSuitSlot(slotName) {
+  if (!player || !started || isDead || isWin || isPaused) return false;
+  if (typeof TorusSwapFX !== 'object' || !TorusSwapFX || typeof TorusSwapFX.resolveQuickSuitTarget !== 'function') return false;
+  const assigned = quickSuitSlots[slotName] || 'NONE';
+  const target = TorusSwapFX.resolveQuickSuitTarget(assigned, currentPlayerSuitKind(), isPlayerSuitOwned);
+  if (!target) return false;
+  equipPlayerSuit(target);
+  if (typeof sfx === 'object' && sfx && typeof sfx.charge === 'function') sfx.charge();
+  return true;
+}
+function pauseSettingsOpen() { return pauseMenuState === 'SETTINGS' || pauseMenuState === 'GAMEPAD_CONTROLS' || pauseMenuState === 'SUIT_SLOTS'; }
+let _suitSlotsReturnState = 'MAIN';
 function openPauseSettings() {
   consumePauseControlInputs(); pauseMenuState = 'SETTINGS';
+  pauseControlsInput.screen = ''; pauseControlsInput.focus = 0;
+}
+function openPauseSuitSlots(fromState) {
+  consumePauseControlInputs();
+  _suitSlotsReturnState = fromState || 'MAIN';
+  pauseMenuState = 'SUIT_SLOTS';
   pauseControlsInput.screen = ''; pauseControlsInput.focus = 0;
 }
 function resumeFromPause() {
@@ -1156,14 +1202,38 @@ function resumeFromPause() {
   window.lastPauseTime = millis();
 }
 function pauseSettingsPanel() {
-  const w = Math.min(560, width - 24), h = pauseMenuState === 'SETTINGS' ? 216 : Math.min(380, height - 16);
+  const w = Math.min(560, width - 24);
+  const h = pauseMenuState === 'SETTINGS' ? 270
+    : pauseMenuState === 'SUIT_SLOTS' ? Math.min(410, height - 16)
+    : Math.min(380, height - 16);
   return { x: (width - w) / 2, y: (height - h) / 2, w, h };
 }
 function pauseSettingsButtons() {
   const p = pauseSettingsPanel(), x = p.x + 16, w = p.w - 32, half = (w - 10) / 2;
   if (pauseMenuState === 'SETTINGS') return [
     { action: 'GAMEPAD_CONTROLS', label: 'GAMEPAD CONTROLS', x, y: p.y + 75, w, h: 44 },
-    { action: 'BACK', label: 'BACK', x, y: p.y + 137, w, h: 40 }];
+    { action: 'SUIT_SLOTS', label: 'QUICK SUIT SLOTS (5)', x, y: p.y + 131, w, h: 44 },
+    { action: 'BACK', label: 'BACK', x, y: p.y + 193, w, h: 40 }];
+  if (pauseMenuState === 'SUIT_SLOTS') {
+    const slots = typeof TorusSwapFX === 'object' && TorusSwapFX ? TorusSwapFX.SUIT_SLOTS : ['UP', 'RIGHT', 'DOWN', 'LEFT', 'NEUTRAL'];
+    const labels = typeof TorusSwapFX === 'object' && TorusSwapFX ? TorusSwapFX.SUIT_LABELS : { NONE: 'NONE (NORMAL)', NINJA: 'NINJA SUIT', CHEMIST: 'CHEMIST SUIT', ARMOR: 'EXPLOSIVE ARMOR', COWBOY: 'COWBOY COSTUME' };
+    const rowH = Math.min(40, Math.floor((p.h - 146) / 5));
+    const gap = 8;
+    const out = [];
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      const assigned = quickSuitSlots[slot] || 'NONE';
+      const lockedTag = assigned !== 'NONE' && !isPlayerSuitOwned(assigned) ? ' (LOCKED)' : '';
+      out.push({
+        action: 'SUIT_SLOT_' + slot,
+        label: `R3 + ${slot} [${i + 1}]  →  ${labels[assigned] || assigned}${lockedTag}`,
+        x, y: p.y + 74 + i * (rowH + gap), w, h: rowH,
+        selected: assigned !== 'NONE' && currentPlayerSuitKind() === assigned
+      });
+    }
+    out.push({ action: 'BACK', label: 'BACK', x, y: p.y + p.h - 54, w, h: 36 });
+    return out;
+  }
   return [
     { action: 'BOXING_STANDARD', label: 'STANDARD', x, y: p.y + 90, w: half, h: 36, selected: !gamepadBoxingDefensive() },
     { action: 'BOXING_DEFENSIVE', label: 'DEFENSIVE', x: x + half + 10, y: p.y + 90, w: half, h: 36, selected: gamepadBoxingDefensive() },
@@ -1174,10 +1244,18 @@ function pauseSettingsButtons() {
 function activatePauseControl(action) {
   if (action === 'SETTINGS') openPauseSettings();
   else if (action === 'GAMEPAD_CONTROLS') { pauseMenuState = action; pauseControlsInput.screen = ''; }
+  else if (action === 'SUIT_SLOTS') { openPauseSuitSlots(pauseMenuState === 'SETTINGS' ? 'SETTINGS' : 'MAIN'); }
   else if (action === 'BACK') {
     if (pauseMenuState === 'GAMEPAD_CONTROLS') pauseMenuState = 'SETTINGS';
+    else if (pauseMenuState === 'SUIT_SLOTS') pauseMenuState = _suitSlotsReturnState || 'MAIN';
     else pauseMenuState = 'MAIN';
     pauseControlsInput.screen = '';
+  } else if (action.startsWith('SUIT_SLOT_')) {
+    const slot = action.slice(10);
+    if (typeof TorusSwapFX === 'object' && TorusSwapFX && typeof TorusSwapFX.cycleSuitSlotValue === 'function') {
+      TorusSwapFX.cycleSuitSlotValue(quickSuitSlots, slot);
+      saveQuickSuitSlots();
+    }
   } else if (action.startsWith('BOXING_')) setGamepadControlSetting('boxing', action.slice(7));
   else if (action.startsWith('SHOOTING_')) setGamepadControlSetting('shooting', action.slice(9));
 }
@@ -1190,13 +1268,13 @@ function handlePauseSettingsTap(mx, my) {
   return true;
 }
 function drawPauseSettings() {
-  const p = pauseSettingsPanel(), controls = pauseMenuState === 'GAMEPAD_CONTROLS';
+  const p = pauseSettingsPanel(), controls = pauseMenuState === 'GAMEPAD_CONTROLS', suits = pauseMenuState === 'SUIT_SLOTS';
   push(); rectMode(CORNER); textAlign(CENTER, CENTER); textFont('sans-serif');
   fill(24, 25, 29, 250); stroke(224, 173, 88); strokeWeight(2); rect(p.x, p.y, p.w, p.h, 12);
-  noStroke(); fill(250, 221, 169); textSize(controls ? 20 : 26);
-  text(controls ? 'GAMEPAD CONTROLS' : 'SETTINGS', width / 2, p.y + 27);
+  noStroke(); fill(250, 221, 169); textSize((controls || suits) ? 20 : 26);
+  text(controls ? 'GAMEPAD CONTROLS' : suits ? 'QUICK SUIT SLOTS' : 'SETTINGS', width / 2, p.y + 27);
   fill(181, 181, 182); textSize(11);
-  text(controls ? 'Independent choices · saved on this device' : 'Customize your controller', width / 2, p.y + 49);
+  text(controls ? 'Independent choices · saved on this device' : suits ? 'R3 + Stick (Gamepad) · Keys 1–5 (PC) · Same suit twice = Normal' : 'Customize controller & quick suit slots', width / 2, p.y + 49);
   if (controls) {
     fill(243, 211, 157); textSize(13); text('BOXING STANCE', width / 2, p.y + 74);
     fill(211, 211, 213); textSize(Math.min(12, (p.w - 26) / 30));
@@ -1252,7 +1330,7 @@ function controllerMainScreen() {
   }
   const m = controllerMainLayout(), c = m.chip;
   add('MODE', levelSelectStory ? 'STORY LEVEL SHORTCUTS' : 'ARCADE LEVEL SHORTCUTS', c.x, c.y, c.w, c.h);
-  add('JOLIET', 'DOWNTOWN JOLIET (DEBUG)', m.joliet.x, m.joliet.y, m.joliet.w, m.joliet.h);
+  add('JOLIET', 'DOWNTOWN STEELSTON (DEBUG)', m.joliet.x, m.joliet.y, m.joliet.w, m.joliet.h);
   for (let i = 1; i <= 7; i++) add('LEVEL_' + i, 'LEVEL ' + i, m.x + (i - 1) * m.step, m.y, m.cell, 50);
   add('ARCADE', 'ARCADE MODE', width / 2 - 100, height / 2 + 20, 200, 50);
   add('STORY', 'STORY MODE', width / 2 - 100, height / 2 + 80, 200, 50);
@@ -1496,7 +1574,8 @@ function controllerPauseScreen() {
       row('MELEE', 'MELEE TOOL', height / 2 - 110, () => { cycleMeleeTool(); sfx.reload(); });
     if (currentLevel >= 3 && currentLevel <= 7) row('DIRECTIVE', 'GOVERNMENT DIRECTIVE', height / 2 - 60);
     row('OVERWORLD', inOverworldView ? 'HIDE OVERWORLD' : 'OPEN OVERWORLD', height / 2 - 10, undefined, !sectorOverworldAvailable());
-    row('SHOP', 'UPGRADES', height / 2 + 40);
+    add('SHOP', 'UPGRADES', x, height / 2 + 40, 114, 40);
+    add('SUIT_SLOTS', 'SUIT SLOTS', center + 6, height / 2 + 40, 114, 40, () => openPauseSuitSlots('MAIN'));
     row('TABLET', "DAD'S TABLET", height / 2 + 90);
     if (window.towersDefeated || isStoryMode && currentLevel >= 2)
       row('SQUAD', 'SQUAD COMMAND', height / 2 + 140);
@@ -1851,8 +1930,31 @@ const WEAPONS = {
   // shots, and a single head shot ends anyone in the game.
   REVOLVER: { name: "REVOLVER", fireCooldown: 53, enemyCooldown: 53, maxAmmo: 6, bodyDmg: 75, headDmg: 250, spread: 0, pellets: 1 },
   // Coach gun -- the lawman's short double-barrel. Two shells, wide pattern.
-  COACH_GUN: { name: "COACH GUN", fireCooldown: 34, enemyCooldown: 62, maxAmmo: 2, bodyDmg: 30, headDmg: 65, spread: 0.16, pellets: 5 } 
+  COACH_GUN: { name: "COACH GUN", fireCooldown: 34, enemyCooldown: 62, maxAmmo: 2, bodyDmg: 30, headDmg: 65, spread: 0.16, pellets: 5 },
+  DRUM_AUTO_PISTOL: { name: "DRUM AUTO PISTOL", fireCooldown: 4, enemyCooldown: 52, enemyBurst: 6, enemyBurstGap: 5, enemyDmg: 10, maxAmmo: 60, bodyDmg: 35, headDmg: 90, spread: 0.02, autoBloomMax: 0.36, bloomStartShot: 1, bloomShotsToMax: 7, pellets: 1 },
+  STOCK_AUTO_PISTOL: { name: "STOCK AUTO PISTOL", fireCooldown: 5, enemyCooldown: 50, enemyBurst: 4, enemyBurstGap: 6, enemyDmg: 10, maxAmmo: 30, bodyDmg: 35, headDmg: 100, spread: 0.015, autoBloomMax: 0.15, bloomStartShot: 2, bloomShotsToMax: 8, pellets: 1 },
+  MICRO_DRACO: { name: "MICRO DRACO", fireCooldown: 7, enemyCooldown: 56, enemyBurst: 3, enemyBurstGap: 7, enemyDmg: 12, maxAmmo: 30, bodyDmg: 60, headDmg: 120, spread: 0.012, autoBloomMax: 0.42, bloomStartShot: 2, bloomShotsToMax: 4, heavyRecoil: true, pellets: 1 }
 };
+
+function computeDynamicWeaponSpread(actor, weapon) {
+  if (!weapon) return 0;
+  let base = weapon.spread || 0;
+  if (!actor || !actor.isPlayer || !weapon.autoBloomMax) return base;
+  const f = typeof frameCount === 'number' ? frameCount : 0;
+  const gap = f - (actor._autoLastShotFrame || -999);
+  const resetGap = (weapon.fireCooldown || 6) + 8;
+  if (gap > resetGap) actor._autoShotStreak = 0;
+  actor._autoShotStreak = (actor._autoShotStreak || 0) + 1;
+  actor._autoLastShotFrame = f;
+  const start = weapon.bloomStartShot || 1;
+  if (actor._autoShotStreak <= start) return base;
+  const over = actor._autoShotStreak - start;
+  const span = Math.max(1, weapon.bloomShotsToMax || 6);
+  const t = Math.min(1, over / span);
+  // Rapid accuracy plummeting curve (steeper for Micro Draco after shot 2 and Drum Auto Pistol)
+  const curve = weapon.heavyRecoil ? Math.pow(t, 1.15) : Math.pow(t, 1.35);
+  return base + weapon.autoBloomMax * curve;
+}
 
 
 // The beam's battery supply is deliberately finite. Reserve magazines exclude
@@ -2937,6 +3039,9 @@ function setup() {
       if (e.key.toLowerCase() === 'v' && !e.repeat && !isPaused) {
           cyclePlayerWeapon(e.shiftKey ? -1 : 1);
       }
+      if (!e.repeat && !isPaused && e.key >= '1' && e.key <= '5' && typeof TorusSwapFX === 'object' && TorusSwapFX && TorusSwapFX.SUIT_SLOTS) {
+          triggerQuickSuitSlot(TorusSwapFX.SUIT_SLOTS[Number(e.key) - 1]);
+      }
       
       // FIX: Moved the 'q' input out of the 'r' input bracket!
       if (e.key.toLowerCase() === 'q') cannonInputHeld = true;
@@ -3180,12 +3285,26 @@ if (isStoryMode) {
             player.aimAngle = -HALF_PI;
         }
 
-        // ?city=joliet: arrive on the street in front of the Rialto.
+        // ?city=joliet: arrive at 1001 Nicholson St with a debug Leon Bucks EV parked beside you.
         if (cityDistrictOn(lvl)) {
+            score = Math.max(score || 0, 100000); // Debug store score
             const sp = CityDistrict.spawn();
             player.x = sp.x; player.y = sp.y; player.aimAngle = player.moveAngle = sp.aim;
-            streakMsgText = "DOWNTOWN JOLIET — RIALTO SQUARE";
+            streakMsgText = "STEELSTON — " + String(sp.name || "1001 NICHOLSON ST").toUpperCase();
             streakMsgTimer = 240;
+            if (typeof LeonEV !== 'undefined' && typeof LeonEV.createVehicle === 'function') {
+                const dbgEv = LeonEV.createVehicle({
+                    x: sp.x + 110, y: sp.y, angle: 0, colorIndex: 5, parked: true, isParkingCar: true,
+                });
+                dbgEv.isAuthored = true;
+                dbgEv.isDebugEV = true;
+                if (typeof authoredCars !== 'undefined' && Array.isArray(authoredCars) && !authoredCars.includes(dbgEv)) {
+                    authoredCars.push(dbgEv);
+                }
+                if (typeof parkingCars !== 'undefined' && Array.isArray(parkingCars) && !parkingCars.includes(dbgEv)) {
+                    parkingCars.push(dbgEv);
+                }
+            }
         }
 
         if (lvl === 3 && scripted) {
@@ -4256,9 +4375,16 @@ function legacyGenerateMap() {
                 let spotW = 100, spotH = 65, aisleW = 80;
                 for (let px = lotX - lotW/2 + 40; px < lotX + lotW/2 - (spotW*2 + aisleW); px += (spotW*2 + aisleW)) {
                     for (let py = lotY - lotH/2 + 30; py < lotY + lotH/2 - 30; py += spotH) {
-                        let carColors = [[200,30,30], [30,80,200], [200,200,200], [40,40,40], [200,200,30]];
-                        if (random() > 0.6) { parkingCars.push({ x: px + spotW * 0.5, y: py + spotH/2, w: 90, h: 50, isCar: true, isParkingCar: true, col: random(carColors), angle: HALF_PI, hp: 100 }); }
-                        if (random() > 0.6) { parkingCars.push({ x: px + spotW + aisleW + spotW * 0.5, y: py + spotH/2, w: 90, h: 50, isCar: true, isParkingCar: true, col: random(carColors), angle: -HALF_PI, hp: 100 }); }
+                        let evPaletteLen = (typeof LeonEV !== 'undefined' && LeonEV.PALETTES) ? LeonEV.PALETTES.length : 5;
+                        let carColors = [[232,236,242], [40,44,52], [204,44,52], [38,98,206], [166,174,184]];
+                        if (random() > 0.82) {
+                          const ci = floor(random(evPaletteLen));
+                          parkingCars.push(typeof LeonEV !== 'undefined' ? LeonEV.createVehicle({ x: px + spotW * 0.5, y: py + spotH/2, angle: HALF_PI, colorIndex: ci, parked: true, isParkingCar: true }) : { x: px + spotW * 0.5, y: py + spotH/2, w: 90, h: 50, isCar: true, isParkingCar: true, col: random(carColors), angle: HALF_PI, hp: 100 });
+                        }
+                        if (random() > 0.82) {
+                          const ci = floor(random(evPaletteLen));
+                          parkingCars.push(typeof LeonEV !== 'undefined' ? LeonEV.createVehicle({ x: px + spotW + aisleW + spotW * 0.5, y: py + spotH/2, angle: -HALF_PI, colorIndex: ci, parked: true, isParkingCar: true }) : { x: px + spotW + aisleW + spotW * 0.5, y: py + spotH/2, w: 90, h: 50, isCar: true, isParkingCar: true, col: random(carColors), angle: -HALF_PI, hp: 100 });
+                        }
                     }
                 }
             } else {
@@ -6594,6 +6720,7 @@ function drawAirborneActors() {
 // bit-for-bit from (biome, cx, cy) -- and nothing in the render path may leave
 // a mark on them.
 function massRunKind(b) {
+  if (b.isParkingCar || b.isLeonEV) return 6;
   if (b.isSandbagWall) return 4;
   if (DECOR_STANDING[b.t]) return 2;
   if (forestStandingFloorProp(b)) return 2;
@@ -6623,6 +6750,7 @@ function drawMassRun(arr, i0, i1) {
     else if (kind === 4) for (let k = s; k < e; k++) {
       const wall=arr[k];paintSandbagBarrierWall(window,wall.barrier,wall.wallIndex,wall.paintOptions);
     }
+    else if (kind === 6) { if (typeof LeonEV !== 'undefined') LeonEV.drawBatch(arr, s, e, window); }
     else if (kind === 5) for (let k = s; k < e; k++) arr[k].draw(window);
     else if (kind === 3) for (let k = s; k < e; k++) drawFrontierTownEntrancePost(arr[k]);
     else if (kind === 1) drawBiomeProps(arr, s, e);
@@ -6716,6 +6844,14 @@ function drawDepthSorted() {
     masses.push(_standDecor[i]);
   }
   _standDecor.length = 0;
+  if (typeof LeonEV !== 'undefined' && activeParkingCars && activeParkingCars.length) {
+    for (let i = 0; i < activeParkingCars.length; i++) {
+      const c = activeParkingCars[i];
+      if (!c || c.hp <= 0 || !inView(c.x, c.y, 120)) continue;
+      c._depthKey = LeonEV.depthKey(c);
+      masses.push(c);
+    }
+  }
   masses.sort((p, q) => p._depthKey - q._depthKey);
   profLap('dds.gather+sort');
 
@@ -6740,6 +6876,9 @@ function drawDepthSorted() {
 
   const actors = _depthActors;
   drawFrontierCanyonRailShadows(window);
+  if (typeof LeonEV !== 'undefined' && activeParkingCars && activeParkingCars.length) {
+    LeonEV.drawShadows(activeParkingCars, window);
+  }
   // The world frame, for a figure's wall shadow painted from inside the
   // figure's own frame (celFigureWallFlushNow).
   _depthWorldT = typeof drawingContext !== 'undefined' && drawingContext &&
@@ -8933,7 +9072,7 @@ function drawBuildings(list, i0, i1) {
         fill(26); ellipse(-b.w/2 + 6, b.h/2 - 2, 4, 4); ellipse(b.w/2 - 6, b.h/2 - 2, 4, 4);
         pop(); continue;
     }
-    if (b.isCar && !b.isParkingCar) { push(); translate(b.x, b.y); rotate(b.angle || HALF_PI); fill(b.col[0], b.col[1], b.col[2]); stroke(15); strokeWeight(2); rect(-25, -45, 50, 90, 6); fill(25); noStroke(); rect(-20, -25, 40, 15, 2); rect(-20, 15, 40, 12, 2); fill(30, 20, 15, 180); ellipse(0, -5, 30, 25); fill(10, 150); ellipse(-10, 20, 15, 15); pop(); continue; }
+    if (b.isCar && !b.isParkingCar) { if (typeof LeonEV !== 'undefined' && LeonEV.draw(b, window)) continue; push(); translate(b.x, b.y); rotate(b.angle || HALF_PI); fill(b.col[0], b.col[1], b.col[2]); stroke(15); strokeWeight(2); rect(-25, -45, 50, 90, 6); fill(25); noStroke(); rect(-20, -25, 40, 15, 2); rect(-20, 15, 40, 12, 2); fill(30, 20, 15, 180); ellipse(0, -5, 30, 25); fill(10, 150); ellipse(-10, 20, 15, 15); pop(); continue; }
     if (b.isPalm) { drawPalmTree(b.x, b.y, b.k); continue; }
     if (b.isHouse) { fill(120); noStroke(); rect(b.x - 25, b.y, 50, b.h/2 + 65); fill(190, 195, 200); stroke(60); strokeWeight(2); rect(b.x - b.w/2, b.y - b.h/2, b.w, b.h); fill(100, 50, 50); stroke(40, 20, 20); strokeWeight(2); rect(b.x - b.w/2 - 10, b.y - b.h/2 - 10, b.w + 20, b.h + 20); line(b.x - b.w/2 - 10, b.y, b.x + b.w/2 + 10, b.y); fill(40); noStroke(); rect(b.x - 12, b.y + b.h/2 - 15, 24, 20); fill(200, 200, 100); ellipse(b.x + 6, b.y + b.h/2 - 5, 4, 4); continue; }
     if (b.isRock) { fill(180, 200, 210); stroke(140, 160, 180); strokeWeight(2); rect(b.x - b.w/2, b.y - b.h/2, b.w, b.h, 20); fill(200, 220, 230); noStroke(); rect(b.x - b.w/2 + 10, b.y - b.h/2 + 10, b.w - 30, b.h - 30, 10); continue; }
@@ -9782,6 +9921,12 @@ function buildingProfKind(b) {
 
 
 function drawParkingCars() {
+  if (!activeParkingCars || !activeParkingCars.length) return;
+  if (typeof LeonEV !== 'undefined') {
+    LeonEV.drawShadows(activeParkingCars, window);
+    LeonEV.drawBatch(activeParkingCars, 0, activeParkingCars.length, window);
+    return;
+  }
   for (let c of activeParkingCars) {
     push(); translate(c.x, c.y); rotate(c.angle || HALF_PI); fill(c.col[0], c.col[1], c.col[2]); stroke(15); strokeWeight(2); rect(-25, -45, 50, 90, 6); fill(25); noStroke(); rect(-20, -25, 40, 15, 2); rect(-20, 15, 40, 12, 2); fill(30, 20, 15, 180); ellipse(0, -5, 30, 25); fill(10, 150); ellipse(-10, 20, 15, 15); pop();
   }
@@ -11521,7 +11666,16 @@ viewBottom = camY + height / zoom + shakePad;
    // depth. Closed interiors keep the standing actors' original order, with
    // knocked-out bodies underneath them. Aircraft have their own upper pass.
    _legacyActorsQueued = !_depthOn;
-   if (player.hp > 0) { if (!isWin && doTick) player.updatePlayer(); if(player.hp>0&&!player.dead)actorShow(player); } else if (!isWin && !isDead) { playerRespawnTimer--; if (playerRespawnTimer <= 0) { isDead = true; } }
+   if (player.hp > 0) {
+     if (!isWin && doTick) {
+       if (player.drivingCar) updatePlayerDrivingEV();
+       else player.updatePlayer();
+     }
+     if (player.hp > 0 && !player.dead && !player.drivingCar) actorShow(player);
+   } else if (!isWin && !isDead) {
+     if (player.drivingCar && typeof exitLeonEV === 'function') exitLeonEV();
+     playerRespawnTimer--; if (playerRespawnTimer <= 0) { isDead = true; }
+   }
   profLap('player');
   updateForestBrushInteractions();
   updateEntities();
@@ -11576,7 +11730,7 @@ viewBottom = camY + height / zoom + shakePad;
 
   profLap('drawActors+buildings');
   if (BIOME_ACTIVE && currentBiome === 3) drawFrontierDecksOverhead();
-  if (typeof drawParkingCars === 'function') drawParkingCars();
+  if (!_depthOn && typeof drawParkingCars === 'function') drawParkingCars();
   if(currentLevel===8){drawHQBranchDoors();drawNM0OfficeDoors();}
   if(currentLevel===9){drawUndergroundElevator(undergroundDoorOpenAmount());drawUndergroundGates();}
 
@@ -11644,10 +11798,17 @@ viewBottom = camY + height / zoom + shakePad;
     unwindFrameStack(_sceneDepth);
     resetMatrix();
   }
+  if (typeof flushPlayer3DTorusSwapFX === 'function') flushPlayer3DTorusSwapFX();
+  if (typeof tickJolietDistrictLife === 'function') tickJolietDistrictLife();
   profEndFrame();
 
 
   // SCREEN UI
+  if (typeof cityDistrictOn === 'function' && cityDistrictOn() &&
+      typeof JolietLife === 'object' && JolietLife && typeof JolietLife.drawHotMeter === 'function' &&
+      typeof player !== 'undefined' && player && !isPaused && !isDead) {
+    JolietLife.drawHotMeter(drawingContext, width, height, player);
+  }
   let inCutscene = inTownCutscene || inDarchonCall;
   if (currentLevel === 0) {
       inCutscene = (prologuePhase === 1 || prologuePhase === 3 || (prologuePhase >= 4 && prologuePhase <= 6) || prologuePhase === 8 || prologuePhase === 9) || (inUpstairsRoom && (upstairsPhase >= 1 && upstairsPhase <= 5));
@@ -12011,9 +12172,19 @@ viewBottom = camY + height / zoom + shakePad;
       }
       drawRedMesaStealthHud();
       
-      // --- MOUNT / DISMOUNT BUTTON ---
-      if (player.mounted) drawPromptBtn("DISMOUNT");
-      else if (mountableHorse()) drawPromptBtn("MOUNT");
+      // --- LEON EV DRIVE / EXIT + MOUNT / DISMOUNT BUTTON ---
+      if (typeof drawActiveContextDialogue === 'function') drawActiveContextDialogue();
+      if (player.drivingCar) {
+        drawLeonEVSpeedHud(player.drivingCar);
+        const _evAlpha = typeof leonEVExitPromptAlpha === 'function' ? leonEVExitPromptAlpha() : 1;
+        if (_evAlpha > 0.02) drawPromptBtn("EXIT EV", player.drivingCar, _evAlpha);
+      } else if (typeof drivableCarNearPlayer === 'function' && drivableCarNearPlayer()) {
+        drawPromptBtn("DRIVE EV", drivableCarNearPlayer());
+      } else if (player.mounted) drawPromptBtn("DISMOUNT", player);
+      else if (mountableHorse()) drawPromptBtn("MOUNT", mountableHorse());
+      else if (typeof talkableNpcNearPlayer === 'function' && talkableNpcNearPlayer() && !_activeContextDlg) {
+        drawPromptBtn("TALK", talkableNpcNearPlayer());
+      }
 
       // --- NM-0 HQ ENTER BUTTON ---
       if (currentLevel === 1 && window.nm0AmbushClearedStatus) {
@@ -12356,7 +12527,15 @@ if (swordPickedUp || window.pickaxeOwned || window.shovelOwned) {
               fill(150); noStroke(); textSize(16); text("OVERWORLD (LOCKED)", width/2, height/2 + 10);
           }
           
-          drawBtn(height/2 + 40, "UPGRADES (SHOP)"); 
+          {
+              const uy = height / 2 + 40;
+              fill(40); stroke(255, 200, 0); strokeWeight(2);
+              rect(width / 2 - 120, uy, 114, 40, 8);
+              rect(width / 2 + 6, uy, 114, 40, 8);
+              fill(255); noStroke(); textSize(13);
+              text("UPGRADES", width / 2 - 63, uy + 20);
+              text("SUIT SLOTS", width / 2 + 63, uy + 20);
+          }
           drawBtn(height/2 + 90, "DAD'S TABLET"); 
      
           if (window.towersDefeated || (isStoryMode && currentLevel >= 2)) {
@@ -13754,10 +13933,10 @@ function startCityDistrictDebug() {
   });
 }
 function cityDistrictMenuLabel() {
-  if (typeof CityDistrict === 'undefined') return 'JOLIET N/A';
-  if (CityDistrict.loading) return 'LOADING JOLIET...';
-  if (cityDistrictMenuFailedAt >= 0 && frameCount - cityDistrictMenuFailedAt < 240) return 'JOLIET UNAVAILABLE';
-  return 'JOLIET (DEBUG)';
+  if (typeof CityDistrict === 'undefined') return 'STEELSTON N/A';
+  if (CityDistrict.loading) return 'LOADING STEELSTON...';
+  if (cityDistrictMenuFailedAt >= 0 && frameCount - cityDistrictMenuFailedAt < 240) return 'STEELSTON UNAVAILABLE';
+  return 'STEELSTON (DEBUG)';
 }
 
 // ---------------------------------------------------------------------------
@@ -15223,6 +15402,7 @@ function level2WoodsQuiet() {
 
 function ensureCityRookiePatrols() {
   if (gateAmbushIsolated()) return;
+  if (typeof cityDistrictOn === 'function' && cityDistrictOn()) return;
   if(!isStoryMode || !player || (currentLevel!==1 && currentLevel!==2))return;
   if (level2WoodsQuiet()) return;
   const type=currentLevel===1?'NM0_ROOKIE':'NM0_ROOKIE_F';
@@ -15414,6 +15594,16 @@ function spawnSingleEnemy(seed = false) {
         if(!robotSlot)return;
         type='ROBOT';
       }
+    }
+    if (typeof cityDistrictOn === 'function' && cityDistrictOn()) {
+      if (typeof spawnJolietGangMember === 'function') {
+        const gPts = typeof CityDistrict === 'object' && CityDistrict && typeof CityDistrict.gangSpawnPoints === 'function' ? CityDistrict.gangSpawnPoints() : [];
+        if (gPts.length) {
+          const gp = gPts[Math.floor(random() * gPts.length)];
+          spawnJolietGangMember(gp.x, gp.y, gp.gangId, gp.seed);
+        }
+      }
+      return;
     }
     const point=cityOverworldSpawnPoint();
     if(!point)return;
@@ -18210,18 +18400,50 @@ function retireCorpsesToBloodBank() {
 
 function bloodSurfaceBytes(pg) { return pg.width * pg.height * 4; }
 
+function resetBloodSurfaceState(pg, w, h) {
+  const dc = pg && pg.drawingContext;
+  if (dc) {
+    if (typeof dc.setTransform === 'function') dc.setTransform(1, 0, 0, 1, 0, 0);
+    dc.globalAlpha = 1;
+    dc.globalCompositeOperation = 'source-over';
+    if (typeof dc.setLineDash === 'function') dc.setLineDash([]);
+    if (typeof dc.clearRect === 'function') dc.clearRect(0, 0, w, h);
+  } else if (pg && typeof pg.clear === 'function') {
+    pg.clear();
+  }
+  if (pg && typeof pg.noStroke === 'function') pg.noStroke();
+}
+
 function newBloodSurface(w, h) {
   for (let i = 0; i < bloodSurfacePool.length; i++) {
     const q = bloodSurfacePool[i];
     if (q.width === w && q.height === h) {
       bloodSurfacePool.splice(i, 1);
-      q.clear(); q.noStroke();
+      resetBloodSurfaceState(q, w, h);
       return q;
     }
   }
-  const pg = createGraphics(w, h);
+  // Back blood chunk surfaces with software 2D contexts (willReadFrequently: true)
+  // so Android Chrome / Adreno GPU Skia does not corrupt transparent tiles into
+  // dark-grey UBWC blocks when shadeBloodFluidRect mixes putImageData + drawImage.
+  const proto = typeof HTMLCanvasElement !== 'undefined' && HTMLCanvasElement.prototype;
+  const origGetCtx = proto && typeof proto.getContext === 'function' ? proto.getContext : null;
+  let pg;
+  if (origGetCtx) {
+    proto.getContext = function (type, attrs) {
+      if (type === '2d') {
+        const merged = (attrs && typeof attrs === 'object') ? Object.assign({}, attrs, { willReadFrequently: true }) : { willReadFrequently: true };
+        return origGetCtx.call(this, type, merged);
+      }
+      return origGetCtx.call(this, type, attrs);
+    };
+    try { pg = createGraphics(w, h); }
+    finally { proto.getContext = origGetCtx; }
+  } else {
+    pg = createGraphics(w, h);
+  }
   pg.pixelDensity(1);                       // 1 texel per world unit is already
-  pg.noStroke();                            // finer than the camera resolves
+  resetBloodSurfaceState(pg, w, h);         // finer than the camera resolves
   return pg;
 }
 
@@ -21008,15 +21230,15 @@ function drawCityStreetUpperArm(g,id,sx,sy,ex,ey,hx,hy,wU,wE,wH,skin) {
 // prop reads that resolved wrist afterwards, so it cannot drift out of a hand.
 function cityStreetActionHand(p,hx,hy) {
   const t=Math.max(0,Math.min(1,p.amount)),s=t*t*(3-2*t);
-  const x=p.kind==='PHONE'?1.6:p.kind==='SMOKE'?6.6:8.2;
-  const y=p.kind==='PHONE'?6.7:p.kind==='SMOKE'?3.4:5.7;
+  const x=p.kind==='PHONE'?1.6:p.kind==='PHONE_HOLD'?11.2:p.kind==='PHONE_TEXT'?10.6:p.kind==='SMOKE'?6.6:8.2;
+  const y=p.kind==='PHONE'?6.7:p.kind==='PHONE_HOLD'?5.4:p.kind==='PHONE_TEXT'?2.2:p.kind==='SMOKE'?3.4:5.7;
   return {x:hx+(x-hx)*s,y:hy+(y-hy)*s};
 }
 function drawCityStreetHeld(g,e,p,hand) {
   if(!p||!hand||p.amount<=0)return;
   const t=Math.max(0,Math.min(1,p.amount)),skin=e.skinCol||_headCelColor.skin;
   g.push();g.translate(hand.x,hand.y);g.noStroke();
-  if(p.kind==='PHONE'){
+  if(p.kind==='PHONE'||p.kind==='PHONE_HOLD'||p.kind==='PHONE_TEXT'){
     // Long edge nestles against the ear; the palm wraps around the lower edge.
     g.rotate(-.17*t);g.stroke(12,17,25);g.strokeWeight(.65);g.fill(32,39,49);
     g.rect(-2.1,-3.7,4.2,7.4,1.05);g.noStroke();g.fill(76,117,142);
@@ -21784,22 +22006,25 @@ function drawSwordCorpse(r,c) {
     r.push();r.translate(pivot.x+p.x,pivot.y+p.y);r.rotate(p.rot);r.translate(-pivot.x,-pivot.y);
     if(c.dT===16&&i===1){
       r.push();r.translate(plane.rig.headX,0);r.scale(plane.headScale);
+      const hw=headwearOf(c.id);
       if(dc){dc.save();dc.beginPath();dc.rect(-4.2,-200,204.2,400);dc.clip();}
-      r.push();r.rotate(figureHeadTurn(c.fall,c.fP));
-      const hw=headwearOf(c.id);drawFallenHead(r,c.id,c.fall,c.fP,!headwearFalls(hw));
-      for(const d of c.dec){if(d.isHead){r.fill(...(d.col||[90,0,0,220]));r.ellipse(d.x,d.y,d.sz,d.sz);}}r.pop();
-      if(dc)dc.restore();
+      try{
+        r.push();r.rotate(figureHeadTurn(c.fall,c.fP));
+        drawFallenHead(r,c.id,c.fall,c.fP,!headwearFalls(hw));
+        for(const d of c.dec){if(d.isHead){r.fill(...(d.col||[90,0,0,220]));r.ellipse(d.x,d.y,d.sz,d.sz);}}r.pop();
+      }finally{if(dc)dc.restore();}
       if(c.eT==='ARMORED_STANDARD'){r.push();r.translate(15,10);r.rotate(HALF_PI);r.fill(20);r.arc(0,0,15,15,0,PI,CHORD);r.pop();}
       if(hw&&headwearFalls(hw)&&c.hatOff){r.push();r.translate(c.hatOff.x,c.hatOff.y);r.rotate(c.hatOff.r);drawHeadwear(r,c.id,hw);r.pop();}r.pop();
     }else{
-      if(dc&&c.dT!==16){
+      const clipBody=!!(dc&&c.dT!==16);
+      if(clipBody){
         dc.save();dc.beginPath();const E=200;
         dc.moveTo(plane.x-plane.tx*E,-plane.ty*E);dc.lineTo(plane.x+plane.tx*E,plane.ty*E);
         dc.lineTo(plane.x+plane.tx*E+p.side*plane.nx*E,plane.ty*E+p.side*plane.ny*E);
         dc.lineTo(plane.x-plane.tx*E+p.side*plane.nx*E,-plane.ty*E+p.side*plane.ny*E);dc.closePath();dc.clip();
       }
-      r.scale(1/RAG_SCALE);r.rotate(-yaw);c.sword.body.paint(r);r.rotate(yaw);r.scale(RAG_SCALE);
-      if(dc&&c.dT!==16)dc.restore();
+      try{r.scale(1/RAG_SCALE);r.rotate(-yaw);c.sword.body.paint(r);r.rotate(yaw);r.scale(RAG_SCALE);}
+      finally{if(clipBody)dc.restore();}
     }
     drawSwordCutEdge(r,c,i,plane);r.pop();
   }r.pop();
@@ -22900,6 +23125,16 @@ class Corpse {
     // The actor itself: the model's record of its last drawn pose is keyed on
     // it, and a sword kill replaces src with a copy further down.
     const actor = src;
+    if (actor && !actor.isPlayer && typeof cityDistrictOn === 'function' && cityDistrictOn() &&
+        typeof JolietLife === 'object' && JolietLife && typeof JolietLife.notifyKill === 'function' &&
+        typeof enemiesList !== 'undefined') {
+      JolietLife.notifyKill(x, y, actor, enemiesList);
+      if (actor._jolietGang && actor.currentWeapon &&
+          (actor.currentWeapon === WEAPONS.DRUM_AUTO_PISTOL || actor.currentWeapon === WEAPONS.STOCK_AUTO_PISTOL || actor.currentWeapon === WEAPONS.MICRO_DRACO) &&
+          typeof _jolietWeaponDrops !== 'undefined') {
+        _jolietWeaponDrops.push({ x, y, weapon: actor.currentWeapon, ttl: 1800 });
+      }
+    }
     this.hatOff = headwearFalls(headwearOf(this.id))
       ? { x: cos(bA || 0) * (18 + Math.random() * 14), y: sin(bA || 0) * (18 + Math.random() * 14), r: Math.random() * TWO_PI }
       : null;
@@ -23033,6 +23268,7 @@ class Corpse {
     ageParticleBeamWounds(this.dec);
     this._corpsePieceFrame=(this._corpsePieceFrame||0)+1;
     if(stepParticleBeamCorpse(this))return;
+    if(this._roadkill && !this._roadkill.done) stepRoadkillRagdoll(this);
     if(this.sword)stepSwordParts(this);
     if(this.blast&&this.blast.mode){
       stepBlastDeath(this);ragStep(this.rag);
@@ -23178,6 +23414,20 @@ class Corpse {
       r.push();
       try { r.translate(this.x, this.y); r.scale(depthScale); r.translate(-this.x, -this.y); drawPlayer3DCorpse(r, this); }
       finally { r.pop(); }
+      return;
+    }
+    const rkZ = (this._roadkill && this._roadkill.z > 0.5) ? this._roadkill.z : 0;
+    if (rkZ > 0) {
+      r.push();
+      try {
+        r.noStroke();
+        const shScale = Math.max(0.45, 1 - rkZ * 0.008);
+        r.fill(0, 0, 0, Math.round(95 * shScale));
+        r.ellipse(this.x, this.y + 4, 28 * shScale, 14 * shScale);
+        r.translate(0, -rkZ * 0.72);
+        if (depthScale !== 1) { r.translate(this.x, this.y); r.scale(depthScale); r.translate(-this.x, -this.y); }
+        this.paint(r); drawFatalWound(this, r);
+      } finally { r.pop(); }
       return;
     }
     if (depthScale === 1) { this.paint(r); drawFatalWound(this,r); return; }
@@ -24613,7 +24863,7 @@ function cityRoute(cx,cy,d) {
   return {x:x+142,y:y+1058-(d-2748),a:-HALF_PI};
 }
 function cityCivilianAllowed(x,y,pad=15) {
-  if(currentLevel!==1)return true;
+  if(currentLevel!==1||(typeof cityDistrictOn==='function'&&cityDistrictOn()))return true;
   // Regular city residents remain ambient people, separate from the saved
   // department roster. Captured facilities release their civilian buffer.
   const clearance=CITY_NM0_CLEARANCE+pad;
@@ -24643,6 +24893,116 @@ function cityMove(e,x,y,speed) {
   e.armDrag=lerp(e.armDrag||0,e.isMoving?1:0,.15);
 }
 function updateCityCivilian(e) {
+  if (typeof cityDistrictOn === 'function' && cityDistrictOn() && typeof JolietLife === 'object' && JolietLife) {
+    const dtMs = typeof deltaTime === 'number' ? deltaTime : 16.6667;
+    if (e.cityCop && typeof JolietLife.updateCop === 'function') {
+      const hr = typeof worldHour === 'function' ? worldHour() : 12;
+      const ci = JolietLife.updateCop(e, typeof player !== 'undefined' ? player : null, dtMs, hr);
+      if (ci) {
+        if (ci.mode === 'COMBAT' && ci.target) {
+          e.currentWeapon = WEAPONS.PISTOL;
+          if (!Number.isFinite(e.ammo)) e.ammo = WEAPONS.PISTOL.maxAmmo;
+          if (e.fireTimer > 0) e.fireTimer--;
+          if (e.muzzleFlash > 0) e.muzzleFlash--;
+          if (e.weaponKick > 0) e.weaponKick = Math.max(0, e.weaponKick - stanceRecoilRecovery(e));
+          if (e.reloadTimer > 0 && --e.reloadTimer <= 0) e.ammo = WEAPONS.PISTOL.maxAmmo;
+          if (ci.vx || ci.vy) cityMove(e, e.x + ci.vx * 24, e.y + ci.vy * 24, Math.hypot(ci.vx, ci.vy));
+          else { e.isMoving = false; e.gait = lerp(e.gait || 0, 0, .16); }
+          e.aimAngle = ci.aim;
+          const d = Math.hypot(ci.target.x - e.x, ci.target.y - e.y);
+          const clear = typeof shovelActorLOS !== 'function' || shovelActorLOS(e, ci.target);
+          if (typeof combatAimElevation === 'function') combatAimElevation(e, ci.target, clear);
+          if (typeof updateCombatStanceAI === 'function') updateCombatStanceAI(e, ci.target, clear, d);
+          if (clear && d < 540 && e.fireTimer <= 0 && e.reloadTimer <= 0) {
+            if (e.ammo > 0) e.fire(e.aimAngle);
+            else e.reloadTimer = 90;
+          }
+          return;
+        }
+        if (ci.mode === 'LEAVE') {
+          cityMove(e, e.x + ci.vx * 28, e.y + ci.vy * 28, Math.hypot(ci.vx, ci.vy));
+          if (typeof player !== 'undefined' && player && Math.hypot(e.x - player.x, e.y - player.y) > 1600) {
+            const idx = enemiesList.indexOf(e);
+            if (idx >= 0) enemiesList.splice(idx, 1);
+          }
+          return;
+        }
+        if (ci.mode === 'SEARCH' || ci.mode === 'PERIMETER') {
+          cityMove(e, e.x + ci.vx * 24, e.y + ci.vy * 24, Math.hypot(ci.vx, ci.vy));
+        } else {
+          e.isMoving = false; e.gait = lerp(e.gait || 0, 0, .16);
+          if (Number.isFinite(ci.aim)) e.aimAngle = ci.aim;
+        }
+        return;
+      }
+    } else if (e._jolietGang && typeof JolietLife.updateGangMember === 'function') {
+      const gi = JolietLife.updateGangMember(e, typeof player !== 'undefined' ? player : null, enemiesList, dtMs);
+      if (gi && gi.mode === 'COWER') {
+        if (gi.vx || gi.vy) cityMove(e, e.x + gi.vx * 18, e.y + gi.vy * 18, Math.hypot(gi.vx, gi.vy));
+        else { e.isMoving = false; e.gait = lerp(e.gait || 0, 0, .16); }
+        if (typeof updateCombatStanceAI === 'function' && gi.target) updateCombatStanceAI(e, gi.target, false, 180);
+        return;
+      }
+      if (gi && gi.mode === 'COMBAT' && gi.target) {
+        if (!e.currentWeapon) e.currentWeapon = WEAPONS.PISTOL;
+        const w = e.currentWeapon;
+        if (!Number.isFinite(e.ammo)) e.ammo = w.maxAmmo;
+        if (e.fireTimer > 0) e.fireTimer--;
+        if (e.muzzleFlash > 0) e.muzzleFlash--;
+        if (e.weaponKick > 0) e.weaponKick = Math.max(0, e.weaponKick - stanceRecoilRecovery(e));
+        if (e.reloadTimer > 0 && --e.reloadTimer <= 0) e.ammo = w.maxAmmo;
+        if (gi.vx || gi.vy) cityMove(e, e.x + gi.vx * 24, e.y + gi.vy * 24, Math.hypot(gi.vx, gi.vy));
+        else { e.isMoving = false; e.gait = lerp(e.gait || 0, 0, .16); }
+        e.aimAngle = gi.aim;
+        const d = Math.hypot(gi.target.x - e.x, gi.target.y - e.y);
+        const clear = typeof shovelActorLOS !== 'function' || shovelActorLOS(e, gi.target);
+        if (typeof combatAimElevation === 'function') combatAimElevation(e, gi.target, clear);
+        if (gi.tactic === 'TACTICAL' && typeof updateCombatStanceAI === 'function') updateCombatStanceAI(e, gi.target, clear, d);
+        if (clear && d < 540 && e.fireTimer <= 0 && e.reloadTimer <= 0) {
+          if (e.ammo > 0) {
+            const burstMax = w.enemyBurst || 1;
+            if (burstMax > 1) {
+              if (!e._gangBurstLeft || e._gangBurstLeft <= 0) e._gangBurstLeft = burstMax;
+              e.fire(e.aimAngle);
+              e._gangBurstLeft--;
+              if (e._gangBurstLeft > 0 && e.ammo > 0) e.fireTimer = w.enemyBurstGap || 6;
+            } else {
+              e.fire(e.aimAngle);
+            }
+          } else {
+            e._gangBurstLeft = 0;
+            e.reloadTimer = 90;
+          }
+        }
+        return;
+      }
+      // Idle posse: smoke & drink + short turf stroll (bypass legacy streetThug flee-only logic)
+      if (updateCityActivity(e)) { e.isMoving = false; e.gait = lerp(e.gait || 0, 0, .16); e.armDrag = lerp(e.armDrag || 0, 0, .15); return; }
+      if (e.cityPause > 0) { e.cityPause--; e.isMoving = false; e.gait = lerp(e.gait, 0, .16); return; }
+      if (e._jolietStroll) {
+        const s = e._jolietStroll, dx = s.tx - e.x, dy = s.ty - e.y, d = Math.hypot(dx, dy);
+        if (d < 16 || ++s.ticks > 180) {
+          s.ticks = 0; s.dir = -s.dir;
+          s.tx = s.homeX + s.dx * s.range * s.dir; s.ty = s.homeY + s.dy * s.range * s.dir;
+          e.cityPause = 75 + (e.citySeed % 70);
+          return;
+        }
+        cityMove(e, s.tx, s.ty, 0.95);
+      }
+      return;
+    } else if (typeof JolietLife.updateWitness === 'function') {
+      const wi = JolietLife.updateWitness(e, typeof player !== 'undefined' ? player : null, dtMs);
+      if (wi) {
+        if (wi.mode === 'FLEE') {
+          e.state = 'FLEE';
+          cityMove(e, e.x + wi.vx * 36, e.y + wi.vy * 36, 3.2);
+        } else if (wi.mode === 'CALLING') {
+          e.state = 'CALLING'; e.isMoving = false; e.gait = lerp(e.gait || 0, 0, .16);
+        }
+        return;
+      }
+    }
+  }
   if(e.cityClass==="THUG"&&typeof updateStreetThug==="function"&&updateStreetThug(e))return;
   if(e.cityClass!=="THUG")noticeCivilianNoise(e);noticeCivilianAim(e);e.forceNudge();if(e.hitFlash>0)e.hitFlash--;
   if(e.panicTimer>0){e.panicTimer--;e.state="FLEE";
@@ -24658,6 +25018,21 @@ function updateCityCivilian(e) {
   }
   if(updateCityActivity(e)){e.isMoving=false;e.gait=lerp(e.gait||0,0,.16);e.armDrag=lerp(e.armDrag||0,0,.15);return;}
   if(e.cityPause>0){e.cityPause--;e.isMoving=false;e.gait=lerp(e.gait,0,.16);return;}
+  if(e._jolietStroll){
+    const s=e._jolietStroll, dx=s.tx-e.x, dy=s.ty-e.y, d=Math.hypot(dx,dy);
+    const cal=typeof worldCalendar==='function'?worldCalendar():null;
+    const routine=typeof JolietLife==='object'&&JolietLife&&typeof JolietLife.resolveAmbientRoutine==='function'
+      ?JolietLife.resolveAmbientRoutine(cal,s.locKind||'SIDEWALK',e.citySeed||1,e._jolietRoutine||(e._jolietRoutine={})):null;
+    if(d<16 || ++s.ticks>240){
+      s.ticks=0; s.dir=-s.dir;
+      s.tx=s.homeX+s.dx*s.range*s.dir; s.ty=s.homeY+s.dy*s.range*s.dir;
+      e.cityPause=routine?routine.pauseFrames:(45+(e.citySeed%65));
+      if(routine&&e.cityActivity)e.cityActivity.kind=routine.activityKind;
+      return;
+    }
+    cityMove(e,s.tx,s.ty,routine?routine.speed:(e.cityClass==='NEUTRAL'?1.35:1.05));
+    return;
+  }
   const cx=e.cityCx===undefined?Math.floor(e.x/CHUNK_W):e.cityCx,cy=e.cityCy===undefined?Math.floor(e.y/CHUNK_W):e.cityCy;
   const speed=e.cityClass==="NEUTRAL"?1.65:e.cityClass==="THUG"?1.4:1.15;
   e.cityDistance=(e.cityDistance===undefined?((e.x-cx*CHUNK_W-142+3664)%3664):e.cityDistance)+speed;
@@ -29460,7 +29835,7 @@ function drawPlayer3DLiving(c) {
   if(!c.isPlayer)return false;
   // These are the same display-state assignments made by the native painter;
   // keep them before resolving the mesh, and let fallback repeat them safely.
-  if(c.meleeTimer>0||meleeTool()==='SHOVEL')c.isArmed=false;
+  if(c.meleeTimer>0||meleeTool()==='SHOVEL'||(meleeTool()==='NONE'&&c._firearmHolstered))c.isArmed=false;
   else if(c.muzzleFlash>0||rightStick.active)c.isArmed=true;
   player3DSetNativeAppearance(c);
   if(!player3DDrawActor(c,window,{mode:'NORMAL'}))return false;
@@ -29469,8 +29844,251 @@ function drawPlayer3DLiving(c) {
     push();noFill();stroke(0,200,255,150);strokeWeight(4);
     arc(0,0,50,50,-HALF_PI,-HALF_PI+(1-c.reloadTimer/90)*TWO_PI);pop();
   }
-  drawPlayer3DShield(c);drawPlayer3DWeaponEffects(c);drawPlayer3DWading(c);
+  drawPlayer3DShield(c);drawPlayer3DWeaponEffects(c);drawPlayer3DWading(c);capturePlayer3DTorusSwapXform(c);
   return true;
+}
+
+const _TORUS_EXCLUDED_WEAPONS = new Set(['NONE', 'SWORD', 'SHOVEL', 'PICKAXE', 'MELEE', 'FISTS']);
+function triggerPlayerTorusSwap(mode, tag) {
+  if (!player || typeof TorusSwapFX !== 'object' || !TorusSwapFX || typeof TorusSwapFX.trigger !== 'function') return;
+  // No torus transitions while crouched or prone.
+  if (typeof actorStance === 'function' && actorStance(player) !== 'STAND') return;
+  // No torus transitions on melee weapons/tools.
+  if (mode === 'weapon') {
+    const t = String(tag || '').toUpperCase();
+    if (_TORUS_EXCLUDED_WEAPONS.has(t)) return;
+    if (typeof meleeTool === 'function' && meleeTool() !== 'NONE') return;
+  }
+  TorusSwapFX.trigger(player, mode, tag);
+}
+
+const _torusSwapSolar = { shadowDx: NaN, shadowDy: NaN, sunElev: NaN, sunX: NaN, sunY: NaN, sunZ: NaN, night: NaN, dayTime: NaN, isIndoors: false };
+const _torusSwapXform = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, frame: -1, actor: null };
+function capturePlayer3DTorusSwapXform(c) {
+  if (!c || !c.isPlayer || !c._torusSwap || (!c._torusSwap.active && c._torusSwap.sparkFrames <= 0)) return;
+  const ctx = typeof drawingContext !== 'undefined' ? drawingContext : (typeof window !== 'undefined' && window.drawingContext);
+  if (!ctx || typeof ctx.getTransform !== 'function') return;
+  const m = ctx.getTransform();
+  _torusSwapXform.a = m.a; _torusSwapXform.b = m.b;
+  _torusSwapXform.c = m.c; _torusSwapXform.d = m.d;
+  _torusSwapXform.e = m.e; _torusSwapXform.f = m.f;
+  _torusSwapXform.frame = typeof frameCount === 'number' ? frameCount : -1;
+  _torusSwapXform.actor = c;
+}
+function flushPlayer3DTorusSwapFX() {
+  const c = _torusSwapXform.actor;
+  if (!c || _torusSwapXform.frame !== (typeof frameCount === 'number' ? frameCount : -2)) return;
+  if (!c._torusSwap || (!c._torusSwap.active && c._torusSwap.sparkFrames <= 0)) return;
+  if (typeof actorStance === 'function' && actorStance(c) !== 'STAND') {
+    c._torusSwap.active = false;
+    c._torusSwap.sparkFrames = 0;
+    return;
+  }
+  const ctx = typeof drawingContext !== 'undefined' ? drawingContext : (typeof window !== 'undefined' && window.drawingContext);
+  if (!ctx || typeof ctx.setTransform !== 'function') return;
+  ctx.save();
+  ctx.setTransform(_torusSwapXform.a, _torusSwapXform.b, _torusSwapXform.c, _torusSwapXform.d, _torusSwapXform.e, _torusSwapXform.f);
+  drawPlayer3DTorusSwapFX(c);
+  ctx.restore();
+}
+function drawPlayer3DTorusSwapFX(c) {
+  if (!c || !c.isPlayer || !c._torusSwap || (!c._torusSwap.active && c._torusSwap.sparkFrames <= 0)) return;
+  if (typeof TorusSwapFX !== 'object' || !TorusSwapFX || typeof TorusSwapFX.draw !== 'function') return;
+  const snapshot = player3DLiveSnapshot(c);
+  const ctx = typeof drawingContext !== 'undefined' ? drawingContext : (typeof window !== 'undefined' && window.drawingContext);
+  if (!snapshot || !ctx) return;
+  const hasFx = typeof _glFxTerms === 'object' && _glFxTerms && Number.isFinite(_glFxTerms.sunX);
+  _torusSwapSolar.shadowDx = typeof LIGHT_DX === 'number' ? LIGHT_DX : NaN;
+  _torusSwapSolar.shadowDy = typeof LIGHT_DY === 'number' ? LIGHT_DY : NaN;
+  _torusSwapSolar.sunElev = typeof SUN === 'object' && SUN && Number.isFinite(SUN.elev) ? SUN.elev : NaN;
+  _torusSwapSolar.sunX = hasFx ? _glFxTerms.sunX : NaN;
+  _torusSwapSolar.sunY = hasFx ? _glFxTerms.sunY : NaN;
+  _torusSwapSolar.sunZ = hasFx ? _glFxTerms.sunZ : NaN;
+  _torusSwapSolar.night = hasFx && Number.isFinite(_glFxTerms.night) ? _glFxTerms.night : NaN;
+  _torusSwapSolar.dayTime = typeof dayTime === 'number' ? dayTime : NaN;
+  _torusSwapSolar.isIndoors = (typeof frontierSaloonIsInside === 'function' && !!frontierSaloonIsInside())
+    || (typeof inStoryRoom !== 'undefined' && !!inStoryRoom)
+    || (typeof inUpstairsRoom !== 'undefined' && !!inUpstairsRoom)
+    || (hasFx && !!_glFxTerms.underground);
+  TorusSwapFX.draw(ctx, snapshot, c, player3DOverlayPoint, _torusSwapSolar);
+}
+
+let _jolietGovCopsSeeded = false;
+let _jolietPopTimerMs = 0;
+const _jolietWeaponDrops = [];
+function spawnJolietCop(x, y, role, zoneId) {
+  if (typeof Character !== 'function' || typeof enemiesList === 'undefined' || !Array.isArray(enemiesList)) return null;
+  const cop = new Character(x, y, false, 'CITY_NEUTRAL_M');
+  cop.isCityCivilian = true;
+  cop.cityClass = 'NEUTRAL';
+  cop.cityCop = true;
+  cop.cityCopGunDrawn = role === 'RESPOND';
+  cop.isArmed = role === 'RESPOND';
+  cop.isUnarmed = role !== 'RESPOND';
+  cop.currentWeapon = WEAPONS.PISTOL;
+  cop.shirtCol = color(28, 44, 78);
+  cop.pantsCol = color(20, 28, 46);
+  cop.citySeed = (Math.abs((x * 13 + y * 7) | 0) % 997) + 1;
+  cop._jolietCop = { role, zoneId: zoneId || 0, homeX: x, homeY: y, wpAngle: (cop.citySeed % 6) * (Math.PI / 3), wpTimerMs: 0 };
+  enemiesList.push(cop);
+  return cop;
+}
+function spawnJolietGangMember(x, y, gangId, seed, posseId) {
+  if (typeof Character !== 'function' || typeof enemiesList === 'undefined' || !Array.isArray(enemiesList)) return null;
+  const gid = (gangId === 1 || gangId === 2 || gangId === 3) ? gangId : ((Math.abs(seed | 0) % 3) + 1);
+  const e = new Character(x, y, false, 'CITY_THUG_M');
+  if (typeof cityAppearance === 'function') cityAppearance(e, (seed || 17) >>> 0);
+  const gang = typeof STREET_GANGS === 'object' && STREET_GANGS ? (STREET_GANGS[gid] || STREET_GANGS[1]) : null;
+  e.cityGangId = gid;
+  e.gangId = gid;
+  const gangLoadouts = [WEAPONS.PISTOL, WEAPONS.DRUM_AUTO_PISTOL, WEAPONS.STOCK_AUTO_PISTOL, WEAPONS.MICRO_DRACO];
+  e.currentWeapon = gangLoadouts[(Math.abs(seed | 0)) % gangLoadouts.length];
+  e.ammo = e.currentWeapon.maxAmmo;
+  e._gangBurstLeft = 0;
+  if (gang) {
+    e.shirtCol = color(...gang.shirt);
+    e.pantsCol = color(...gang.pants);
+    e.cityAccentCol = color(...gang.accent);
+    if (gang.skins && gang.skins.length) e.skinCol = color(...gang.skins[(Math.abs(seed | 0)) % gang.skins.length]);
+  }
+  e.cityActivity = { kind: ((seed | 0) & 1) ? 'BOTTLE' : 'SMOKE', phase: 'WAIT', timeMs: 0, durationMs: 2400 + ((seed >>> 0) % 4200), cycle: 0 };
+  e._jolietGang = true;
+  e._jolietPosseId = posseId || ('posse_' + gid + '_' + (seed | 0));
+  e._jolietStroll = { homeX: x, homeY: y, locKind: 'SIDEWALK', dx: Math.cos(seed || 1), dy: Math.sin(seed || 1), range: 52, dir: 1, tx: x + Math.cos(seed || 1) * 52, ty: y + Math.sin(seed || 1) * 52, ticks: 0 };
+  enemiesList.push(e);
+  return e;
+}
+function spawnJolietCivilian(pt) {
+  if (!pt || typeof Character !== 'function' || typeof enemiesList === 'undefined' || !Array.isArray(enemiesList)) return null;
+  const seed = (pt.seed || 101) >>> 0;
+  const r = seed % 5;
+  const eType = r === 0 ? 'CITY_NEUTRAL_M' : (r <= 2 ? 'CITY_CITIZEN_F' : 'CITY_CITIZEN_M');
+  const e = new Character(pt.x, pt.y, false, eType);
+  if (typeof cityAppearance === 'function') cityAppearance(e, seed);
+  if (e.cityClass === 'NEUTRAL' && e.cityActivity) {
+    const acts = ['PHONE', 'PHONE_HOLD', 'PHONE_TEXT', 'SMOKE', 'BOTTLE'];
+    e.cityActivity.kind = acts[seed % acts.length];
+  }
+  const dx = Number.isFinite(pt.dx) ? pt.dx : Math.cos(seed * 0.7);
+  const dy = Number.isFinite(pt.dy) ? pt.dy : Math.sin(seed * 0.7);
+  const range = pt.kind === 'PARK' ? 80 : 140;
+  e._jolietCiv = true;
+  e._jolietSpawnKey = Math.round(pt.x) + ',' + Math.round(pt.y);
+  e._jolietStroll = { homeX: pt.x, homeY: pt.y, locKind: pt.kind || 'SIDEWALK', dx, dy, range, dir: 1, tx: pt.x + dx * range, ty: pt.y + dy * range, ticks: 0 };
+  enemiesList.push(e);
+  return e;
+}
+function tickJolietDistrictLife() {
+  if (typeof cityDistrictOn !== 'function' || !cityDistrictOn()) { _jolietGovCopsSeeded = false; _jolietPopTimerMs = 0; return; }
+  if (typeof JolietLife !== 'object' || !JolietLife || isPaused || !started) return;
+  if (typeof enemiesList === 'undefined' || !Array.isArray(enemiesList)) return;
+  const dtMs = typeof deltaTime === 'number' ? deltaTime : 16.6667;
+  // Replace any stray blue NM0_ROOKIE enemies in Joliet with street gang factions
+  for (let i = enemiesList.length - 1; i >= 0; i--) {
+    const e = enemiesList[i];
+    if (e && !e.isPlayer && (e.eType === 'NM0_ROOKIE' || e.eType === 'NM0_ROOKIE_F')) {
+      const gx = e.x, gy = e.y, gid = ((i % 3) + 1);
+      enemiesList.splice(i, 1);
+      spawnJolietGangMember(gx, gy, gid, 300 + i * 29);
+    }
+  }
+  if (!_jolietGovCopsSeeded && typeof CityDistrict === 'object' && CityDistrict && typeof CityDistrict.govPerimeters === 'function') {
+    const govs = CityDistrict.govPerimeters();
+    if (govs && govs.length) {
+      _jolietGovCopsSeeded = true;
+      const cap = Math.min(govs.length, 6);
+      for (let i = 0; i < cap; i++) {
+        const g = govs[i];
+        spawnJolietCop(g.x + g.rx, g.y, 'PERIMETER', 0);
+      }
+    }
+  }
+  // Stream nearby Joliet civilians & gang crews around the player (~once per 450ms)
+  _jolietPopTimerMs += dtMs;
+  if (_jolietPopTimerMs >= 450 && typeof player !== 'undefined' && player && typeof CityDistrict === 'object' && CityDistrict && CityDistrict.ready && CityDistrict.ready()) {
+    _jolietPopTimerMs = 0;
+    const px = player.x, py = player.y;
+    let civCount = 0, gangCount = 0;
+    const activeKeys = new Set();
+    for (let i = enemiesList.length - 1; i >= 0; i--) {
+      const e = enemiesList[i];
+      if (!e || e.dead || !(e.hp > 0)) continue;
+      const d = Math.hypot(e.x - px, e.y - py);
+      if (e._jolietCiv) {
+        if (d > 1900 && (!e._jolietWitness || e._jolietWitness.state === 'DONE')) { enemiesList.splice(i, 1); continue; }
+        civCount++;
+        if (e._jolietSpawnKey) activeKeys.add(e._jolietSpawnKey);
+      } else if (e._jolietGang) {
+        if (d > 2000) { enemiesList.splice(i, 1); continue; }
+        gangCount++;
+      }
+    }
+    if (civCount < 20 && typeof CityDistrict.civilianSpawnPoints === 'function') {
+      const cPts = CityDistrict.civilianSpawnPoints();
+      for (let i = 0; i < cPts.length && civCount < 20; i++) {
+        const pt = cPts[i];
+        const d = Math.hypot(pt.x - px, pt.y - py);
+        if (d < 160 || d > 1650) continue;
+        const k = Math.round(pt.x) + ',' + Math.round(pt.y);
+        if (activeKeys.has(k)) continue;
+        if (spawnJolietCivilian(pt)) { activeKeys.add(k); civCount++; }
+      }
+    }
+    if (gangCount < 16 && typeof CityDistrict.gangSpawnPoints === 'function') {
+      const gPts = CityDistrict.gangSpawnPoints();
+      for (let i = 0; i < gPts.length && gangCount < 16; i++) {
+        const pt = gPts[i];
+        const d = Math.hypot(pt.x - px, pt.y - py);
+        if (d < 260 || d > 1550) continue;
+        let occupied = false;
+        for (let j = 0; j < enemiesList.length; j++) {
+          const e = enemiesList[j];
+          if (e && e._jolietGang && Math.hypot(e.x - pt.x, e.y - pt.y) < 280) { occupied = true; break; }
+        }
+        if (occupied) continue;
+        const desiredPosse = typeof JolietLife.posseSizeForSeed === 'function' ? JolietLife.posseSizeForSeed(pt.seed) : 4;
+        const crewSize = Math.min(desiredPosse, 16 - gangCount);
+        if (crewSize < 3) break;
+        const posseId = 'posse_' + pt.gangId + '_' + pt.seed;
+        for (let m = 0; m < crewSize; m++) {
+          const ang = (m / crewSize) * Math.PI * 2;
+          const rad = m === 0 ? 0 : 28 + (m & 1) * 14;
+          if (spawnJolietGangMember(pt.x + Math.cos(ang) * rad, pt.y + Math.sin(ang) * rad, pt.gangId, pt.seed + m * 17, posseId)) gangCount++;
+        }
+      }
+    }
+  }
+  // Street pickups for dropped gang weapon variations
+  if (typeof player !== 'undefined' && player && !player.dead && _jolietWeaponDrops.length) {
+    for (let i = _jolietWeaponDrops.length - 1; i >= 0; i--) {
+      const d = _jolietWeaponDrops[i];
+      if (--d.ttl <= 0) { _jolietWeaponDrops.splice(i, 1); continue; }
+      if (Math.hypot(player.x - d.x, player.y - d.y) < 36) {
+        const w = d.weapon;
+        if (w === WEAPONS.DRUM_AUTO_PISTOL) drumAutoPistolUnlocked = true;
+        else if (w === WEAPONS.STOCK_AUTO_PISTOL) stockAutoPistolUnlocked = true;
+        else if (w === WEAPONS.MICRO_DRACO) microDracoUnlocked = true;
+        player.mags[w.name] = Math.min(9, (player.mags[w.name] || 0) + 3);
+        player.weaponAmmo[w.name] = w.maxAmmo;
+        setMeleeTool("NONE");
+        player._firearmHolstered = false;
+        player.currentWeapon = w;
+        player._lastFirearmWeapon = w;
+        player.isArmed = true;
+        player.reloadTimer = 0;
+        lastWeaponSwapTime = millis();
+        triggerPlayerTorusSwap('weapon', w);
+        if (typeof sfx === 'object' && sfx && typeof sfx.reload === 'function') sfx.reload();
+        _jolietWeaponDrops.splice(i, 1);
+      }
+    }
+  }
+  JolietLife.tick(dtMs, (zone) => {
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2 + 0.4;
+      spawnJolietCop(zone.x + Math.cos(a) * (zone.radius + 90), zone.y + Math.sin(a) * (zone.radius + 90), 'RESPOND', zone.id);
+    }
+  });
 }
 
 // All humanoid and non-humanoid enemy/NPC archetypes render through the 3D WebGL2 pipeline.
@@ -29535,8 +30153,11 @@ function drawPlayer3DHairOverlay(c, g = window, snapshot = null) {
 }
 
 function cityThugPistolDrawn(c) {
-  return c.eType==='CITY_THUG_M' && c.cityThugGunDrawn && c.isArmed &&
-    !c.isUnarmed && c.currentWeapon===WEAPONS.PISTOL;
+  const thug = c.eType==='CITY_THUG_M' && c.cityThugGunDrawn;
+  const cop = c.eType==='CITY_NEUTRAL_M' && c.cityCop && c.cityCopGunDrawn;
+  const w = c.currentWeapon;
+  const gangGun = w===WEAPONS.PISTOL || w===WEAPONS.DRUM_AUTO_PISTOL || w===WEAPONS.STOCK_AUTO_PISTOL || w===WEAPONS.MICRO_DRACO;
+  return (thug || cop) && c.isArmed && !c.isUnarmed && gangGun;
 }
 
 function npc3DLivingEligible(c) {
@@ -29922,7 +30543,10 @@ this.punchHitCount = 0;
         "TASER": weaponMagazineCapacity(this, WEAPONS.TASER),
         "BOW": 0,
         "REVOLVER": weaponMagazineCapacity(this, WEAPONS.REVOLVER),
-        "COACH GUN": weaponMagazineCapacity(this, WEAPONS.COACH_GUN)
+        "COACH GUN": weaponMagazineCapacity(this, WEAPONS.COACH_GUN),
+        "DRUM AUTO PISTOL": weaponMagazineCapacity(this, WEAPONS.DRUM_AUTO_PISTOL),
+        "STOCK AUTO PISTOL": weaponMagazineCapacity(this, WEAPONS.STOCK_AUTO_PISTOL),
+        "MICRO DRACO": weaponMagazineCapacity(this, WEAPONS.MICRO_DRACO)
     };
     
     this.mags = { 
@@ -29938,7 +30562,10 @@ this.punchHitCount = 0;
         // Townsfolk reload from belt loops; a purchased player revolver uses
         // finite six-round speed loaders from the upgrade shop.
         "REVOLVER": isP ? 0 : Infinity,
-        "COACH GUN": Infinity
+        "COACH GUN": Infinity,
+        "DRUM AUTO PISTOL": 0,
+        "STOCK AUTO PISTOL": 0,
+        "MICRO DRACO": 0
     };
 
     this.stunTimer = 0;
@@ -30378,17 +31005,20 @@ this.skeletonTimer = 0;
 
 
     removeCurrentWeapon() {
+      const prevWeapon = this.currentWeapon;
       let aW = [WEAPONS.PISTOL];
       if (revolverUnlocked && (this.mags.REVOLVER>0 || this.weaponAmmo.REVOLVER>0)) aW.push(WEAPONS.REVOLVER);
-      if (taserUnlocked) aW.push(WEAPONS.TASER);
-      if (this.flags && this.flags.bowUnlocked) aW.push(WEAPONS.BOW);
       if (dualSmgUnlocked && (this.mags["DUAL SMGS"] > 0 || this.weaponAmmo["DUAL SMGS"] > 0)) aW.push(WEAPONS.DUAL_SMG);
       else if (smgUnlocked && (this.mags["MACHINE GUN"] > 0 || this.weaponAmmo["MACHINE GUN"] > 0)) aW.push(WEAPONS.SMG); 
+      if (drumAutoPistolUnlocked && (this.mags['DRUM AUTO PISTOL'] > 0 || this.weaponAmmo['DRUM AUTO PISTOL'] > 0)) aW.push(WEAPONS.DRUM_AUTO_PISTOL);
+      if (stockAutoPistolUnlocked && (this.mags['STOCK AUTO PISTOL'] > 0 || this.weaponAmmo['STOCK AUTO PISTOL'] > 0)) aW.push(WEAPONS.STOCK_AUTO_PISTOL);
+      if (microDracoUnlocked && (this.mags['MICRO DRACO'] > 0 || this.weaponAmmo['MICRO DRACO'] > 0)) aW.push(WEAPONS.MICRO_DRACO);
       if (arUnlocked && (this.mags["ASSAULT RIFLE"] > 0 || this.weaponAmmo["ASSAULT RIFLE"] > 0)) aW.push(WEAPONS.ASSAULT_RIFLE);
       if (particleBeamUnlocked && (this.mags['PARTICLE BEAM'] > 0 || this.weaponAmmo['PARTICLE BEAM'] > 0)) aW.push(WEAPONS.PARTICLE_BEAM);
       if (shotgunUnlocked && (this.mags["SHOTGUN"] > 0 || this.weaponAmmo["SHOTGUN"] > 0)) aW.push(WEAPONS.SHOTGUN); 
       if (rocketLauncherUnlocked && (this.mags["ROCKET LAUNCHER"] > 0 || this.weaponAmmo["ROCKET LAUNCHER"] > 0)) aW.push(WEAPONS.ROCKET_LAUNCHER); 
       this.currentWeapon = aW[aW.length - 1]; this.reloadTimer = 0; lastWeaponSwapTime = millis();
+      if (this.isPlayer && this.currentWeapon !== prevWeapon) triggerPlayerTorusSwap('weapon', this.currentWeapon);
   }
 
 
@@ -31028,6 +31658,9 @@ this.skeletonTimer = 0;
     // until finally let a running raise change its muzzle after firing.
     updateCrouchFacing(this,typeof deltaTime==='number'?deltaTime:1000/60);
     updateStandingFacing(this,typeof deltaTime==='number'?deltaTime:1000/60);
+    if (rightStick && rightStick.active && this.meleeTimer <= 0 && meleeTool() !== "SHOVEL" && !(meleeTool() === "NONE" && this._firearmHolstered)) {
+        this.isArmed = true;
+    }
     if (this.currentWeapon === WEAPONS.BOW) updatePlayerBowDraw(this);
     else if (playerWeaponFireInput() && this.reloadTimer <= 0 && this.meleeTimer <= 0 && this.dashTimer <= 0 && !isCooking && this.throwAnimTimer <= 0 && this.fireTimer <= 0 && this.ammo > 0) {
         this.fire(this.aimAngle);
@@ -31144,7 +31777,7 @@ if (this.eType === "COW") {
     }
     if(unarmedCivilian(this)&&this.cityClass!=='THUG')noticeCivilianNoise(this);
     if(this.stunTimer>0){advanceStun(this);return;}
-    if(unarmedCivilian(this)){updateCityCivilian(this);return;}
+    if(unarmedCivilian(this)||((this.cityCop||this._jolietGang)&&typeof cityDistrictOn==='function'&&cityDistrictOn())){updateCityCivilian(this);return;}
 
     this.forceNudge();
 
@@ -32039,12 +32672,13 @@ if (this.eType === "COW") {
     frontierAmbientMarkCombat();
     const huntShotId = ++_huntShotSequence;
     let aH = this.isPlayer ? playerAimTarget() : this.stanceAimZone || (this.isFriendly && headAimToggle ? "HEAD" : "BODY"), cd = (this.isPlayer || this.isFriendly) ? this.currentWeapon.fireCooldown : (this.currentWeapon.enemyCooldown || 48), bob = this.isMoving&&!stanceCoverPoseActive(this) ? abs(sin(this.walkCycle)) * 2 : 0;
-    const shotSpread = this.currentWeapon.spread * stanceSpreadScale(this);
+    const shotSpread = computeDynamicWeaponSpread(this, this.currentWeapon) * stanceSpreadScale(this);
+    if (this.isPlayer && this.currentWeapon && this.currentWeapon.heavyRecoil && (this._autoShotStreak || 0) > 2) this.weaponKick = Math.min(9, (this.weaponKick || 0) + 3.2);
     // The off hand cannot fire an SMG while it is throwing or using the cannon.
     const dualLeftReady = this.currentWeapon === WEAPONS.DUAL_SMG && !leftHandAction(this);
     let cost = dualLeftReady ? 2 : 1;
     let bLX = 31, bLY = 8, bLX_L = 59, bLY_L = -17;
-    if (solidLongGun(this.currentWeapon) || this.currentWeapon === WEAPONS.ROCKET_LAUNCHER) { bLX = 47; bLY = 6; } else if (this.currentWeapon === WEAPONS.SMG || this.currentWeapon === WEAPONS.DUAL_SMG) { bLX = 38; bLY = 11; bLX_L = 38; bLY_L = -11; }
+    if (solidLongGun(this.currentWeapon) || this.currentWeapon === WEAPONS.ROCKET_LAUNCHER || this.currentWeapon === WEAPONS.MICRO_DRACO) { bLX = 47; bLY = 6; } else if (this.currentWeapon === WEAPONS.SMG || this.currentWeapon === WEAPONS.DUAL_SMG || this.currentWeapon === WEAPONS.DRUM_AUTO_PISTOL || this.currentWeapon === WEAPONS.STOCK_AUTO_PISTOL) { bLX = 40; bLY = 10; bLX_L = 38; bLY_L = -11; }
     else if (this.currentWeapon === WEAPONS.REVOLVER) { bLX = 47; bLY = 11; }
     else if (this.currentWeapon === WEAPONS.BOW) { bLX = 47 - 9 * (bowShot ? Math.max(0, Math.min(1, bowShot.tension)) : 1); bLY = 0; }
     if (this.eType === "ALIEN_GATOR" || this.eType === "SNAIL_HYBRID") { bLX = 100; bLY = 19; } if (this.eType === "AERIAL_PISTOL") { bLX = 51; bLY = 16; }
@@ -32546,11 +33180,12 @@ if(this.stunTimer>0&&this.skeletonTimer<=0){drawStunnedFigure(this);pop();return
 if (this.isPlayer) {
     // A shovel stays in hand while the right stick chooses where to dig.
     // Raising that stick must not replace the tool with the current firearm.
-    if (this.meleeTimer > 0 || meleeTool() === "SHOVEL") {
+    if (this.meleeTimer > 0 || meleeTool() === "SHOVEL" || (meleeTool() === "NONE" && this._firearmHolstered)) {
         this.isArmed = false;
     }
-    // FORCE ARMED: Immediately show the gun when firing
-    else if (this.muzzleFlash > 0|| rightStick.active) {
+    // FORCE ARMED: Instantly switch from melee weapon (sword/pickaxe) to firearm on right stick;
+    // when completely holstered (no weapon in hand), right stick zooms/pans camera instead.
+    else if (this.muzzleFlash > 0 || rightStick.active) {
         this.isArmed = true;
     }
 }
@@ -32702,7 +33337,7 @@ if (this.isPlayer) {
         bLX += (this.isMoving ? abs(sin(this.walkCycle))*2 : 0)-bob;
     }
 
-    if (!mantle && this.isPlayer && rightStick.active && this.reloadTimer <= 0 && this.meleeTimer <= 0) {
+    if (!mantle && this.isPlayer && this.isArmed && rightStick.active && this.reloadTimer <= 0 && this.meleeTimer <= 0) {
         if (this.currentWeapon === WEAPONS.BOW) {
             const q=this.bowDrawState ? this.bowDrawState.quality : 1;
             if(q>=.85&&bowTension>=.82&&bowDrawPower(bowTension,q,this.bowDrawState && this.bowDrawState.dud)>=.75)
@@ -35112,6 +35747,7 @@ function updateEntities() {
       const bloodMs = bloodGameplayActive() ? bloodElapsedMs() : 0;
       if (player && player.arrowBloodTrail) updateArrowBloodTrail(player,bloodMs);
       updateWorldBoxingOpponents();
+      if (typeof updateVehicleNudgeFalls === 'function') updateVehicleNudgeFalls();
       // Body-to-body separation only matters where somebody can see it, and
       // with settlements streaming in there are now up to a hundred residents
       // alive at once. Anything past this radius is off screen and outside the
@@ -36117,7 +36753,7 @@ function updateBullets() {
 
                 if (b.w === WEAPONS.ROCKET_LAUNCHER) { b.l = 0; triggerRocketExplosion(b.x, b.y, b.isP, t, b.shooter || (b.isP ? player : null)); continue; }
                 
-                let dmg = b.isOrangeBeam ? ROBOT_BEAM_DMG : (b.isRedLaser ? 30 : (b.isPinkLaser ? 30 : (b.isAlienLaser ? 25 : (b.w === WEAPONS.SHOTGUN ? (impactZone === "HEAD" ? 50 : 25) : (impactZone === "HEAD" ? b.w.headDmg : b.w.bodyDmg)))));
+                let dmg = b.isOrangeBeam ? ROBOT_BEAM_DMG : (b.isRedLaser ? 30 : (b.isPinkLaser ? 30 : (b.isAlienLaser ? 25 : ((!b.isP && b.w && Number.isFinite(b.w.enemyDmg)) ? b.w.enemyDmg : (b.w === WEAPONS.SHOTGUN ? (impactZone === "HEAD" ? 50 : 25) : (impactZone === "HEAD" ? b.w.headDmg : b.w.bodyDmg))))));
                 // Energy weapons have no head/body profile. Only a stance-
                 // promoted critical adds this fallback; ordinary guns already
                 // selected their authored head damage above.
@@ -37227,6 +37863,19 @@ class Bullet {
           }
       }
       this.prevX = this.x; this.prevY = this.y;
+      if (typeof LeonEV === 'object' && LeonEV && typeof LeonEV.hitTestBullet === 'function' &&
+          typeof activeParkingCars !== 'undefined' && activeParkingCars && activeParkingCars.length) {
+          for (let ci = 0; ci < activeParkingCars.length; ci++) {
+              const ev = activeParkingCars[ci];
+              if (!ev || ev.hp <= 0 || ev === this._fromCar) continue;
+              if (Math.abs(this.x - ev.x) > 52 || Math.abs(this.y - ev.y) > 52) continue;
+              const hitEv = LeonEV.hitTestBullet(ev, this.x, this.y);
+              if (hitEv && hitEv.zone) {
+                  if (hitEv.shatteredNow && typeof sfx === 'object' && sfx && typeof sfx.hitArmor === 'function') sfx.hitArmor();
+                  if (!hitEv.alreadyBroken) { this.active = false; return; }
+              }
+          }
+      }
       if (!this.isAllyProjectile() && !this.isArrow) {
           let maxLen = this.isRocket ? 15 : (this.isAlienLaser || this.isRedLaser || this.isPinkLaser || this.isOrangeBeam ? 8 : 5);
           const n=this._historyNext;
@@ -39254,12 +39903,6 @@ function drawUI() {
     text('render fault (' + ff.where + ' x' + ff.n + '): ' + ff.msg, 12, height - 23);
     pop();
   }
-  // ?city=joliet draws OpenStreetMap data, whose licence asks for a credit in view.
-  if (typeof cityDistrictOn === 'function' && cityDistrictOn()) {
-    push(); noStroke(); textAlign(CENTER, BOTTOM); textSize(9); fill(255, 150);
-    text('© OpenStreetMap contributors', width / 2, height - 3);
-    pop();
-  }
   const hpNow = player ? max(0, player.hp) : 0;
   const hpMax = player ? Math.max(1, player.maxHp || 100) : 100;
   // Healing overtakes the trail rather than dragging it along behind.
@@ -39524,9 +40167,12 @@ function drawUI() {
     ammoMain = String(pA);
     ammoSub = 'ARROWS';
   } else {
-    let mags = player ? player.mags[player.currentWeapon.name] : Infinity;
-    let reserveAmmo = mags === Infinity ? '∞' : String(mags * pM);
-    ammoMain = pR > 0 ? 'RELOAD' : String(pA);
+    let rawMags = player && player.mags && player.currentWeapon ? player.mags[player.currentWeapon.name] : Infinity;
+    let mags = rawMags === Infinity ? Infinity : (Number.isFinite(rawMags) ? rawMags : 0);
+    let safePA = Number.isFinite(pA) ? pA : 0;
+    let safePM = Number.isFinite(pM) ? pM : 0;
+    let reserveAmmo = mags === Infinity ? '∞' : String(mags * safePM);
+    ammoMain = pR > 0 ? 'RELOAD' : String(safePA);
     ammoSub = pR > 0 ? '' : '/ ' + reserveAmmo;
   }
 
@@ -39892,7 +40538,7 @@ function readGamepadFireInput(pad) {
   return gamepadFireInput;
 }
 function playerWeaponFireInput() {
-  if (!rightStick || isPaused || buildGhost || player && (boxingActive(player) || shovelToolEquipped() || shovelPlayerDepth(player)>=SHOVEL.underground)) return false;
+  if (!rightStick || isPaused || buildGhost || !player || (meleeTool() === 'NONE' && player._firearmHolstered) || boxingActive(player) || shovelToolEquipped() || shovelPlayerDepth(player)>=SHOVEL.underground) return false;
   if (rightStick.gamepadInput)
     return gamepadTriggerShooting() ? gamepadFireInput.trigger : gamepadFireInput.stick;
   return rightStick.active && rightStick.dist > .75;
@@ -40390,15 +41036,49 @@ function handleGamepad() {
       if (isStoryMode) aW.push(WEAPONS.TASER);
       if (player.flags && player.flags.bowUnlocked) aW.push(WEAPONS.BOW);
       if (dualSmgUnlocked) aW.push(WEAPONS.DUAL_SMG); else if (smgUnlocked) aW.push(WEAPONS.SMG); 
-      if (arUnlocked) aW.push(WEAPONS.ASSAULT_RIFLE); if (shotgunUnlocked) aW.push(WEAPONS.SHOTGUN); if (rocketLauncherUnlocked) aW.push(WEAPONS.ROCKET_LAUNCHER); 
+      if (drumAutoPistolUnlocked) aW.push(WEAPONS.DRUM_AUTO_PISTOL); if (stockAutoPistolUnlocked) aW.push(WEAPONS.STOCK_AUTO_PISTOL); if (microDracoUnlocked) aW.push(WEAPONS.MICRO_DRACO); if (arUnlocked) aW.push(WEAPONS.ASSAULT_RIFLE); if (shotgunUnlocked) aW.push(WEAPONS.SHOTGUN); if (rocketLauncherUnlocked) aW.push(WEAPONS.ROCKET_LAUNCHER); 
       if (particleBeamUnlocked) aW.push(WEAPONS.PARTICLE_BEAM);
       if (aW.length > 1) {
           let nI = aW.indexOf(player.currentWeapon);
           nI = nI < 0 ? (jP(14) ? aW.length - 1 : 0) : (nI + (jP(14) ? -1 : 1) + aW.length) % aW.length;
-          player.currentWeapon = aW[nI]; player.reloadTimer = 0; lastWeaponSwapTime = millis();
+          setMeleeTool("NONE"); player._firearmHolstered = false; player.currentWeapon = aW[nI]; player._lastFirearmWeapon = aW[nI]; player.isArmed = true; player.reloadTimer = 0; lastWeaponSwapTime = millis(); triggerPlayerTorusSwap('weapon', player.currentWeapon);
       }
   }
-  if (!squadOwnsDpad && jP(12) && player) cycleMeleeTool();
+  if (!squadOwnsDpad && player) {
+      const _curMelee = meleeTool();
+      if (_curMelee !== "NONE") {
+          // While sword, pickaxe, or shovel is active, D-Pad Up cycles melee tools immediately (unrelated to holster).
+          if (jP(12)) { cycleMeleeTool(); window._dpadUpHoldStart = 0; window._dpadUpHoldFired = false; }
+      } else if (player._firearmHolstered) {
+          // No weapon in hand at all: pressing D-Pad Up pulls the firearm right back up.
+          if (jP(12)) {
+              player._firearmHolstered = false;
+              player.isArmed = true;
+              window._dpadUpHoldStart = 0;
+              window._dpadUpHoldFired = true;
+              if (typeof sfx === 'object' && sfx && typeof sfx.reload === 'function') sfx.reload();
+          } else if (!btn(12) && prevGamepadButtons[12]) {
+              window._dpadUpHoldStart = 0;
+              window._dpadUpHoldFired = false;
+          }
+      } else {
+          // Firearm in hand: hold D-Pad Up (>= 450ms) to holster; short tap cycles melee tool.
+          if (jP(12)) {
+              window._dpadUpHoldStart = millis();
+              window._dpadUpHoldFired = false;
+          } else if (btn(12) && window._dpadUpHoldStart > 0 && !window._dpadUpHoldFired && (millis() - window._dpadUpHoldStart) >= 450) {
+              player._firearmHolstered = true;
+              player.isArmed = false;
+              player.reloadTimer = 0;
+              window._dpadUpHoldFired = true;
+              if (typeof sfx === 'object' && sfx && typeof sfx.reload === 'function') sfx.reload();
+          } else if (!btn(12) && prevGamepadButtons[12]) {
+              if (!window._dpadUpHoldFired && window._dpadUpHoldStart > 0) cycleMeleeTool();
+              window._dpadUpHoldStart = 0;
+              window._dpadUpHoldFired = false;
+          }
+      }
+  }
   if(jP(10)&&combat.buttons[10]&&player)beginStanceHold('PAD');
   else if(!btn(10)&&prevGamepadButtons[10])endStanceHold('PAD');
   if (!squadOwnsDpad && jP(1) && combat.buttons[1] && jetpackUnlocked && player &&
@@ -40425,9 +41105,14 @@ function handleGamepad() {
       if (combat.buttons[3] && meleeUnlocked) meleeInputHeld = true;
       if (combat.buttons[5]) grenadeInputHeld = true;
   }
-  if (jP(11) && player && player.currentWeapon === WEAPONS.BOW) rightStick.bowReleaseRequested = true;
-  if (jP(0) && BIOME_ACTIVE && currentBiome === 2) interactForestHuntingActivity();
-  if (jP(0) && BIOME_ACTIVE && (currentBiome === 1 || currentBiome === 3)) interactFrontierActivity();
+  if (jP(11) && player) {
+      if (player.currentWeapon === WEAPONS.BOW && bowDrawAmount(player) > 0.05) rightStick.bowReleaseRequested = true;
+      else if (typeof TorusSwapFX === 'object' && TorusSwapFX && typeof TorusSwapFX.resolveRightStickSlot === 'function') triggerQuickSuitSlot(TorusSwapFX.resolveRightStickSlot(pad.axes[2] || 0, pad.axes[3] || 0));
+  }
+  const _evExitHandledA = jP(0) && player && player.drivingCar && typeof exitLeonEV === 'function' && (exitLeonEV(), true);
+  const _dlgHandledA = !_evExitHandledA && jP(0) && typeof toggleContextNpcDialogue === 'function' && toggleContextNpcDialogue();
+  if (!_dlgHandledA && jP(0) && BIOME_ACTIVE && currentBiome === 2) interactForestHuntingActivity();
+  if (!_dlgHandledA && jP(0) && BIOME_ACTIVE && (currentBiome === 1 || currentBiome === 3)) interactFrontierActivity();
 
   prevGamepadButtons.length = pad.buttons.length;
   for (let i = 0; i < pad.buttons.length; i++) prevGamepadButtons[i] = btn(i);
@@ -40654,19 +41339,22 @@ function handleTouches() {
     const _ammoTapBox = combatHudLayout().ammo;
     const _inAmmoTap = (tx >= _ammoTapBox.panelX - 8 && tx <= _ammoTapBox.panelX + _ammoTapBox.panelW + 8 &&
       ty >= _ammoTapBox.panelY - 8 && ty <= _ammoTapBox.panelY + _ammoTapBox.panelH + 8) || dist(tx, ty, 50, 65) < 32;
-    if (_inAmmoTap && (revolverUnlocked || smgUnlocked || dualSmgUnlocked || shotgunUnlocked || arUnlocked || rocketLauncherUnlocked || particleBeamUnlocked || (player.flags && player.flags.bowUnlocked))) {
+    if (_inAmmoTap && (revolverUnlocked || smgUnlocked || dualSmgUnlocked || drumAutoPistolUnlocked || stockAutoPistolUnlocked || microDracoUnlocked || shotgunUnlocked || arUnlocked || rocketLauncherUnlocked || particleBeamUnlocked || (player.flags && player.flags.bowUnlocked))) {
       if (millis() - lastWeaponSwapTime > 300) {
         const aW = [WEAPONS.PISTOL];
         if (revolverUnlocked) aW.push(WEAPONS.REVOLVER);
         if (isStoryMode) aW.push(WEAPONS.TASER);
         if (player.flags && player.flags.bowUnlocked) aW.push(WEAPONS.BOW);
         if (dualSmgUnlocked) aW.push(WEAPONS.DUAL_SMG); else if (smgUnlocked) aW.push(WEAPONS.SMG);
+        if (drumAutoPistolUnlocked) aW.push(WEAPONS.DRUM_AUTO_PISTOL);
+        if (stockAutoPistolUnlocked) aW.push(WEAPONS.STOCK_AUTO_PISTOL);
+        if (microDracoUnlocked) aW.push(WEAPONS.MICRO_DRACO);
         if (arUnlocked) aW.push(WEAPONS.ASSAULT_RIFLE);
         if (particleBeamUnlocked) aW.push(WEAPONS.PARTICLE_BEAM);
         if (shotgunUnlocked) aW.push(WEAPONS.SHOTGUN);
         if (rocketLauncherUnlocked) aW.push(WEAPONS.ROCKET_LAUNCHER);
         player.currentWeapon = aW[(aW.indexOf(player.currentWeapon) + 1) % aW.length];
-        player.reloadTimer = 0; lastWeaponSwapTime = millis();
+        player.reloadTimer = 0; lastWeaponSwapTime = millis(); triggerPlayerTorusSwap('weapon', player.currentWeapon);
       }
       continue;
     }
@@ -40713,6 +41401,9 @@ function upgradeShopItems() {
         {id:'PARTICLE',name:'PARTICLE BEAM',price:50,weapon:WEAPONS.PARTICLE_BEAM},
         {id:'SHOTGUN',name:'SHOTGUN',price:50,weapon:WEAPONS.SHOTGUN},
         {id:'REVOLVER',name:'REVOLVER',price:100,weapon:WEAPONS.REVOLVER},
+        {id:'DRUM_PISTOL',name:'DRUM AUTO PISTOL',price:150,weapon:WEAPONS.DRUM_AUTO_PISTOL},
+        {id:'STOCK_PISTOL',name:'STOCK AUTO PISTOL',price:175,weapon:WEAPONS.STOCK_AUTO_PISTOL},
+        {id:'MICRO_DRACO',name:'MICRO DRACO',price:225,weapon:WEAPONS.MICRO_DRACO},
         {id:'JETPACK',name:'JETPACK',price:0,state:jetpackUnlocked},
         {id:'MELEE',name:'MELEE',price:0,state:meleeUnlocked},
         {id:'FIRE_DASH',name:'FIRE DASH',price:1000,state:jetpackFireExplosion},
@@ -40744,21 +41435,24 @@ function equipPlayerSuit(kind) {
     if(kind==='ARMOR'){window.armorOwned=true;pGrenadeAmmo=4;pGrenadeTimer=0;}
     if(kind==='CHEMIST'){window.chemistOwned=true;pFlaskAmmo=2;pFlaskTimer=0;}
     if(player&&cowboySuitEquipped){player.shirtCol=color(219,196,146);player.pantsCol=color(61,93,118);}
+    else if(player&&kind==='NONE'){player.shirtCol=color(200,30,30);player.pantsCol=color(30,80,180);}
+    triggerPlayerTorusSwap('suit', kind);
 }
 function purchaseUpgrade(item) {
     if(!player||!item||item.disabled||item.state||score<item.price)return false;
     if(item.weapon) {
         score-=item.price;
-        const flags={SMG:'smg',DUAL:'dual',RIFLE:'rifle',SHOTGUN:'shotgun',REVOLVER:'revolver',ROCKET:'rocket'};
+        const flags={SMG:'smg',DUAL:'dual',RIFLE:'rifle',SHOTGUN:'shotgun',REVOLVER:'revolver',ROCKET:'rocket',DRUM_PISTOL:'drum',STOCK_PISTOL:'stock',MICRO_DRACO:'draco'};
         const f=flags[item.id];
         if(f==='smg')smgUnlocked=true;if(f==='dual')dualSmgUnlocked=true;
         if(f==='rifle')arUnlocked=true;if(f==='shotgun')shotgunUnlocked=true;
-        if(f==='revolver')revolverUnlocked=true;if(f==='rocket')rocketLauncherUnlocked=true;
+        if(f==='revolver')revolverUnlocked=true;if(f==='rocket')rocketLauncherUnlocked=true;if(f==='drum')drumAutoPistolUnlocked=true;if(f==='stock')stockAutoPistolUnlocked=true;if(f==='draco')microDracoUnlocked=true;
         if(item.weapon===WEAPONS.PARTICLE_BEAM)particleBeamUnlocked=true;
         player.currentWeapon=item.weapon;player.reloadTimer=0;
         player.mags[item.weapon.name]=item.weapon===WEAPONS.PARTICLE_BEAM?9:item.id==='ROCKET'?6:3;
         player.weaponAmmo[item.weapon.name]=playerMagazineCapacity(item.weapon);
         if(item.weapon===WEAPONS.PARTICLE_BEAM)player.particleBeamState=null;
+        triggerPlayerTorusSwap('weapon', item.weapon);
         sfx.reload();return true;
     }
     if(item.suit){score-=item.price;equipPlayerSuit(item.id);sfx.charge();return true;}
@@ -40976,8 +41670,11 @@ function controllerContextScreen() {
   if (undergroundRouteBusy() || streetThugDialogueOpen() || buildGhost || frontierSaloonIsInside()) return null;
   const advance = (key, ready = true, label = 'CONTINUE') => ({ key, modal: true, defaultId: 'CONTINUE',
     buttons: ready ? [controllerButton('CONTINUE', label, width / 2 - 130, height - 63, 260, 42)] : [] });
-  const prompt = (key, label) => ({ key: 'PROMPT_' + key, modal: false, defaultId: 'INTERACT',
-    buttons: [controllerButton('INTERACT', label, width / 2 - 70, height - 120, 140, 50)] });
+  const prompt = (key, label, target) => {
+    const r = typeof promptBtnRect === 'function' ? promptBtnRect(label, target) : { x: width / 2 - 52, y: height - 86, w: 104, h: 28 };
+    return { key: 'PROMPT_' + key, modal: false, defaultId: 'INTERACT',
+      buttons: [controllerButton('INTERACT', label, r.x, r.y, r.w, r.h)] };
+  };
   if (inStoryIntro) return advance('STORY_INTRO', true, 'SKIP INTRO');
   if (inStoryRoom) return advance('STORY_ROOM_' + storyPhase, storyPhase >= 2);
   if (inTownCutscene) return advance('TOWN_' + townPhase, townPhase >= 3 && townPhase <= 5);
@@ -41031,8 +41728,15 @@ function controllerContextScreen() {
   }
   // Underground doors/elevator have their own A/confirm polling before draw.
   if (nm0OfficeInteraction() || hqElevatorAvailable() || undergroundNearbyGate()) return null;
-  if (player.mounted) return prompt('DISMOUNT', 'DISMOUNT');
-  if (mountableHorse()) return prompt('MOUNT', 'MOUNT');
+  if (player.drivingCar) {
+    if (typeof leonEVExitPromptAlpha === 'function' && leonEVExitPromptAlpha() <= 0.02) return null;
+    return prompt('EXIT_EV', 'EXIT EV', player.drivingCar);
+  }
+  if (typeof drivableCarNearPlayer === 'function' && drivableCarNearPlayer()) return prompt('DRIVE_EV', 'DRIVE EV', drivableCarNearPlayer());
+  if (player.mounted) return prompt('DISMOUNT', 'DISMOUNT', player);
+  if (mountableHorse()) return prompt('MOUNT', 'MOUNT', mountableHorse());
+  if (typeof talkableNpcNearPlayer === 'function' && talkableNpcNearPlayer() && !_activeContextDlg)
+    return prompt('TALK_NPC', 'TALK', talkableNpcNearPlayer());
   if (currentLevel === 1 && window.nm0AmbushClearedStatus && !inTownCutscene && !inPostAmbushCutscene) {
     const gate = sectorGates().find(b => b.y < 0);
     if (gate && gate.hp <= 0 && dist(player.x, player.y, gate.x, gate.y + gate.h / 2) < 250)
@@ -41266,7 +41970,7 @@ else if (mx > width/2 - 120 && mx < width/2 + 120 && my > height/2 - 110 && my <
                       return false; 
                   } 
                   
-                  if (my > height/2 + 40 && my < height/2 + 80) { pauseMenuState = "SHOP"; return false; } 
+                  if (my > height/2 + 40 && my < height/2 + 80) { if (mx > width/2 + 6) openPauseSuitSlots("MAIN"); else pauseMenuState = "SHOP"; return false; } 
                   if (my > height/2 + 90 && my < height/2 + 130) { pauseMenuState = "TABLET"; return false; } 
                   
                   if ((window.towersDefeated || (isStoryMode && currentLevel >= 2)) && my > height/2 + 140 && my < height/2 + 180) {
@@ -41909,12 +42613,21 @@ function handleDesktop() {
 
   // R to mount or step down. Edge-triggered: on a level trigger, holding the key
   // toggles sixty times a second and leaves you on or off the horse at random.
-  const rDown = keyIsDown(82);
+  const rDown = keyIsDown(82) || keyIsDown(69); // R or E enters/exits Leon EV or mounts horse
   if (rDown && !window.__rideKeyWas) {
-      if (player.mounted) { player.dismount(); sfx.charge(); }
+      if (player.drivingCar && typeof exitLeonEV === 'function') { exitLeonEV(); }
+      else if (typeof drivableCarNearPlayer === 'function' && drivableCarNearPlayer()) { enterLeonEV(drivableCarNearPlayer()); }
+      else if (player.mounted) { player.dismount(); sfx.charge(); }
       else { const h = mountableHorse(); if (h) { player.mountHorse(h); sfx.charge(); } }
   }
   window.__rideKeyWas = rDown;
+
+  // T talks to nearby NPC.
+  const talkDown = keyIsDown(84);
+  if (talkDown && !window.__talkKeyWas && typeof toggleContextNpcDialogue === 'function') {
+    toggleContextNpcDialogue();
+  }
+  window.__talkKeyWas = talkDown;
 
   const huntDown = keyIsDown(70) && !shovelToolEquipped(); // F digs while carrying the shovel.
   if (huntDown && !window.__huntKeyWas && BIOME_ACTIVE && currentBiome === 2)
@@ -42040,21 +42753,723 @@ function handleMountTap(mx, my) {
       inTownCutscene || inDarchonCall || inFarmCutscene || inFarmPostCutscene ||
       inFortCutscene || inPostAmbushCutscene || inLvl4Cutscene || inTravelMenu ||
       inWorldBuildingMenu || window.inNM0SecretOverlay || !isClickingBtn(mx, my)) return false;
+  if (player.drivingCar && typeof exitLeonEV === 'function') { exitLeonEV(); return true; }
+  if (typeof drivableCarNearPlayer === 'function') {
+    const ev = drivableCarNearPlayer();
+    if (ev && typeof enterLeonEV === 'function') { enterLeonEV(ev); return true; }
+  }
   if (player.mounted) { player.dismount(); sfx.charge(); return true; }
   const h = mountableHorse();
   if (h) { player.mountHorse(h); sfx.charge(); return true; }
+  if (typeof toggleContextNpcDialogue === 'function' && toggleContextNpcDialogue()) return true;
   return false;
 }
 
-function drawPromptBtn(txt) {
-    fill(255, 200, 0); stroke(200, 100, 0); strokeWeight(2);
-    rect(width/2 - 70, height - 120, 140, 50, 8);
-    fill(0); noStroke(); textAlign(CENTER, CENTER); textSize(18); textFont('sans-serif');
-    text(txt, width/2, height - 95);
+// ---- Context / Environment-Based NPC Dialogue Controller -----------------------------------
+let _activeContextDlg = null;
+let _contextDlgTurn = 0;
+let _contextDlgToggleFrame = -1;
+function talkableNpcNearPlayer() {
+  if (!player || player.drivingCar || player.hp <= 0 || isDead || isWin || killcamMode) return null;
+  if (!enemiesList || !enemiesList.length) return null;
+  let best = null, bestD2 = 120 * 120;
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e || e.hp <= 0 || e.dead || e.isAnimal || e.isHorse || e.isVehicle || e.isPlayer) continue;
+    const dx = e.x - player.x, dy = e.y - player.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < bestD2) { bestD2 = d2; best = e; }
+  }
+  return best;
+}
+function _resolveContextDialogueEnv(npc) {
+  const hour = (typeof dayTime === 'number' && Number.isFinite(dayTime)) ? ((dayTime % 24) + 24) % 24 : 12;
+  const cal = (typeof JolietLife === 'object' && JolietLife && JolietLife.state && JolietLife.state.calendar)
+    ? JolietLife.state.calendar : null;
+  const season = (cal && cal.season) || (typeof currentSeason !== 'undefined' && currentSeason) || 'SUMMER';
+  const dayOfWeek = (cal && Number.isFinite(cal.dayOfWeek)) ? cal.dayOfWeek : 0;
+  let location = (npc && npc._jolietLoc) || 'STREET';
+  let nearNicholson = false;
+  if (typeof CityDistrict === 'object' && CityDistrict && CityDistrict.NICHOLSON_SPAWN && player) {
+    const ns = CityDistrict.NICHOLSON_SPAWN;
+    const ndx = player.x - ns.x, ndy = player.y - ns.y;
+    if (ndx * ndx + ndy * ndy < 420 * 420) nearNicholson = true;
+  }
+  const hot = !!(typeof JolietLife === 'object' && JolietLife &&
+    typeof JolietLife.activeHotZoneForPlayer === 'function' &&
+    player && JolietLife.activeHotZoneForPlayer(player.x, player.y, typeof millis === 'function' ? millis() : Date.now()));
+  const nearLeonEV = !!(typeof drivableCarNearPlayer === 'function' && drivableCarNearPlayer());
+  return {
+    hour,
+    season,
+    dayOfWeek,
+    location,
+    hot,
+    playerArmed: !!(player && player.isArmed),
+    playerMelee: typeof meleeTool === 'function' ? meleeTool() : 'NONE',
+    nearLeonEV,
+    nearNicholson,
+    turnCount: _contextDlgTurn
+  };
+}
+function toggleContextNpcDialogue() {
+  const fNow = typeof frameCount === 'number' ? frameCount : -2;
+  if (_contextDlgToggleFrame === fNow) return true;
+  if (_activeContextDlg) {
+    _contextDlgToggleFrame = fNow;
+    _activeContextDlg = null;
+    return true;
+  }
+  if (typeof JolietLife !== 'object' || !JolietLife || typeof JolietLife.buildContextDialogue !== 'function') return false;
+  const npc = talkableNpcNearPlayer();
+  if (!npc) return false;
+  const env = _resolveContextDialogueEnv(npc);
+  const dlg = JolietLife.buildContextDialogue(npc, env);
+  if (!dlg) return false;
+  _contextDlgToggleFrame = fNow;
+  _contextDlgTurn++;
+  _activeContextDlg = Object.assign({}, dlg, {
+    npc,
+    openedAt: typeof millis === 'function' ? millis() : Date.now()
+  });
+  return true;
+}
+function drawActiveContextDialogue() {
+  if (!_activeContextDlg) return;
+  const now = typeof millis === 'function' ? millis() : Date.now();
+  const npc = _activeContextDlg.npc;
+  if (!player || !npc || npc.hp <= 0 || npc.dead || (now - _activeContextDlg.openedAt) > 9000) {
+    _activeContextDlg = null;
+    return;
+  }
+  const dx = npc.x - player.x, dy = npc.y - player.y;
+  if (dx * dx + dy * dy > 200 * 200) {
+    _activeContextDlg = null;
+    return;
+  }
+  if (typeof JolietLife === 'object' && JolietLife && typeof JolietLife.drawContextDialogue === 'function') {
+    const ctx = typeof drawingContext !== 'undefined' ? drawingContext : (typeof window !== 'undefined' && window.drawingContext);
+    if (ctx) JolietLife.drawContextDialogue(ctx, width, height, _activeContextDlg);
+  }
+}
+
+// ---- Leon Bucks EV Driving Controller ------------------------------------------------------
+function drivableCarNearPlayer() {
+  if (!player || player.drivingCar || player.mounted || player.hp <= 0 || isDead || isWin || killcamMode) return null;
+  const list = (activeParkingCars && activeParkingCars.length) ? activeParkingCars : parkingCars;
+  if (!list || !list.length) return null;
+  let best = null, bestD2 = 118 * 118;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    if (!c || c.hp <= 0 || !c.isCar) continue;
+    const dx = c.x - player.x, dy = c.y - player.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < bestD2) { bestD2 = d2; best = c; }
+  }
+  return best;
+}
+
+function enterLeonEV(car) {
+  if (!player || !car || car.hp <= 0 || player.drivingCar) return false;
+  if (player.mounted && typeof player.dismount === 'function') player.dismount();
+  // Promote streamed chunk car into authoredCars so it never despawns when driving across chunks.
+  if (!car.isAuthored) {
+    car.isAuthored = true;
+    if (typeof chunkMgr !== 'undefined' && chunkMgr && chunkMgr.chunks) {
+      for (const ch of chunkMgr.chunks.values()) {
+        if (!ch || !ch.cars) continue;
+        const idx = ch.cars.indexOf(car);
+        if (idx >= 0) { ch.cars.splice(idx, 1); break; }
+      }
+    }
+    if (typeof authoredCars !== 'undefined' && Array.isArray(authoredCars) && !authoredCars.includes(car)) {
+      authoredCars.push(car);
+    }
+  }
+  if (typeof parkingCars !== 'undefined' && Array.isArray(parkingCars) && !parkingCars.includes(car)) {
+    parkingCars.push(car);
+  }
+  player.drivingCar = car;
+  player._evEnteredAt = typeof millis === 'function' ? millis() : Date.now();
+  car._touchGasRamp = 0;
+  car.driver = player;
+  car.parked = false;
+  car.lights = 'DRIVE';
+  car.isLeonEV = true;
+  player.x = car.x;
+  player.y = car.y;
+  if (typeof sfx !== 'undefined' && sfx && typeof sfx.charge === 'function') sfx.charge();
+  return true;
+}
+
+function exitLeonEV() {
+  if (!player || !player.drivingCar) return false;
+  const car = player.drivingCar;
+  const a = Number.isFinite(car.angle) ? car.angle : 0;
+  const ca = Math.cos(a), sa = Math.sin(a);
+  const offsets = [
+    [-48 * ca, -48 * sa],
+    [48 * ca, 48 * sa],
+    [-64 * sa, 64 * ca],
+    [64 * sa, -64 * ca],
+  ];
+  let ex = car.x - 48 * ca, ey = car.y - 48 * sa;
+  for (let i = 0; i < offsets.length; i++) {
+    const tx = car.x + offsets[i][0], ty = car.y + offsets[i][1];
+    if (typeof player.checkCol !== 'function' || !player.checkCol(tx, ty)) {
+      ex = tx; ey = ty; break;
+    }
+  }
+  car.driver = null;
+  if (car._driverDriveBy) car._driverDriveBy.active = false;
+  car.parked = true;
+  car.lights = 'STANDBY';
+  car.throttle = 0;
+  car.brake = 0;
+  car.braking = false;
+  car.speed = 0;
+  car.vx = 0;
+  car.vy = 0;
+  player.drivingCar = null;
+  player.x = ex;
+  player.y = ey;
+  if (typeof sfx !== 'undefined' && sfx && typeof sfx.charge === 'function') sfx.charge();
+  return true;
+}
+
+function leonEVCanMoveAt(nx, ny, selfCar) {
+  const a = Number.isFinite(selfCar.angle) ? selfCar.angle : 0;
+  const fx = Math.sin(a), fy = -Math.cos(a);
+  const rx = Math.cos(a), ry = Math.sin(a);
+  const probes = [
+    [nx + fx * 34 + rx * 16, ny + fy * 34 + ry * 16],
+    [nx + fx * 34 - rx * 16, ny + fy * 34 - ry * 16],
+    [nx - fx * 34 + rx * 16, ny - fy * 34 + ry * 16],
+    [nx - fx * 34 - rx * 16, ny - fy * 34 - ry * 16],
+  ];
+  const near = typeof colNear === 'function' ? colNear(nx, ny) : activeBuildings;
+  if (near && near.length) {
+    for (let i = 0; i < near.length; i++) {
+      const b = near[i];
+      if (!b || b.noClip || (b.hp !== undefined && b.hp <= 0 && !b.isGovFortress)) continue;
+      if (b.isGrassLot || b.isParkingLot || b.isCropField || b.isDeck || b.isRoad || b.isMarket) continue;
+      const hw = (b.w || 0) * 0.5, hh = (b.h || 0) * 0.5;
+      if (!(hw > 0 && hh > 0)) continue;
+      for (let p = 0; p < 4; p++) {
+        if (Math.abs(probes[p][0] - b.x) < hw + 8 && Math.abs(probes[p][1] - b.y) < hh + 8) return false;
+      }
+    }
+  }
+  const cars = (activeParkingCars && activeParkingCars.length) ? activeParkingCars : parkingCars;
+  if (cars && cars.length) {
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i];
+      if (!c || c === selfCar || c.hp <= 0) continue;
+      const dx = nx - c.x, dy = ny - c.y;
+      if (dx * dx + dy * dy < 58 * 58) return false;
+    }
+  }
+  return true;
+}
+
+function leonEVExitPromptAlpha() {
+  if (!player || !player.drivingCar) return 0;
+  const now = typeof millis === 'function' ? millis() : Date.now();
+  const elapsed = now - (player._evEnteredAt || 0);
+  if (elapsed <= 1000) return 1;
+  if (elapsed >= 1450) return 0;
+  return 1 - (elapsed - 1000) / 450;
+}
+
+function updatePlayerDrivingEV() {
+  const car = player && player.drivingCar;
+  if (!car || car.hp <= 0) { exitLeonEV(); return; }
+  if (typeof LeonEV === 'undefined') return;
+  const dtSec = Math.min(0.05, Math.max(0.004, (deltaTime || 16.67) / 1000));
+
+  const pad = typeof connectedGamepad === 'function' ? connectedGamepad() : null;
+  // Strict horizontal axis steering (tank controls: left = CCW, right = CW)
+  let steerX = 0;
+  if (pad && pad.axes && pad.axes.length >= 1 && Math.abs(pad.axes[0] || 0) > 0.14) {
+    steerX = pad.axes[0];
+  } else if (leftStick && leftStick.active && Math.abs(leftStick.dx || 0) > 0.14) {
+    steerX = leftStick.dx;
+  }
+  if (typeof keyIsDown === 'function') {
+    if (keyIsDown(65) || keyIsDown(LEFT_ARROW)) steerX = Math.max(-1, steerX - 1);
+    if (keyIsDown(68) || keyIsDown(RIGHT_ARROW)) steerX = Math.min(1, steerX + 1);
+  }
+  steerX = Math.max(-1, Math.min(1, steerX));
+
+  // Analog R-trigger (buttons[7]) pressure-sensitive gas on gamepad;
+  // simulated smooth 0->1 ramp interpolation on touch / keyboard!
+  let throttle01 = 0;
+  let brakeRev01 = 0;
+  let hasPadGas = false;
+  if (pad && pad.buttons) {
+    const rTrig = pad.buttons[7];
+    const lTrig = pad.buttons[6];
+    const rVal = rTrig ? (typeof rTrig.value === 'number' ? rTrig.value : (rTrig.pressed ? 1 : 0)) : 0;
+    const lVal = lTrig ? (typeof lTrig.value === 'number' ? lTrig.value : (lTrig.pressed ? 1 : 0)) : 0;
+    if (rVal > 0.05) { throttle01 = Math.min(1, rVal); hasPadGas = true; }
+    if (lVal > 0.05) brakeRev01 = Math.min(1, lVal);
+    if (pad.buttons[1] && pad.buttons[1].pressed) brakeRev01 = 1;
+  }
+  if (!hasPadGas) {
+    const touchGas = (leftStick && leftStick.active && (leftStick.dy || 0) < -0.18) ? Math.min(1, -(leftStick.dy || 0)) : 0;
+    const keyGas = (typeof keyIsDown === 'function' && (keyIsDown(87) || keyIsDown(UP_ARROW))) ? 1 : 0;
+    const wantGas = Math.max(touchGas, keyGas);
+    const prevRamp = Number.isFinite(car._touchGasRamp) ? car._touchGasRamp : 0;
+    if (wantGas > 0.05) {
+      // Smoothly interpolate up to full R-trigger push over ~0.95s
+      car._touchGasRamp = Math.min(wantGas, prevRamp + dtSec * 1.05);
+    } else {
+      car._touchGasRamp = Math.max(0, prevRamp - dtSec * 2.8);
+    }
+    throttle01 = car._touchGasRamp;
+  } else {
+    car._touchGasRamp = throttle01;
+  }
+  const touchRev = (leftStick && leftStick.active && (leftStick.dy || 0) > 0.22) ? Math.min(1, (leftStick.dy || 0)) : 0;
+  const keyRev = (typeof keyIsDown === 'function' && (keyIsDown(83) || keyIsDown(DOWN_ARROW) || keyIsDown(32) || keyIsDown(16))) ? 1 : 0;
+  brakeRev01 = Math.max(brakeRev01, touchRev, keyRev);
+
+  const prevSpeed = Math.abs(car.speed || 0);
+  if (typeof LeonEV.driveVehicleTank === 'function') {
+    LeonEV.driveVehicleTank(car, throttle01, brakeRev01, steerX, dtSec, leonEVCanMoveAt);
+  } else {
+    LeonEV.driveVehicleFromInput(car, steerX, -throttle01, brakeRev01 > 0.35, dtSec, leonEVCanMoveAt);
+  }
+  if (prevSpeed > 220 && Math.abs(car.speed || 0) < prevSpeed * 0.45) {
+    screenShake = Math.max(screenShake || 0, 5);
+  }
+
+  player.x = car.x;
+  player.y = car.y;
+  const carFwdWorld = (car.visAngle != null ? car.visAngle : (car.angle || 0)) - HALF_PI;
+  player.moveAngle = carFwdWorld;
+  player.isMoving = Math.abs(car.speed || 0) > 10;
+
+  // ---- Driver Drive-By (One-Handed Weapons + Left/Right Hand Relay + Self-Windshield Break) ----
+  const w = player.currentWeapon;
+  const canDriveBy = typeof LeonEV.isOneHandedWeapon === 'function' && LeonEV.isOneHandedWeapon(w);
+  let dbAiming = false;
+  let dbAimAngle = player.aimAngle != null ? player.aimAngle : carFwdWorld;
+  let dbFiring = false;
+  if (canDriveBy) {
+    if (rightStick && rightStick.active && Math.hypot(rightStick.dx || 0, rightStick.dy || 0) > 0.18) {
+      dbAimAngle = Math.atan2(rightStick.dy, rightStick.dx);
+      dbAiming = true;
+      if (!pad && (rightStick.dist || Math.hypot(rightStick.dx, rightStick.dy)) > 0.68) dbFiring = true;
+      if (pad && ((pad.buttons[5] && pad.buttons[5].pressed) || (rightStick.dist || 0) > 0.78)) dbFiring = true;
+    } else if (window.isDesktop && typeof mouseX === 'number' && typeof camX === 'number' && typeof zoom === 'number') {
+      const mwx = camX + mouseX / zoom, mwy = camY + mouseY / zoom;
+      dbAimAngle = Math.atan2(mwy - car.y, mwx - car.x);
+      dbAiming = true;
+      if (typeof mouseIsPressed !== 'undefined' && mouseIsPressed) dbFiring = true;
+    }
+    if (pad && pad.buttons && pad.buttons[5] && pad.buttons[5].pressed) { dbAiming = true; dbFiring = true; }
+  }
+  player.aimAngle = dbAiming ? dbAimAngle : carFwdWorld;
+  const db = car._driverDriveBy || (car._driverDriveBy = { active: false, aimAngle: carFwdWorld, muzzleFlash: 0, cooldown: 0 });
+  db.active = dbAiming;
+  db.aimAngle = dbAimAngle;
+  if (db.muzzleFlash > 0) db.muzzleFlash--;
+  if (db.cooldown > 0) db.cooldown--;
+  if (dbAiming && dbFiring && db.cooldown <= 0 && typeof LeonEV.resolveDriverDriveByPose === 'function') {
+    const pose = LeonEV.resolveDriverDriveByPose(car, dbAimAngle);
+    const rate = Math.max(4, Math.round((w && w.fireRate) || 10));
+    db.cooldown = rate;
+    db.muzzleFlash = 4;
+    if (typeof spawnBullet === 'function') {
+      const b = spawnBullet(pose.muzzleWorldX, pose.muzzleWorldY, dbAimAngle, true, 'BODY', w, player, false);
+      if (b) b._fromCar = car;
+    }
+    if (typeof sfx === 'object' && sfx && typeof sfx.shoot === 'function') sfx.shoot(w);
+    // Shooting NE / E / SE (or sharply through own front/rear/left glass) cracks & shatters own windshields!
+    if (pose.selfWindowZone && typeof LeonEV.damageWindow === 'function') {
+      const wRes = LeonEV.damageWindow(car, pose.selfWindowZone);
+      if (wRes && wRes.shatteredNow && typeof sfx === 'object' && sfx && typeof sfx.hitArmor === 'function') {
+        sfx.hitArmor();
+      }
+    }
+  }
+
+  // Vector OBB impact against enemies / civilians:
+  // - High-speed / lethal hits launch explosion-style flying skeletal ragdoll corpses!
+  // - Low/moderate bumps trigger simulated nudged-fall physics with smooth tumble & recovery!
+  const carSpd = Math.hypot(car.vx || 0, car.vy || 0) || Math.abs(car.speed || 0);
+  if (carSpd > 14 && Array.isArray(enemiesList) && typeof LeonEV.resolveVehicleActorHit === 'function') {
+    for (let i = enemiesList.length - 1; i >= 0; i--) {
+      const e = enemiesList[i];
+      if (!e || e.dead || e.hp <= 0 || e.isCorpse) continue;
+      if (e._carHitCooldown > 0) continue;
+      const hit = LeonEV.resolveVehicleActorHit(car, e);
+      if (!hit) continue;
+
+      // Always resolve OBB penetration cleanly first
+      e.x += hit.pushX;
+      e.y += hit.pushY;
+
+      if (hit.severity === 'LETHAL' || (hit.damage > 0 && (e.hp - hit.damage) <= 0)) {
+        spawnRoadkillCorpse(e, hit, car);
+        e._carHitCooldown = 60;
+        screenShake = Math.max(screenShake || 0, hit.impactSpeed > 340 ? 9 : 6);
+        if (hit.zone === 'FRONT_BUMPER' && hit.impactSpeed >= 290 && typeof LeonEV.damageWindow === 'function') {
+          const wRes = LeonEV.damageWindow(car, 'front');
+          if (wRes && wRes.shatteredNow && typeof sfx === 'object' && sfx && typeof sfx.hitArmor === 'function') sfx.hitArmor();
+        }
+        if (typeof sfx === 'object' && sfx && typeof sfx.hitBody === 'function') sfx.hitBody();
+      } else if (hit.severity === 'NUDGE') {
+        startVehicleNudgeFall(e, hit, car);
+        screenShake = Math.max(screenShake || 0, 2.5);
+        if (typeof sfx === 'object' && sfx && typeof sfx.hitBody === 'function') sfx.hitBody();
+      } else {
+        // Gentle brush at walking speed
+        e._carHitCooldown = 12;
+      }
+    }
+  }
+}
+
+// ---- Roadkill Ballistic Skeletal Ragdoll & Non-Lethal Nudged-Fall Physics ------------------
+function spawnRoadkillCorpse(e, hit, car) {
+  if (!e || e.dead) return null;
+  e.hp = 0;
+  e.dead = true;
+  if (e._carNudge) e._carNudge = null;
+  const ang = Number.isFinite(hit && hit.launchAngle) ? hit.launchAngle : 0;
+  const spd = Math.max(200, Number.isFinite(hit && hit.impactSpeed) ? hit.impactSpeed : 320);
+  const spdNorm = Math.max(0, Math.min(1, (spd - 180) / 340));
+
+  // Use Stick City's explosion-style corpse builder so it gets the full 5-piece skeletal ragdoll & blood burst
+  let c = null;
+  if (typeof explosionCorpse === 'function') {
+    c = explosionCorpse(e, ang, 5, false);
+  } else if (typeof Corpse === 'function') {
+    c = new Corpse(e.x, e.y, e.moveAngle || 0, e.aimAngle || 0, e.shirtCol, e.pantsCol, 5, ang, e.decals, e.currentWeapon, ang, e.eType, e.bodyW, e.bodyH, e);
+  }
+  if (!c) return null;
+
+  const launchSpd = 160 + spdNorm * 210;
+  const carVx = (car && Number.isFinite(car.vx)) ? car.vx : 0;
+  const carVy = (car && Number.isFinite(car.vy)) ? car.vy : 0;
+  const spin = (hit && hit.spinSign ? hit.spinSign : 1) * (0.20 + spdNorm * 0.24);
+
+  c._roadkill = {
+    vx: Math.cos(ang) * launchSpd + carVx * 0.19,
+    vy: Math.sin(ang) * launchSpd + carVy * 0.19,
+    z: 8,
+    vz: 108 + spdNorm * 122,
+    spin,
+    bounces: 0,
+    maxBounces: 3,
+    done: false
+  };
+
+  // Energize the 8-spring skeletal ragdoll so limbs flail & whip through the air
+  if (c.rag) {
+    c.rag.frames = 108;
+    c.rag.done = false;
+    c.rag.spin = spin;
+    if (Array.isArray(c.rag.limbs)) {
+      for (let i = 0; i < c.rag.limbs.length; i++) {
+        const L = c.rag.limbs[i];
+        L.va = ((i & 1) ? 1 : -1) * (0.24 + spdNorm * 0.28);
+        L.vb = (0.18 + spdNorm * 0.24);
+      }
+    }
+  }
+
+  if (typeof corpses !== 'undefined' && Array.isArray(corpses) && !corpses.includes(c)) {
+    corpses.push(c);
+  }
+  if (typeof JolietLife === 'object' && JolietLife && typeof JolietLife.notifyKill === 'function') {
+    const nowMs = typeof millis === 'function' ? millis() : Date.now();
+    JolietLife.notifyKill(e.x, e.y, e, enemiesList, nowMs);
+  }
+  return c;
+}
+
+function stepRoadkillRagdoll(c) {
+  const rk = c && c._roadkill;
+  if (!rk || rk.done) return;
+  const dt = Math.min(0.05, Math.max(0.008, (typeof deltaTime === 'number' ? deltaTime : 16.67) / 1000));
+
+  const nx = c.x + rk.vx * dt;
+  const ny = c.y + rk.vy * dt;
+  let wallHit = false;
+  if (typeof checkCol === 'function' && checkCol(nx, ny, 14)) {
+    wallHit = true;
+    const hitX = checkCol(nx, c.y, 14);
+    const hitY = checkCol(c.x, ny, 14);
+    if (hitX) rk.vx = -rk.vx * 0.42; else c.x = nx;
+    if (hitY) rk.vy = -rk.vy * 0.42; else c.y = ny;
+    rk.spin = -rk.spin * 0.72;
+    if (c.rag) {
+      c.rag.spin = rk.spin;
+      if (Array.isArray(c.rag.limbs)) {
+        for (let i = 0; i < c.rag.limbs.length; i++) c.rag.limbs[i].va += (i & 1 ? -0.22 : 0.22);
+      }
+    }
+    if (typeof spawnCorpseWallBlood === 'function') spawnCorpseWallBlood(c);
+    if (typeof emit === 'function' && typeof color === 'function') {
+      emit(c.x, c.y, 8, color(120, 0, 0), 'BLOOD', rk.vx * 0.02, rk.vy * 0.02, c);
+    }
+  } else {
+    c.x = nx;
+    c.y = ny;
+  }
+
+  // Ballistic vertical arc + gravity
+  rk.vz -= 740 * dt;
+  rk.z += rk.vz * dt;
+  c.aA = (c.aA || 0) + rk.spin * dt * 16;
+
+  // Keep skeletal ragdoll tumbling vigorously while airborne
+  if (c.rag && rk.z > 1) {
+    c.rag.spin = rk.spin * 0.45;
+  }
+
+  if (rk.z <= 0) {
+    rk.z = 0;
+    if (Math.abs(rk.vz) > 65 && rk.bounces < rk.maxBounces) {
+      rk.bounces++;
+      rk.vz = -rk.vz * 0.36;
+      rk.vx *= 0.66;
+      rk.vy *= 0.66;
+      rk.spin *= 0.62;
+      // Whip limbs on pavement bounce + leave blood skid
+      if (c.rag && Array.isArray(c.rag.limbs)) {
+        c.rag.spin = rk.spin * 0.7;
+        for (let i = 0; i < c.rag.limbs.length; i++) {
+          c.rag.limbs[i].va += ((i & 1) ? 0.16 : -0.16);
+          c.rag.limbs[i].vb += 0.14;
+        }
+      }
+      if (typeof spawnSplatter === 'function' && typeof color === 'function') {
+        spawnSplatter(c.x, c.y, 'BLOOD', color(110, 0, 0), c);
+      }
+    } else {
+      rk.vz = 0;
+      const drag = Math.exp(-7.5 * dt);
+      rk.vx *= drag;
+      rk.vy *= drag;
+      rk.spin *= drag;
+      if (Math.hypot(rk.vx, rk.vy) < 12) {
+        rk.vx = rk.vy = rk.spin = 0;
+        rk.done = true;
+      }
+    }
+  } else {
+    // Light air drag
+    const airDrag = Math.exp(-0.75 * dt);
+    rk.vx *= airDrag;
+    rk.vy *= airDrag;
+  }
+}
+
+function startVehicleNudgeFall(e, hit, car) {
+  if (!e || e.dead || e.hp <= 0) return;
+  const spd = Math.max(40, Math.min(220, (hit && hit.impactSpeed) || 95));
+  const norm = (spd - 40) / 180;
+  const ang = Number.isFinite(hit && hit.launchAngle) ? hit.launchAngle : 0;
+  const pushSpd = 145 + norm * 185;
+  e._carHitCooldown = 28;
+  e._carNudge = {
+    vx: Math.cos(ang) * pushSpd,
+    vy: Math.sin(ang) * pushSpd,
+    z: 2,
+    vz: 85 + norm * 95,
+    tilt: 0,
+    vTilt: (hit && hit.spinSign ? hit.spinSign : 1) * (0.16 + norm * 0.14),
+    timer: 44 + Math.round(norm * 18),
+    maxTimer: 44 + Math.round(norm * 18),
+    phase: 'TUMBLE'
+  };
+  e.stunTimer = Math.max(e.stunTimer || 0, e._carNudge.timer);
+  if (hit && hit.damage > 0) {
+    if (typeof e.takeDamage === 'function') e.takeDamage(hit.damage, player, 'VEHICLE');
+    else e.hp = Math.max(1, e.hp - hit.damage);
+  }
+}
+
+function updateVehicleNudgeFalls() {
+  if (!Array.isArray(enemiesList)) return;
+  const dt = Math.min(0.05, Math.max(0.008, (typeof deltaTime === 'number' ? deltaTime : 16.67) / 1000));
+  for (let i = 0; i < enemiesList.length; i++) {
+    const e = enemiesList[i];
+    if (!e) continue;
+    if (e._carHitCooldown > 0) e._carHitCooldown--;
+    const n = e._carNudge;
+    if (!n) continue;
+    if (e.dead || e.hp <= 0) { e._carNudge = null; continue; }
+
+    n.timer--;
+    const nx = e.x + n.vx * dt;
+    const ny = e.y + n.vy * dt;
+    if (typeof checkCol === 'function' && checkCol(nx, ny, 14)) {
+      n.vx *= -0.25;
+      n.vy *= -0.25;
+    } else {
+      e.x = nx;
+      e.y = ny;
+    }
+    const drag = Math.exp((n.z > 0 ? -2.2 : -8.2) * dt);
+    n.vx *= drag;
+    n.vy *= drag;
+    n.vz -= 620 * dt;
+    n.z = Math.max(0, n.z + n.vz * dt);
+    if (n.z === 0 && Math.abs(n.vz) > 35) n.vz = -n.vz * 0.25;
+    else if (n.z === 0) n.vz = 0;
+
+    // Smoothly tumble onto side/back, hold briefly, then recover upright
+    if (n.timer > 14) {
+      n.tilt = Math.max(-1.25, Math.min(1.25, n.tilt + n.vTilt));
+      n.vTilt *= 0.88;
+      n.phase = n.z > 1 ? 'TUMBLE' : 'DOWN';
+    } else {
+      n.tilt *= 0.80;
+      n.phase = 'RECOVER';
+    }
+    e.aimAngle = (e.aimAngle || 0) + n.vTilt * 0.35;
+    if (n.timer <= 0) {
+      e._carNudge = null;
+    }
+  }
+}
+
+function drawLeonEVSpeedHud(car) {
+  if (!car) return;
+  const mph = Math.round(Math.abs(car.speed || 0) * 0.14);
+  const gas = Math.max(0, Math.min(1, car.throttle || 0));
+  const cx = width * 0.5, cy = height - 30;
+  push();
+  rectMode(CENTER);
+  fill(10, 14, 24, 205);
+  stroke(56, 189, 248, 170);
+  strokeWeight(1.5);
+  rect(cx, cy, 164, 28, 14);
+  // Subtle pressure-sensitive throttle bar along bottom edge
+  if (gas > 0.02) {
+    noStroke();
+    fill(84, 232, 204, 220);
+    rectMode(CORNER);
+    rect(cx - 64, cy + 9, 128 * gas, 3, 2);
+  }
+  noStroke();
+  fill(224, 242, 254);
+  textAlign(CENTER, CENTER);
+  textSize(11);
+  textStyle(BOLD);
+  text("LEON EV  ·  " + mph + " MPH", cx, cy - 1);
+  pop();
+}
+
+let _lastPromptRect = { x: 0, y: 0, w: 96, h: 28, frame: -1 };
+function promptBtnRect(txt, target) {
+  const label = String(txt || 'ACT');
+  const w = Math.max(82, Math.min(138, 34 + label.length * 7.2));
+  const h = 28;
+  let cx = width * 0.5;
+  let cy = height - 74;
+  let anchored = false;
+  if (target && Number.isFinite(target.x) && Number.isFinite(target.y) &&
+      typeof camX === 'number' && typeof camY === 'number' && typeof zoom === 'number') {
+    cx = (target.x - camX) * zoom;
+    cy = (target.y - camY) * zoom - Math.max(36, 52 * zoom);
+    anchored = true;
+  }
+  const marginX = w * 0.5 + 14;
+  cx = Math.max(marginX, Math.min(width - marginX, cx));
+  cy = Math.max(46, Math.min(height - 58, cy));
+  return { x: cx - w * 0.5, y: cy - h * 0.5, w, h, cx, cy, anchored };
+}
+
+function drawPromptBtn(txt, target, alpha = 1) {
+  const a = Math.max(0, Math.min(1, Number.isFinite(alpha) ? alpha : 1));
+  if (a <= 0.01) return;
+  const r = promptBtnRect(txt, target);
+  _lastPromptRect = { x: r.x, y: r.y, w: r.w, h: r.h, frame: typeof frameCount === 'number' ? frameCount : 0 };
+  const pulse = 0.5 + 0.5 * Math.sin((typeof millis === 'function' ? millis() : 0) * 0.007);
+  const ctx = typeof drawingContext !== 'undefined' ? drawingContext : (typeof window !== 'undefined' && window.drawingContext);
+  if (ctx && typeof ctx.save === 'function') {
+    ctx.save();
+    ctx.globalAlpha = a;
+    // Chamfered dark obsidian badge (zero-FBO outer glow stroke for mobile GPU stability)
+    const cut = 6;
+    const x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
+    ctx.beginPath();
+    ctx.moveTo(x0 + cut, y0);
+    ctx.lineTo(x1 - cut, y0);
+    ctx.lineTo(x1, y0 + cut);
+    ctx.lineTo(x1, y1 - cut);
+    ctx.lineTo(x1 - cut, y1);
+    ctx.lineTo(x0 + cut, y1);
+    ctx.lineTo(x0, y1 - cut);
+    ctx.lineTo(x0, y0 + cut);
+    ctx.closePath();
+    ctx.lineWidth = 5 + pulse * 2;
+    ctx.strokeStyle = 'rgba(251, 191, 36, ' + (0.20 + pulse * 0.14).toFixed(3) + ')';
+    ctx.stroke();
+    const grad = ctx.createLinearGradient(x0, y0, x0, y1);
+    grad.addColorStop(0, 'rgba(24, 30, 48, 0.94)');
+    grad.addColorStop(1, 'rgba(10, 14, 24, 0.94)');
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = pulse > 0.5 ? '#fbbf24' : '#38bdf8';
+    ctx.stroke();
+
+    // Downward nodal pointer triangle when attached to a world entity
+    if (r.anchored) {
+      ctx.beginPath();
+      ctx.moveTo(r.cx - 5, y1);
+      ctx.lineTo(r.cx + 5, y1);
+      ctx.lineTo(r.cx, y1 + 5);
+      ctx.closePath();
+      ctx.fillStyle = '#fbbf24';
+      ctx.fill();
+    }
+
+    // Compact (A) arcade button badge on left
+    const bx = x0 + 14, by = r.cy;
+    ctx.beginPath();
+    ctx.arc(bx, by, 7.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#fbbf24';
+    ctx.fill();
+    ctx.fillStyle = '#0b1020';
+    ctx.font = '900 9.5px "Arial Black", Impact, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('A', bx, by + 0.5);
+
+    // Flashy uppercase arcade label
+    ctx.fillStyle = '#fef3c7';
+    ctx.font = '900 11px "Arial Black", "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(txt || '').toUpperCase(), x0 + 26, by + 0.5);
+    ctx.restore();
+    return;
+  }
+  push();
+  fill(14, 18, 30, Math.round(230 * a)); stroke(251, 191, 36, Math.round(255 * a)); strokeWeight(1.8);
+  rect(r.x, r.y, r.w, r.h, 6);
+  fill(254, 243, 199, Math.round(255 * a)); noStroke(); textAlign(CENTER, CENTER); textSize(11); textStyle(BOLD);
+  text(String(txt || '').toUpperCase(), r.cx, r.cy);
+  pop();
 }
 
 function isClickingBtn(mx, my) {
-    return (mx > width/2 - 70 && mx < width/2 + 70 && my > height - 120 && my < height - 70);
+  const fNow = typeof frameCount === 'number' ? frameCount : 0;
+  if (_lastPromptRect && (fNow - _lastPromptRect.frame) <= 4) {
+    if (mx >= _lastPromptRect.x - 6 && mx <= _lastPromptRect.x + _lastPromptRect.w + 6 &&
+        my >= _lastPromptRect.y - 6 && my <= _lastPromptRect.y + _lastPromptRect.h + 6) return true;
+  }
+  // Allow tapping the bottom LEON EV speed pill on touch to exit after EXIT EV has faded out
+  if (player && player.drivingCar && Math.abs(mx - width * 0.5) <= 86 && Math.abs(my - (height - 30)) <= 18) return true;
+  return (mx > width/2 - 60 && mx < width/2 + 60 && my > height - 92 && my < height - 56);
 }
 
 			// ==========================================
@@ -58085,13 +59500,16 @@ function cyclePlayerWeapon(direction = 1) {
   if (player.flags && player.flags.bowUnlocked) weapons.push(WEAPONS.BOW);
   if (dualSmgUnlocked) weapons.push(WEAPONS.DUAL_SMG);
   else if (smgUnlocked) weapons.push(WEAPONS.SMG);
+  if (drumAutoPistolUnlocked) weapons.push(WEAPONS.DRUM_AUTO_PISTOL);
+  if (stockAutoPistolUnlocked) weapons.push(WEAPONS.STOCK_AUTO_PISTOL);
+  if (microDracoUnlocked) weapons.push(WEAPONS.MICRO_DRACO);
   if (arUnlocked) weapons.push(WEAPONS.ASSAULT_RIFLE);
   if (particleBeamUnlocked) weapons.push(WEAPONS.PARTICLE_BEAM);
   if (shotgunUnlocked) weapons.push(WEAPONS.SHOTGUN);
   if (rocketLauncherUnlocked) weapons.push(WEAPONS.ROCKET_LAUNCHER);
   const old = weapons.indexOf(player.currentWeapon);
   player.currentWeapon = weapons[(old + direction + weapons.length) % weapons.length];
-  player.reloadTimer = 0; lastWeaponSwapTime = millis();
+  player.reloadTimer = 0; lastWeaponSwapTime = millis(); triggerPlayerTorusSwap('weapon', player.currentWeapon);
   return true;
 }
 
@@ -60201,6 +61619,7 @@ function standingLowerEligible(c) {
   return !p.crouch&&!p.prone;
 }
 function updateStandingFacing(c,elapsedMs=deltaTime) {
+  if(c&&c.isPlayer&&doTick&&!isPaused&&typeof TorusSwapFX==='object'&&TorusSwapFX&&typeof TorusSwapFX.update==='function')TorusSwapFX.update(c,elapsedMs);
   if(!c||(!c.isPlayer&&!entityFacingEligible(c))||!doTick||isPaused||!combatStanceContext())return;
   const s=c._standingMotion;
   if(!standingLowerEligible(c)){if(s){s.active=false;s.cycle=c.walkCycle||0;}if(c.isPlayer){c._playerTurnCascade=null;c._playerFootIK=null;}return;}
@@ -70631,6 +72050,9 @@ function glRigPaintHeightInto(g, k, wet, mL, mT) {
     if (b.isRock || b.propType === 'BOULDER') g.ellipse(b.x, b.y, w, h);
     else                                      g.rect(b.x - w / 2, b.y - h / 2, w, h);
   }
+  if (typeof LeonEV !== 'undefined' && activeParkingCars && activeParkingCars.length) {
+    LeonEV.paintHeightBatch(g, activeParkingCars, wet);
+  }
 
   // 3. Canopies, off the same live decor list drawDecor() paints from.
   //
@@ -74238,7 +75660,22 @@ function hudHeadRoundedRectPath(g, x, y, w, h, r) {
   g.closePath();
 }
 
-function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
+const HUD_HEAD_SUIT_KEYS = ['default', 'explosive', 'ninja', 'hooded_ninja', 'chemist'];
+
+function getActivePlayerHudSuit() {
+  if (typeof window !== 'undefined' && window._hudPlayerSuitOverride && HUD_HEAD_SUIT_KEYS.indexOf(window._hudPlayerSuitOverride) !== -1) {
+    return window._hudPlayerSuitOverride;
+  }
+  if (typeof explosiveArmorUnlocked !== 'undefined' && explosiveArmorUnlocked) return 'explosive';
+  if (typeof chemistSuitUnlocked !== 'undefined' && chemistSuitUnlocked) return 'chemist';
+  if (typeof ninjaSuitUnlocked !== 'undefined' && ninjaSuitUnlocked) {
+    return (typeof window !== 'undefined' && window.ninjaSuitStyle === 'classic') ? 'ninja' : 'hooded_ninja';
+  }
+  return 'default';
+}
+
+function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx, suitKey) {
+  const suit = suitKey || 'default';
   const S = HUD_HEAD_FRAME_SIZE;
   const cx = S * 0.5;
   const cy = S * 0.5;
@@ -74722,37 +76159,131 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   g.stroke();
   g.globalAlpha = 1;
 
-  // 2. Neck & iconic Stick City red shirt collar bust
+  // 2. Neck & Suit-Accurate Shoulder / Collar Bust (Standard, Explosive Armor, Ninja, Hooded Ninja, Chemist)
   const neckX = cx + yaw * 6;
   const neckY = 92 + bobY * 0.5;
-  // Shoulders / Red shirt bust
+  let suitBase = '#c81e1e', suitDark = '#7e1217', suitHi = '#ee4b44';
+  if (suit === 'explosive') {
+    suitBase = '#4b6b35'; suitDark = '#2d441f'; suitHi = '#6e9450';
+  } else if (suit === 'ninja') {
+    suitBase = '#1c2029'; suitDark = '#0b0d12'; suitHi = '#323947';
+  } else if (suit === 'hooded_ninja') {
+    suitBase = '#14151b'; suitDark = '#07080b'; suitHi = '#262833';
+  } else if (suit === 'chemist') {
+    suitBase = '#f0f4f1'; suitDark = '#c2ceca'; suitHi = '#ffffff';
+  }
+
+  // Shoulders / Suit bust
   g.beginPath();
-  g.moveTo(neckX - 42, S + 4);
-  g.quadraticCurveTo(neckX - 36, neckY + 8, neckX - 16, neckY + 4);
-  g.lineTo(neckX + 16, neckY + 4);
-  g.quadraticCurveTo(neckX + 36, neckY + 8, neckX + 42, S + 4);
+  g.moveTo(neckX - 44, S + 4);
+  g.quadraticCurveTo(neckX - 38, neckY + 6, neckX - 16, neckY + 3);
+  g.lineTo(neckX + 16, neckY + 3);
+  g.quadraticCurveTo(neckX + 38, neckY + 6, neckX + 44, S + 4);
   g.closePath();
-  g.fillStyle = '#c81e1e';
+  g.fillStyle = suitBase;
   g.fill();
-  // Cel shadow on right shoulder
   g.save();
   g.clip();
-  g.fillStyle = '#7e1217';
-  g.fillRect(neckX + 5, neckY - 2, 46, 46);
-  g.fillStyle = '#ee4b44';
-  g.fillRect(neckX - 38, neckY + 4, 18, 22);
+  g.fillStyle = suitDark;
+  g.fillRect(neckX + 5, neckY - 2, 48, 48);
+  g.fillStyle = suitHi;
+  g.fillRect(neckX - 40, neckY + 3, 18, 24);
+
+  if (suit === 'explosive') {
+    // Olive-drab army blast vest plates & MOLLE chest straps
+    g.fillStyle = '#384e28';
+    g.fillRect(neckX - 24, neckY + 12, 48, 28);
+    g.strokeStyle = '#1e2c15';
+    g.lineWidth = 2.0;
+    g.beginPath();
+    g.moveTo(neckX - 22, neckY + 6); g.lineTo(neckX - 18, S + 2);
+    g.moveTo(neckX + 22, neckY + 6); g.lineTo(neckX + 18, S + 2);
+    g.moveTo(neckX - 20, neckY + 18); g.lineTo(neckX + 20, neckY + 18);
+    g.moveTo(neckX - 20, neckY + 25); g.lineTo(neckX + 20, neckY + 25);
+    g.stroke();
+    // Brass tactical ordnance latch on left chest strap
+    g.fillStyle = '#d4b44a';
+    g.strokeStyle = '#0d1218';
+    g.lineWidth = 1.3;
+    g.fillRect(neckX - 23, neckY + 13, 6, 5);
+    g.strokeRect(neckX - 23, neckY + 13, 6, 5);
+  } else if (suit === 'ninja') {
+    // Classic shinobi crossed V-wrap kimono lapel & charcoal sash
+    g.strokeStyle = '#475062';
+    g.lineWidth = 2.4;
+    g.beginPath();
+    g.moveTo(neckX - 15, neckY + 3); g.lineTo(neckX + 10, S + 2);
+    g.moveTo(neckX + 15, neckY + 3); g.lineTo(neckX - 6, S + 2);
+    g.stroke();
+    g.fillStyle = '#0f1218';
+    g.beginPath();
+    g.moveTo(neckX - 10, neckY + 4); g.lineTo(neckX + 10, neckY + 4); g.lineTo(neckX, neckY + 18);
+    g.closePath();
+    g.fill();
+  } else if (suit === 'hooded_ninja') {
+    // Black assassin suit with bold crimson-red lapel lining & trim
+    g.strokeStyle = '#e62438';
+    g.lineWidth = 3.2;
+    g.beginPath();
+    g.moveTo(neckX - 17, neckY + 3); g.lineTo(neckX + 9, S + 2);
+    g.moveTo(neckX + 17, neckY + 3); g.lineTo(neckX - 7, S + 2);
+    g.stroke();
+    // Crimson shoulder edge piping
+    g.strokeStyle = '#c81b2e';
+    g.lineWidth = 2.2;
+    g.beginPath();
+    g.moveTo(neckX - 38, neckY + 12); g.quadraticCurveTo(neckX - 26, neckY + 8, neckX - 17, neckY + 6);
+    g.moveTo(neckX + 38, neckY + 12); g.quadraticCurveTo(neckX + 26, neckY + 8, neckX + 17, neckY + 6);
+    g.stroke();
+  } else if (suit === 'chemist') {
+    // Crisp white chemist lab-coat V-lapels + emerald reagent vial clip
+    g.fillStyle = '#253138';
+    g.beginPath();
+    g.moveTo(neckX - 9, neckY + 3); g.lineTo(neckX + 9, neckY + 3); g.lineTo(neckX, neckY + 23);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = '#8b9c96';
+    g.lineWidth = 1.8;
+    g.beginPath();
+    g.moveTo(neckX - 15, neckY + 4); g.lineTo(neckX - 1, neckY + 23); g.lineTo(neckX + 15, neckY + 4);
+    g.stroke();
+    // Glowing emerald reagent badge / pocket vial accent
+    g.fillStyle = '#30f0a8';
+    g.strokeStyle = '#0d1218';
+    g.lineWidth = 1.2;
+    g.fillRect(neckX - 24, neckY + 15, 5, 11);
+    g.strokeRect(neckX - 24, neckY + 15, 5, 11);
+  }
   g.restore();
   g.strokeStyle = '#0d1218';
   g.lineWidth = 3.2;
   g.stroke();
 
-  // Neck cylinder with cast chin shadow
-  g.fillStyle = skinMid;
+  // Suit-specific high collar / neck wrap
+  if (suit === 'explosive') {
+    // Raised OD green padded blast collar framing neck
+    g.fillStyle = '#3f5a2c';
+    g.strokeStyle = '#0d1218';
+    g.lineWidth = 2.6;
+    hudHeadRoundedRectPath(g, neckX - 17, neckY - 8, 34, 15, 5);
+    g.fill(); g.stroke();
+  } else if (suit === 'chemist') {
+    // Sealed slate-rubber hazmat neck ring
+    g.fillStyle = '#2e3c44';
+    g.strokeStyle = '#0d1218';
+    g.lineWidth = 2.4;
+    hudHeadRoundedRectPath(g, neckX - 15, neckY - 7, 30, 13, 5);
+    g.fill(); g.stroke();
+  }
+
+  // Neck cylinder (covered in dark cloth for ninja/hooded_ninja)
+  const isClothNeck = suit === 'ninja' || suit === 'hooded_ninja';
+  g.fillStyle = isClothNeck ? '#151820' : skinMid;
   g.strokeStyle = '#0d1218';
   g.lineWidth = 2.8;
   hudHeadRoundedRectPath(g, neckX - 11, neckY - 12, 22, 22, 6);
   g.fill();
-  g.fillStyle = skinDark;
+  g.fillStyle = isClothNeck ? '#090b0f' : skinDark;
   g.beginPath();
   g.ellipse(neckX + 2, neckY - 6, 11, 7, 0, 0, Math.PI * 2);
   g.fill();
@@ -75149,7 +76680,6 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
       g.fill();
     }
   }
-
   g.strokeStyle = '#0d1218';
   g.lineWidth = 2.4;
   g.lineCap = 'round';
@@ -75262,29 +76792,6 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
     g.fillRect(mx - mw * 0.65, my + 1.2 - mh + 0.8, mw * 1.3, 2.0);
   }
 
-  // Stage 1 Scalp Stubble & Stage 2 Buzz Cut sit clipped flush to the spherical scalp
-  if (_hStage === 1 || _hStage === 2) {
-    const hlY = (_hStage === 1 ? -19.0 : -17.5) + fy * 0.32;
-    g.fillStyle = _hStage === 1
-      ? ('rgba(' + _hRgb[0] + ',' + _hRgb[1] + ',' + _hRgb[2] + ',0.38)')
-      : _hBase;
-    g.beginPath();
-    g.moveTo(-headR - 2, -5);
-    g.quadraticCurveTo(-24 + yaw * 4, hlY + 4, -14 + yaw * 6, hlY);
-    g.quadraticCurveTo(yaw * 6, hlY - 3, 14 + yaw * 6, hlY);
-    g.quadraticCurveTo(24 + yaw * 4, hlY + 4, headR + 2, -5);
-    g.lineTo(headR + 2, -headR - 4);
-    g.lineTo(-headR - 2, -headR - 4);
-    g.closePath();
-    g.fill();
-    if (_hStage === 2) {
-      g.fillStyle = _hHi;
-      g.beginPath();
-      g.ellipse(-10 - yaw * 4, -25, 13, 5.5, -0.25, 0, Math.PI * 2);
-      g.fill();
-    }
-  }
-
   g.restore(); // end cranium clip
 
   // Bold Stick City ink outline around cranium
@@ -75293,6 +76800,7 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   g.lineWidth = 3.2;
   g.stroke();
 
+  // 4B. Player Suit 3D Headgear, Masks, Goggles & Hoods (Explosive Armor, Ninja, Hooded Ninja, Chemist)
   // Hair and beard over the outline, under every hat, headband and effect below.
   // Stage 4-6 cascading chin beard extending past lower jaw outline
   if (_bStage >= 4) {
@@ -75412,6 +76920,361 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
       g.lineTo(partX * 0.6, -crownLift + 4);
       g.stroke();
     }
+  }
+
+  if (suit === 'explosive') {
+    // Tactical dark olive chinstrap hugging jaw
+    g.strokeStyle = '#233219';
+    g.lineWidth = 3.2;
+    g.beginPath();
+    g.arc(0, 1, headR - 0.5, Math.PI * 0.16, Math.PI * 0.84);
+    g.stroke();
+    // Chinstrap steel snap buckle
+    g.fillStyle = '#8b968e';
+    g.strokeStyle = '#0d1218';
+    g.lineWidth = 1.2;
+    g.fillRect(-15 + yaw * 4, 24, 5, 4);
+    g.strokeRect(-15 + yaw * 4, 24, 5, 4);
+
+    // Classic OD Green Army Combat Helmet (skipped when Mounted Stetson or Excavate Hardhat occupies crown)
+    if (stateIdx !== 16 && stateIdx !== 17) {
+      g.save();
+      g.beginPath();
+      g.moveTo(-headR - 4, -7);
+      g.quadraticCurveTo(-headR - 3, -headR - 10, 0, -headR - 9);
+      g.quadraticCurveTo(headR + 3, -headR - 10, headR + 4, -7);
+      g.quadraticCurveTo(headR - 4, -14, 0, -14);
+      g.quadraticCurveTo(-headR + 4, -14, -headR - 4, -7);
+      g.closePath();
+      const hGrad = g.createLinearGradient(-headR, -headR - 8, headR, -6);
+      hGrad.addColorStop(0, '#6a8e4c');
+      hGrad.addColorStop(0.55, '#4b6b35');
+      hGrad.addColorStop(1, '#293e1d');
+      g.fillStyle = hGrad;
+      g.fill();
+      // Matte helmet scrim/camo band
+      g.fillStyle = '#2f4522';
+      g.beginPath();
+      g.moveTo(-headR - 2, -13);
+      g.quadraticCurveTo(0, -18, headR + 2, -13);
+      g.lineTo(headR + 3, -9);
+      g.quadraticCurveTo(0, -14, -headR - 3, -9);
+      g.closePath();
+      g.fill();
+      // Helmet specular dome highlight
+      g.fillStyle = 'rgba(218, 240, 185, 0.28)';
+      g.beginPath();
+      g.ellipse(-10 + yaw * 3, -25, 11, 4.5, -0.22, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = '#0d1218';
+      g.lineWidth = 2.8;
+      g.beginPath();
+      g.moveTo(-headR - 4, -7);
+      g.quadraticCurveTo(-headR - 3, -headR - 10, 0, -headR - 9);
+      g.quadraticCurveTo(headR + 3, -headR - 10, headR + 4, -7);
+      g.quadraticCurveTo(headR - 4, -14, 0, -14);
+      g.quadraticCurveTo(-headR + 4, -14, -headR - 4, -7);
+      g.closePath();
+      g.stroke();
+
+      // Flip-up Smoked Army Blast Goggles seated on helmet brow
+      const gx = yaw * 5;
+      const gy = -18;
+      g.fillStyle = '#202624';
+      g.strokeStyle = '#0d1218';
+      g.lineWidth = 2.0;
+      hudHeadRoundedRectPath(g, gx - 19, gy - 6, 17, 11, 3.5);
+      g.fill(); g.stroke();
+      hudHeadRoundedRectPath(g, gx + 2, gy - 6, 17, 11, 3.5);
+      g.fill(); g.stroke();
+      // Nose bridge strap
+      g.fillStyle = '#181e1c';
+      g.fillRect(gx - 2, gy - 2.5, 4, 4);
+      // Amber-smoked ballistic lenses with glare slash
+      for (const lx of [gx - 16.5, gx + 4.5]) {
+        const lg = g.createLinearGradient(lx, gy - 4, lx + 12, gy + 4);
+        lg.addColorStop(0, '#c89236');
+        lg.addColorStop(0.55, '#5e431a');
+        lg.addColorStop(1, '#261d10');
+        g.fillStyle = lg;
+        hudHeadRoundedRectPath(g, lx, gy - 4, 12, 7, 2);
+        g.fill();
+        g.strokeStyle = 'rgba(255, 245, 200, 0.65)';
+        g.lineWidth = 1.4;
+        g.beginPath();
+        g.moveTo(lx + 2, gy + 1.5); g.lineTo(lx + 6, gy - 2.5);
+        g.stroke();
+      }
+      g.restore();
+    }
+  } else if (suit === 'ninja') {
+    // Classic Stealth Shinobi: Form-fitting black cowl + steel forehead headband + cloth mouth/nose mask
+    g.save();
+    // Clip cowl & mask cleanly to cranium
+    traceCranium();
+    g.clip();
+    // Upper cowl wrapping forehead & temples above eyes
+    const cowlGrad = g.createLinearGradient(-headR, -headR, headR, 10);
+    cowlGrad.addColorStop(0, '#2a303d');
+    cowlGrad.addColorStop(0.55, '#171b23');
+    cowlGrad.addColorStop(1, '#0a0c10');
+    g.fillStyle = cowlGrad;
+    g.beginPath();
+    g.rect(-headR - 2, -headR - 2, headR * 2 + 4, headR - 11 + pitch * 3);
+    g.fill();
+    // Side cheek wraps framing the eye slit
+    g.beginPath();
+    g.moveTo(-headR - 2, -14); g.lineTo(-22 + yaw * 4, -10); g.lineTo(-24 + yaw * 4, 5); g.lineTo(-headR - 2, 10);
+    g.closePath();
+    g.fill();
+    g.beginPath();
+    g.moveTo(headR + 2, -14); g.lineTo(22 + yaw * 4, -10); g.lineTo(24 + yaw * 4, 5); g.lineTo(headR + 2, 10);
+    g.closePath();
+    g.fill();
+
+    // Taut cloth mouth & nose shinobi mask
+    const maskTopY = 2 + pitch * 3;
+    const maskGrad = g.createLinearGradient(-headR, maskTopY, headR, headR);
+    maskGrad.addColorStop(0, '#282e3b');
+    maskGrad.addColorStop(0.5, '#161a22');
+    maskGrad.addColorStop(1, '#090b10');
+    g.fillStyle = maskGrad;
+    g.beginPath();
+    g.moveTo(-headR - 2, maskTopY + 3);
+    g.quadraticCurveTo(yaw * 6, maskTopY - 4.5, headR + 2, maskTopY + 3);
+    g.lineTo(headR + 2, headR + 4);
+    g.lineTo(-headR - 2, headR + 4);
+    g.closePath();
+    g.fill();
+    // Crisp mask top border & fabric tension folds
+    g.strokeStyle = '#090b0f';
+    g.lineWidth = 2.0;
+    g.beginPath();
+    g.moveTo(-headR, maskTopY + 3);
+    g.quadraticCurveTo(yaw * 6, maskTopY - 4.5, headR, maskTopY + 3);
+    g.stroke();
+    g.strokeStyle = 'rgba(130, 148, 178, 0.24)';
+    g.lineWidth = 1.4;
+    g.beginPath();
+    g.moveTo(-20 + yaw * 4, maskTopY + 8); g.quadraticCurveTo(yaw * 6, maskTopY + 4, 18 + yaw * 4, maskTopY + 9);
+    g.moveTo(-16 + yaw * 4, maskTopY + 16); g.quadraticCurveTo(yaw * 5, maskTopY + 13, 15 + yaw * 4, maskTopY + 17);
+    g.stroke();
+    g.restore();
+
+    // Brushed steel shinobi forehead headband & trailing cloth tie tails
+    if (stateIdx !== 16 && stateIdx !== 17) {
+      g.save();
+      // Fluttering headband cloth tails on right temple
+      g.fillStyle = '#141820';
+      g.strokeStyle = '#080a0e';
+      g.lineWidth = 1.6;
+      g.beginPath();
+      g.moveTo(headR - 4, -16);
+      g.quadraticCurveTo(headR + 9, -18 - env * 3, headR + 12, -8 - env * 2);
+      g.lineTo(headR + 5, -6);
+      g.quadraticCurveTo(headR + 4, -12, headR - 5, -11);
+      g.closePath();
+      g.fill(); g.stroke();
+      // Cloth band across forehead
+      g.fillStyle = '#1b202b';
+      g.strokeStyle = '#0a0c10';
+      g.lineWidth = 1.8;
+      hudHeadRoundedRectPath(g, -headR + 1, -21, headR * 2 - 2, 8.5, 3);
+      g.fill(); g.stroke();
+      // Metallic shinobi forehead plate with twin rivets
+      const px = yaw * 6;
+      const pGrad = g.createLinearGradient(px - 14, -20, px + 14, -13);
+      pGrad.addColorStop(0, '#9aa6b8');
+      pGrad.addColorStop(0.45, '#d5dfed');
+      pGrad.addColorStop(1, '#5d6778');
+      g.fillStyle = pGrad;
+      hudHeadRoundedRectPath(g, px - 14, -20.5, 28, 7.5, 2.2);
+      g.fill(); g.stroke();
+      g.fillStyle = '#242b36';
+      g.beginPath(); g.arc(px - 10.5, -16.8, 1.3, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(px + 10.5, -16.8, 1.3, 0, Math.PI * 2); g.fill();
+      g.restore();
+    }
+    // Re-stroke cranium ink outline for crisp cel edge
+    traceCranium();
+    g.strokeStyle = '#0d1218';
+    g.lineWidth = 3.0;
+    g.stroke();
+  } else if (suit === 'hooded_ninja') {
+    // Hooded Ninja: Sculpted black assassin hood with crimson-red lining + black & red mouth/nose mask
+    g.save();
+    // 1. Fitted black cloth mouth-and-nose mask with red center seam & upper red piping (clipped to cranium)
+    traceCranium();
+    g.clip();
+    const mTop = 1.5 + pitch * 3;
+    const hmGrad = g.createLinearGradient(-headR, mTop, headR, headR);
+    hmGrad.addColorStop(0, '#22242d');
+    hmGrad.addColorStop(0.5, '#13141a');
+    hmGrad.addColorStop(1, '#07080b');
+    g.fillStyle = hmGrad;
+    g.beginPath();
+    g.moveTo(-headR - 2, mTop + 4);
+    g.quadraticCurveTo(yaw * 6, mTop - 5.5, headR + 2, mTop + 4);
+    g.lineTo(headR + 2, headR + 4);
+    g.lineTo(-headR - 2, headR + 4);
+    g.closePath();
+    g.fill();
+    // Crimson-red upper mask piping & center nose-bridge seam
+    g.strokeStyle = '#e62438';
+    g.lineWidth = 2.0;
+    g.beginPath();
+    g.moveTo(-headR + 2, mTop + 4);
+    g.quadraticCurveTo(yaw * 6, mTop - 5.2, headR - 2, mTop + 4);
+    g.stroke();
+    g.strokeStyle = '#c4192a';
+    g.lineWidth = 1.6;
+    g.beginPath();
+    g.moveTo(yaw * 6, mTop - 2.5);
+    g.lineTo(yaw * 5, headR - 2);
+    g.stroke();
+    // Deep cast hood brow shadow across upper forehead
+    const bShad = g.createLinearGradient(0, -headR, 0, -4);
+    bShad.addColorStop(0, 'rgba(6, 7, 10, 0.92)');
+    bShad.addColorStop(0.7, 'rgba(6, 7, 10, 0.55)');
+    bShad.addColorStop(1, 'rgba(6, 7, 10, 0)');
+    g.fillStyle = bShad;
+    g.fillRect(-headR, -headR, headR * 2, headR - 3);
+    g.restore();
+
+    // 2. Sculpted 3D Pointed Black Assassin Hood with Bold Crimson-Red Inner Lining
+    if (stateIdx !== 16 && stateIdx !== 17) {
+      g.save();
+      const hoodGrad = g.createLinearGradient(-headR - 6, -headR - 12, headR + 6, headR);
+      hoodGrad.addColorStop(0, '#272934');
+      hoodGrad.addColorStop(0.5, '#13141a');
+      hoodGrad.addColorStop(1, '#06070a');
+
+      // Outer hood silhouette with subtle pointed assassin peak
+      g.beginPath();
+      g.moveTo(-headR - 3, 24);
+      g.bezierCurveTo(-headR - 9, 4, -headR - 6, -24, 0, -headR - 11);
+      g.bezierCurveTo(headR + 6, -24, headR + 9, 4, headR + 3, 24);
+      g.lineTo(headR - 7, 25);
+      // Inner hood face opening (reverse path cutout)
+      g.bezierCurveTo(headR - 4, 6, headR - 6, -15, 0, -18 + pitch * 2);
+      g.bezierCurveTo(-headR + 6, -15, -headR + 4, 6, -headR + 7, 25);
+      g.closePath();
+      g.fillStyle = hoodGrad;
+      g.fill();
+
+      // Bold Crimson-Red Inner Hood Lining Band tracing the face opening
+      g.strokeStyle = '#e62438';
+      g.lineWidth = 3.0;
+      g.lineCap = 'round';
+      g.beginPath();
+      g.moveTo(-headR + 6, 23);
+      g.bezierCurveTo(-headR + 4, 5, -headR + 6, -15, 0, -18 + pitch * 2);
+      g.bezierCurveTo(headR - 6, -15, headR - 4, 5, headR - 6, 23);
+      g.stroke();
+
+      // Subtle crimson highlight glint along left outer hood fold
+      g.strokeStyle = 'rgba(230, 36, 56, 0.35)';
+      g.lineWidth = 1.6;
+      g.beginPath();
+      g.moveTo(-headR - 1, 14);
+      g.quadraticCurveTo(-headR - 5, -14, -4, -headR - 7);
+      g.stroke();
+
+      // Bold outer ink outline around pointed hood
+      g.strokeStyle = '#08090d';
+      g.lineWidth = 2.8;
+      g.beginPath();
+      g.moveTo(-headR - 3, 24);
+      g.bezierCurveTo(-headR - 9, 4, -headR - 6, -24, 0, -headR - 11);
+      g.bezierCurveTo(headR + 6, -24, headR + 9, 4, headR + 3, 24);
+      g.stroke();
+      g.restore();
+    }
+  } else if (suit === 'chemist') {
+    // Chemist Suit: Translucent emerald-tinted safety lab goggles + compact dual-canister respirator
+    g.save();
+    const gx = yaw * 7;
+    const gy = -2 + pitch * 5;
+
+    // Goggle strap wrapping temples
+    g.strokeStyle = '#1f282e';
+    g.lineWidth = 4.2;
+    g.beginPath();
+    g.moveTo(-headR + 0.5, gy); g.lineTo(gx - 20, gy);
+    g.moveTo(headR - 0.5, gy); g.lineTo(gx + 20, gy);
+    g.stroke();
+
+    // Translucent emerald-tinted protective lab goggles (eyes stay 100% readable!)
+    for (const side of [-1, 1]) {
+      const lx = gx + side * 11;
+      g.fillStyle = 'rgba(56, 238, 184, 0.17)';
+      g.strokeStyle = '#253138';
+      g.lineWidth = 2.6;
+      hudHeadRoundedRectPath(g, lx - 9.5, gy - 7.5, 19, 14.5, 4.5);
+      g.fill(); g.stroke();
+      // Inner metallic rim highlight
+      g.strokeStyle = 'rgba(175, 255, 228, 0.55)';
+      g.lineWidth = 1.1;
+      hudHeadRoundedRectPath(g, lx - 8, gy - 6, 16, 11.5, 3.5);
+      g.stroke();
+      // Diagonal glass specular reflection slash
+      g.strokeStyle = 'rgba(255, 255, 255, 0.52)';
+      g.lineWidth = 1.6;
+      g.beginPath();
+      g.moveTo(lx - 5.5, gy + 3.5); g.lineTo(lx - 1.0, gy - 4.0);
+      g.stroke();
+    }
+    // Goggle nose bridge
+    g.fillStyle = '#253138';
+    g.fillRect(gx - 2.2, gy - 2, 4.4, 3.5);
+
+    // Compact Dual-Canister Chemist Respirator over nose & mouth
+    const rx = yaw * 8;
+    const ry = 15 + pitch * 5;
+    // Left & right cylindrical chemical filter canisters with glowing emerald rings
+    for (const side of [-1, 1]) {
+      const cx0 = rx + side * 17.5;
+      const cy0 = ry + 3.5;
+      g.save();
+      g.translate(cx0, cy0);
+      g.rotate(side * 0.28);
+      g.fillStyle = '#28343b';
+      g.strokeStyle = '#0d1218';
+      g.lineWidth = 2.0;
+      hudHeadRoundedRectPath(g, -6.5, -7.5, 13, 14.5, 3.2);
+      g.fill(); g.stroke();
+      // Toxic-emerald chemical filter band
+      g.fillStyle = '#2cf2a4';
+      g.fillRect(-5.5, -1.5, 11, 3.4);
+      // Vent slit ticks
+      g.strokeStyle = '#11181c';
+      g.lineWidth = 1.1;
+      g.beginPath();
+      g.moveTo(-3.5, 4.2); g.lineTo(3.5, 4.2);
+      g.stroke();
+      g.restore();
+    }
+    // Central molded respirator nose/mouth cup
+    const rGrad = g.createLinearGradient(rx - 13, ry - 9, rx + 13, ry + 13);
+    rGrad.addColorStop(0, '#495a64');
+    rGrad.addColorStop(0.55, '#2b363e');
+    rGrad.addColorStop(1, '#161d22');
+    g.fillStyle = rGrad;
+    g.strokeStyle = '#0d1218';
+    g.lineWidth = 2.2;
+    g.beginPath();
+    g.moveTo(rx, ry - 10);
+    g.quadraticCurveTo(rx + 12, ry - 5, rx + 11, ry + 7);
+    g.quadraticCurveTo(rx, ry + 14, rx - 11, ry + 7);
+    g.quadraticCurveTo(rx - 12, ry - 5, rx, ry - 10);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Front circular exhaust valve grille
+    g.fillStyle = '#1a2228';
+    g.beginPath(); g.arc(rx, ry + 3, 4.6, 0, Math.PI * 2); g.fill(); g.stroke();
+    g.fillStyle = '#30f0a8';
+    g.beginPath(); g.arc(rx, ry + 3, 1.5, 0, Math.PI * 2); g.fill();
+    g.restore();
   }
 
   // Orbiting golden stun stars above head in STUNNED state
@@ -75724,8 +77587,9 @@ function paintHudHeadFallbackFrame(g, ox, oy, stateIdx, variantIdx, frameIdx) {
   g.restore();
 }
 
-function buildHudHeadFallbackSheet() {
+function buildHudHeadFallbackSheet(suitKey) {
   if (typeof document === 'undefined' || !document.createElement) return null;
+  const suit = suitKey || 'default';
   const cols = HUD_HEAD_DEFAULT_VARIANTS * HUD_HEAD_DEFAULT_FRAMES;
   const rows = HUD_HEAD_STATE_COUNT;
   const canvas = document.createElement('canvas');
@@ -75739,7 +77603,7 @@ function buildHudHeadFallbackSheet() {
       for (let f = 0; f < HUD_HEAD_DEFAULT_FRAMES; f++) {
         const ox = (v * HUD_HEAD_DEFAULT_FRAMES + f) * HUD_HEAD_FRAME_SIZE;
         const oy = s * HUD_HEAD_FRAME_SIZE;
-        paintHudHeadFallbackFrame(g, ox, oy, s, v, f);
+        paintHudHeadFallbackFrame(g, ox, oy, s, v, f, suit);
       }
     }
   }
@@ -78042,6 +79906,1546 @@ function paintHudAnimalHead3D(g, S, cx, cy, medR, stateIdx, variantIdx, angleIdx
       }
     }
     g.restore();
+
+  } else if (kind === 'bald_eagle') {
+    // ========================================================================
+    // 10. AMERICAN BALD EAGLE (3D AVIAN RAPTOR SKULL, HACKLE RUFF & HOOKED BEAK)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 56 + pitch * 5 + bobY;
+
+    // A. Dark Chocolate-Umbrage Feathered Shoulders & Scalloped Breast Plumage
+    const neckX = cx - sinA * 3;
+    g.fillStyle = '#483422'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 40, S + 4);
+    g.quadraticCurveTo(neckX - 34, 84, hx - 21, 70);
+    g.lineTo(hx + 21, 70);
+    g.quadraticCurveTo(neckX + 34, 84, neckX + 40, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Scalloped brown breast feather contours
+    g.strokeStyle = '#6e5238'; g.lineWidth = 1.6;
+    for (let fy0 = 86; fy0 <= 98; fy0 += 6) {
+      for (let fx0 = -16; fx0 <= 16; fx0 += 16) {
+        g.beginPath(); g.arc(neckX + fx0, fy0, 6.5, 0.2, Math.PI - 0.2); g.stroke();
+      }
+    }
+
+    // B. 3D Sculpted Aerodynamic White Feathered Raptor Head, Jagged Neck-Hackle Ruff & Hooked Golden Bill
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Aerodynamic Feathered Raptor Head Contour (swept crown tufts + wide supraorbital brow shelf + 7-point jagged white neck hackle ruff!)
+    const traceEagleHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        // Swept-back nape feathers -> flat raptor crown -> brow ridge -> base of cere -> jagged white neck ruff
+        g.moveTo(-d * 25, -15);
+        g.lineTo(-d * 19, -21); g.lineTo(-d * 22, -25);
+        g.quadraticCurveTo(-d * 4, -28, d * 15, -18);
+        g.lineTo(d * 21, -8);
+        g.lineTo(d * 18, 12);
+        // Jagged white hackle feather tips along the collar line
+        g.lineTo(d * 14, 24); g.lineTo(d * 7, 18);
+        g.lineTo(0, 26);      g.lineTo(-d * 7, 18);
+        g.lineTo(-d * 15, 25); g.lineTo(-d * 19, 17);
+        g.lineTo(-d * 26, 21);
+        g.lineTo(-d * 21, 4);
+        g.lineTo(-d * 27, -4);
+        g.lineTo(-d * 21, -9);
+      } else {
+        // Crown feather crest tufts -> flared bony supraorbital brow shelf -> 7-point jagged white hackle collar
+        g.moveTo(-12, -23);
+        g.lineTo(-6, -29); g.lineTo(-1, -24);
+        g.lineTo(4, -29);  g.lineTo(12, -23);
+        g.quadraticCurveTo(25, -16, 26, -2);
+        g.lineTo(24, 15);
+        // 7-point jagged white neck-hackle feather ruff
+        g.lineTo(22, 24); g.lineTo(15, 18);
+        g.lineTo(11, 26); g.lineTo(5, 19);
+        g.lineTo(0, 27);  g.lineTo(-5, 19);
+        g.lineTo(-11, 26); g.lineTo(-15, 18);
+        g.lineTo(-22, 24);
+        g.lineTo(-24, 15);
+        g.lineTo(-26, -2);
+        g.quadraticCurveTo(-25, -16, -12, -23);
+      }
+      g.closePath();
+    };
+
+    traceEagleHead();
+    g.fillStyle = (isBack || isRear34) ? '#dcd4c2' : '#f5f0e2';
+    g.fill();
+
+    g.save();
+    traceEagleHead();
+    g.clip();
+    g.fillStyle = '#cfc6b0';
+    g.beginPath(); g.ellipse(15 - sinA * 8, 8, 22, 26, -0.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#ffffff';
+    g.beginPath(); g.ellipse(-8 + sinA * 5, -14, 14, 10, -0.2, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = rimCol; g.globalAlpha = 0.85; g.lineWidth = 5.2;
+    traceEagleHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceEagleHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 2.9; g.stroke();
+
+    if (!isBack && !isRear34) {
+      const bx0 = isProfile ? dirSign * 22 : isFront34 ? dirSign * 11 : 0;
+      const by0 = 3 + pitch * 4;
+      const screeching = stateIdx === 2 || stateIdx === 3;
+
+      // Piercing Golden-Yellow Raptor Eyes set deep under Heavy Bony Supraorbital Shelf
+      const ey = -5.5 + pitch * 4;
+      const bTilt = stateIdx >= 1 ? 0.65 : 0.38;
+      browTiltL = Math.max(browTiltL, bTilt);
+      browTiltR = Math.max(browTiltR, bTilt);
+      if (isProfile) {
+        drawAnimalEye(dirSign * 8, ey, 4.8, 4.2, '#ffe030', 'bear', lidTopL, dirSign < 0, 1.4);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * -1, ey, 5.0, 4.3, '#ffe030', 'bear', lidTopL, dirSign > 0, 1.4);
+        drawAnimalEye(dirSign * 16.5, ey, 4.0, 4.1, '#ffe030', 'bear', lidTopR, dirSign < 0, 1.4);
+      } else {
+        drawAnimalEye(-12.5, ey, 4.8, 4.2, '#ffe030', 'bear', lidTopL, true, 1.4);
+        drawAnimalEye(12.5, ey, 4.8, 4.2, '#ffe030', 'bear', lidTopR, false, 1.4);
+      }
+
+      // 3D Hinged Lower Raptor Mandible & Screeching Tongue (when in ALERT/COMBAT)
+      if (screeching) {
+        const mw = isProfile ? 8.5 : 9.5;
+        // Open crimson avian mouth cavity & pointed arrow-shaped raptor tongue
+        g.fillStyle = '#480c12'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        g.beginPath();
+        g.moveTo(bx0 - mw, by0 + 4);
+        g.quadraticCurveTo(bx0, by0 + 21, bx0 + mw, by0 + 4);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = '#ef5a6c';
+        g.beginPath();
+        g.moveTo(bx0 - 4, by0 + 7); g.lineTo(bx0 + 4, by0 + 7); g.lineTo(bx0, by0 + 15.5);
+        g.closePath(); g.fill();
+        // Lower golden mandible boat
+        g.fillStyle = '#d49614'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.1;
+        g.beginPath();
+        g.moveTo(bx0 - mw, by0 + 6);
+        g.quadraticCurveTo(bx0, by0 + 23, bx0 + mw, by0 + 6);
+        g.quadraticCurveTo(bx0, by0 + 15, bx0 - mw, by0 + 6);
+        g.closePath(); g.fill(); g.stroke();
+      }
+
+      // Massive 3D Hooked Golden-Yellow Raptor Upper Beak (Maxilla) & Waxy Cere
+      const bw = isProfile ? 13.5 : 12.0;
+      const bGrad = g.createLinearGradient(bx0 - 4, by0 - 8, bx0 + 6, by0 + 18);
+      bGrad.addColorStop(0, '#fff078');
+      bGrad.addColorStop(0.45, '#f6c224');
+      bGrad.addColorStop(1, '#b87808');
+      g.fillStyle = bGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        // Waxy cere -> high arched culmen bridge -> razor-sharp downward raptorial hook tip!
+        g.moveTo(bx0 - d * 7, by0 - 8);
+        g.quadraticCurveTo(bx0 + d * 10, by0 - 10, bx0 + d * 16, by0 + 3);
+        g.quadraticCurveTo(bx0 + d * 17, by0 + 12, bx0 + d * 11, by0 + 18);
+        g.quadraticCurveTo(bx0 + d * 8, by0 + 11, bx0 + d * 3, by0 + 8);
+        g.lineTo(bx0 - d * 8, by0 + 5);
+      } else {
+        // Broad golden cere base -> domed upper bill -> sharp central overhanging raptorial hook tip!
+        g.moveTo(bx0 - bw, by0 - 2);
+        g.quadraticCurveTo(bx0, by0 - 11, bx0 + bw, by0 - 2);
+        g.quadraticCurveTo(bx0 + bw * 0.82, by0 + 8, bx0 + 3.5, by0 + 11);
+        g.lineTo(bx0, by0 + 18.5);
+        g.lineTo(bx0 - 3.5, by0 + 11);
+        g.quadraticCurveTo(bx0 - bw * 0.82, by0 + 8, bx0 - bw, by0 - 2);
+      }
+      g.closePath(); g.fill(); g.stroke();
+
+      // Waxy Cere Nostril Slits & Specular Culmen Ridge Highlight
+      g.fillStyle = '#5c3804';
+      if (isProfile) {
+        g.beginPath(); g.ellipse(bx0 + dirSign * 1, by0 - 3.5, 2.4, 1.3, dirSign * 0.2, 0, Math.PI * 2); g.fill();
+      } else {
+        g.beginPath(); g.ellipse(bx0 - 4.5, by0 - 3.5, 1.6, 2.4, -0.25, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.ellipse(bx0 + 4.5, by0 - 3.5, 1.6, 2.4, 0.25, 0, Math.PI * 2); g.fill();
+      }
+      g.fillStyle = 'rgba(255,255,255,0.55)';
+      g.beginPath(); g.ellipse(bx0 + (isProfile ? dirSign * 4 : -1.5), by0 - 1, 2.4, 5.2, isProfile ? -dirSign * 0.4 : -0.1, 0, Math.PI * 2); g.fill();
+    }
+    g.restore();
+
+  } else if (kind === 'rattlesnake') {
+    // ========================================================================
+    // 11. TIMBER RATTLESNAKE (3D S-COILED NECK, SPADE VIPER HEAD & RATTLE)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 55 + pitch * 5 + bobY;
+
+    // A. S-Coiled Serpentine Neck with Ventral Belly Scutes & Poised Vibrating 3D Keratin Tail Rattle
+    const neckX = cx - sinA * 4;
+    // Poised 5-segment 3D keratin tail rattle rising beside the coiled neck!
+    const ratX = cx + (sinA >= 0 ? -34 : 34);
+    const ratTilt = (sinA >= 0 ? -0.18 : 0.18) + (stateIdx >= 1 ? ((variantIdx & 1) ? 0.08 : -0.08) : 0);
+    g.save();
+    g.translate(ratX, 74);
+    g.rotate(ratTilt);
+    // Kinetic rattle vibration blur arcs when suspicious/alert/combat
+    if (stateIdx >= 1) {
+      g.strokeStyle = 'rgba(245, 224, 150, 0.65)'; g.lineWidth = 1.6;
+      g.beginPath();
+      g.arc(-9, -8, 12, 2.4, 3.8);
+      g.arc(9, -8, 12, -0.6, 0.8);
+      g.stroke();
+    }
+    for (let k = 0; k < 5; k++) {
+      const ry = 8 - k * 5.6;
+      const rw = 7.4 - k * 0.95;
+      g.fillStyle = (k & 1) ? '#b59c62' : '#e2cfa0';
+      g.strokeStyle = '#0d1218'; g.lineWidth = 1.9;
+      g.beginPath(); g.ellipse(0, ry, rw, 3.6, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+    }
+    g.restore();
+
+    // S-Coiled Muscular Viper Neck with Ribbed Cream Ventral Scutes & Dark Saddle Chevrons
+    g.fillStyle = '#85703d'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 28, S + 4);
+    g.bezierCurveTo(neckX - 34, 92, hx + 6, 86, hx - 12, 68);
+    g.lineTo(hx + 12, 68);
+    g.bezierCurveTo(hx + 28, 86, neckX - 6, 94, neckX + 26, S + 4);
+    g.closePath();
+    g.fill();
+    g.save(); g.clip();
+    // Ventral belly scutes band along inner S-curve
+    g.fillStyle = '#d8c68e';
+    g.beginPath(); g.ellipse(neckX - 8, 92, 12, 24, -0.25, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = '#584822'; g.lineWidth = 1.4;
+    for (let sy0 = 76; sy0 <= 104; sy0 += 5) {
+      g.beginPath(); g.moveTo(neckX - 24, sy0); g.lineTo(neckX + 18, sy0 + 2); g.stroke();
+    }
+    g.restore();
+    g.stroke();
+
+    // B. 3D Sculpted Broad Triangular Spade-Shaped Pit-Viper Head, Supraocular Scales & Hollow Venom Fangs
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    const snX = isBack ? 0 : (isProfile ? dirSign * 22 : isFront34 ? dirSign * 11 : 0);
+    const snY = 10 + pitch * 4;
+    // Broad Triangular Spade-Shaped Pit-Viper Skull (wide rear venom-gland lobes tapering to blunt viper snout!)
+    const traceViperHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        // Flat wedge reptilian viper profile with raised supraocular brow scale
+        g.moveTo(-d * 24, -12);
+        g.quadraticCurveTo(-d * 8, -22, d * 8, -16);
+        g.lineTo(d * 32, -2);
+        g.quadraticCurveTo(d * 35, 5, d * 28, 11);
+        g.lineTo(d * 4, 14);
+        g.quadraticCurveTo(-d * 18, 16, -d * 26, 6);
+        g.quadraticCurveTo(-d * 30, -3, -d * 24, -12);
+      } else {
+        // Narrow nape -> wide flared triangular venom-gland jaw lobes (x = ±32!) -> tapered blunt snout
+        g.moveTo(-14, -22);
+        g.quadraticCurveTo(0, -25, 14, -22);
+        g.bezierCurveTo(33, -15, 36, 1, 25, 11);
+        g.lineTo(snX + 13, snY + 8);
+        g.quadraticCurveTo(snX, snY + 12, snX - 13, snY + 8);
+        g.lineTo(-25, 11);
+        g.bezierCurveTo(-36, 1, -33, -15, -14, -22);
+      }
+      g.closePath();
+    };
+
+    traceViperHead();
+    g.fillStyle = (isBack || isRear34) ? '#68562c' : '#8c7640';
+    g.fill();
+
+    g.save();
+    traceViperHead();
+    g.clip();
+    g.fillStyle = '#584620';
+    g.beginPath(); g.ellipse(16 - sinA * 8, 6, 26, 20, -0.2, 0, Math.PI * 2); g.fill();
+    // Dark diamond dorsal scale markings & postocular dark bandit stripe
+    g.fillStyle = '#32260e';
+    g.beginPath();
+    g.moveTo(sinA * 4, -22); g.lineTo(11 + sinA * 4, -11); g.lineTo(sinA * 4, 0); g.lineTo(-11 + sinA * 4, -11);
+    g.closePath(); g.fill();
+    // Cross-hatched reptile keel-scale texture lines
+    g.strokeStyle = 'rgba(40, 30, 10, 0.35)'; g.lineWidth = 1.2;
+    for (let k = -24; k <= 24; k += 8) {
+      g.beginPath();
+      g.moveTo(k - 10, -22); g.lineTo(k + 12, 16);
+      g.moveTo(k + 10, -22); g.lineTo(k - 12, 16);
+      g.stroke();
+    }
+    g.strokeStyle = rimCol; g.globalAlpha = 0.85; g.lineWidth = 5.2;
+    traceViperHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceViperHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      const striking = stateIdx === 2 || stateIdx === 3;
+
+      // 3D Hinged Viper Strike Maw with Twin Curved Solenoglyphous Hollow Venom Fangs & Forked Crimson Tongue!
+      if (striking) {
+        const mw = isProfile ? 12 : 16.5;
+        // Dropped lower viper mandible & pink-crimson oral cavity
+        g.fillStyle = '#c8b478'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.3;
+        g.beginPath();
+        g.moveTo(snX - mw, snY + 5);
+        g.quadraticCurveTo(snX, snY + 26, snX + mw, snY + 5);
+        g.closePath(); g.fill(); g.stroke();
+        g.fillStyle = '#581018'; g.strokeStyle = '#18080a'; g.lineWidth = 1.9;
+        g.beginPath();
+        g.moveTo(snX - mw + 2, snY + 3);
+        g.quadraticCurveTo(snX, snY + 22, snX + mw - 2, snY + 3);
+        g.closePath(); g.fill(); g.stroke();
+        // Pinkish-white fang sheath gums
+        g.fillStyle = '#f2b8c0';
+        if (!isProfile) {
+          g.beginPath(); g.ellipse(snX - 8.5, snY + 4, 4.2, 2.6, 0, 0, Math.PI * 2); g.fill();
+          g.beginPath(); g.ellipse(snX + 8.5, snY + 4, 4.2, 2.6, 0, 0, Math.PI * 2); g.fill();
+        }
+        // Twin Long Curved White Hollow Venom Fangs + Toxic Green Venom Droplets!
+        g.fillStyle = '#ffffff'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.5;
+        const fSpan = isProfile ? 6.5 : 8.5;
+        for (const s of [-1, 1]) {
+          if (isProfile && s < 0) continue;
+          g.beginPath();
+          g.moveTo(snX + s * fSpan - 2.2, snY + 3.5);
+          g.quadraticCurveTo(snX + s * (fSpan + 1.5), snY + 11, snX + s * fSpan, snY + 16.5);
+          g.quadraticCurveTo(snX + s * (fSpan - 1.2), snY + 10, snX + s * fSpan + 2.2, snY + 3.5);
+          g.closePath(); g.fill(); g.stroke();
+          // Glowing venom droplet at fang tip
+          g.fillStyle = '#b8ff38';
+          g.beginPath(); g.arc(snX + s * fSpan, snY + 17.5, 1.7, 0, Math.PI * 2); g.fill();
+          g.fillStyle = '#ffffff';
+        }
+      }
+
+      // Flickering Forked Crimson Viper Tongue darting from labial notch!
+      const ty0 = striking ? snY + 14 : snY + 7.5;
+      g.strokeStyle = '#ff2232'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(snX, ty0);
+      g.lineTo(snX + (variantIdx & 1 ? 1.5 : -1.5), ty0 + 8);
+      g.lineTo(snX - 4.8, ty0 + 13.5);
+      g.moveTo(snX + (variantIdx & 1 ? 1.5 : -1.5), ty0 + 8);
+      g.lineTo(snX + 4.8, ty0 + 13.5);
+      g.stroke();
+
+      // Nostrils & Deep Loreal Heat-Sensing Pits (signature pit-viper anatomy between eye and nostril!)
+      const nx = snX + (isProfile ? dirSign * 4 : 0);
+      g.fillStyle = '#141008';
+      if (isProfile) {
+        g.beginPath(); g.arc(nx + dirSign * 3, snY + 1, 1.8, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#2a0e0c';
+        g.beginPath(); g.ellipse(nx - dirSign * 3, snY - 1, 2.4, 1.8, 0, 0, Math.PI * 2); g.fill();
+      } else {
+        g.beginPath();
+        g.arc(nx - 5.5, snY + 1.5, 1.6, 0, Math.PI * 2);
+        g.arc(nx + 5.5, snY + 1.5, 1.6, 0, Math.PI * 2);
+        g.fill();
+        // Loreal heat pits just outside/above nostrils
+        g.fillStyle = '#2a0e0c';
+        g.beginPath();
+        g.ellipse(nx - 9.5, snY - 0.5, 2.2, 1.6, -0.3, 0, Math.PI * 2);
+        g.ellipse(nx + 9.5, snY - 0.5, 2.2, 1.6, 0.3, 0, Math.PI * 2);
+        g.fill();
+      }
+
+      // Glowing Golden-Amber Pit-Viper Eyes with Vertical Razor-Slit Pupils under Projecting Supraocular Scale Shields
+      const ey = -4.5 + pitch * 4;
+      const bTilt = stateIdx >= 1 ? 0.68 : 0.45;
+      browTiltL = Math.max(browTiltL, bTilt);
+      browTiltR = Math.max(browTiltR, bTilt);
+      if (isProfile) {
+        drawAnimalEye(dirSign * 11, ey, 5.2, 4.2, '#ffe030', 'feline', lidTopL, dirSign < 0, 1.0);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 0, ey, 5.4, 4.3, '#ffe030', 'feline', lidTopL, dirSign > 0, 1.0);
+        drawAnimalEye(dirSign * 17.5, ey, 4.2, 4.1, '#ffe030', 'feline', lidTopR, dirSign < 0, 1.0);
+      } else {
+        drawAnimalEye(-13.8, ey, 5.4, 4.3, '#ffe030', 'feline', lidTopL, true, 1.0);
+        drawAnimalEye(13.8, ey, 5.4, 4.3, '#ffe030', 'feline', lidTopR, false, 1.0);
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'raccoon') {
+    // ========================================================================
+    // 12. WOODLAND RACCOON (3D TRIANGULAR CHEEK-RUFF SKULL & BANDIT EYE MASK)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 57 + pitch * 5 + bobY;
+
+    // A. Shaggy Grizzled Salt-and-Pepper Procyonid Shoulders & Chest
+    const neckX = cx - sinA * 3;
+    g.fillStyle = '#686a5e'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 42, S + 4);
+    g.lineTo(neckX - 35, 84);
+    g.lineTo(hx - 23, 69);
+    g.lineTo(hx + 23, 69);
+    g.lineTo(neckX + 35, 84);
+    g.lineTo(neckX + 42, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+    // Pale silver-grey chest fur bands
+    g.strokeStyle = '#b8baa8'; g.lineWidth = 1.8;
+    for (let rx = -20; rx <= 20; rx += 10) {
+      g.beginPath(); g.moveTo(neckX + rx, 82); g.lineTo(neckX + rx * 1.1, 95); g.stroke();
+    }
+
+    // B. 3D Sculpted Wide Triangular Cheek-Ruff Raccoon Head, White-Rimmed Ears, Black Bandit Mask & Pointed Snout
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Rounded White-Rimmed Nocturnal Raccoon Ears
+    const earFlat = stateIdx >= 2 ? 0.32 : 0;
+    for (const s of [-1, 1]) {
+      g.save();
+      const ex0 = s * (isProfile ? 5 : 21) - (isProfile ? dirSign * 7 : 0);
+      const ey0 = -20;
+      g.translate(ex0, ey0);
+      g.rotate(s * (0.16 + earFlat));
+      g.fillStyle = '#484a40'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.4;
+      g.beginPath();
+      g.moveTo(-8, 4);
+      g.quadraticCurveTo(-9, -14, 0, -17);
+      g.quadraticCurveTo(9, -14, 8, 4);
+      g.closePath(); g.fill(); g.stroke();
+      // Crisp white raccoon ear-rim piping
+      g.strokeStyle = '#f4f0e4'; g.lineWidth = 2.0;
+      g.beginPath(); g.arc(0, -8, 6.2, Math.PI * 1.1, Math.PI * 1.9); g.stroke();
+      g.restore();
+    }
+
+    // Wide Triangular Flared Cheek-Ruff Raccoon Skull Contour
+    const traceRaccoonHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        g.moveTo(-d * 21, -21);
+        g.quadraticCurveTo(0, -27, d * 13, -15);
+        // Pointed conical procyonid snout projecting forward
+        g.lineTo(d * 34, 2);
+        g.quadraticCurveTo(d * 35, 9, d * 27, 13);
+        g.lineTo(d * 8, 17);
+        g.lineTo(-d * 14, 21);
+        g.lineTo(-d * 30, 14); g.lineTo(-d * 24, 8);
+        g.lineTo(-d * 32, 2);
+        g.closePath();
+      } else {
+        // Rounded crown flaring out into wide triangular cheek-ruff tufts (x = ±39!) -> narrow chin
+        g.moveTo(-16, -23);
+        g.quadraticCurveTo(0, -26, 16, -23);
+        g.lineTo(28, -9);
+        g.lineTo(37, 0);  g.lineTo(30, 4);
+        g.lineTo(40, 11); g.lineTo(31, 15);
+        g.lineTo(34, 20);
+        g.quadraticCurveTo(14, 23, 0, 24);
+        g.quadraticCurveTo(-14, 23, -34, 20);
+        g.lineTo(-31, 15); g.lineTo(-40, 11);
+        g.lineTo(-30, 4);  g.lineTo(-37, 0);
+        g.lineTo(-28, -9);
+      }
+      g.closePath();
+    };
+
+    traceRaccoonHead();
+    g.fillStyle = (isBack || isRear34) ? '#626458' : '#848678';
+    g.fill();
+
+    g.save();
+    traceRaccoonHead();
+    g.clip();
+    if (!isBack && !isRear34) {
+      // Crisp Snow-White Lower Cheek-Ruff Piping & Upper Brow Framing Band
+      g.fillStyle = '#f4f0e4';
+      g.beginPath();
+      g.ellipse(sinA * 6, 1, 34, 18, 0, 0, Math.PI * 2);
+      g.fill();
+      // Iconic Jet-Black Wrap-Around Raccoon Bandit Eye & Cheek Mask!
+      g.fillStyle = '#181c1a';
+      g.beginPath();
+      g.moveTo(-36, -5);
+      g.quadraticCurveTo(-16, -15, 0 + sinA * 6, -9);
+      g.quadraticCurveTo(16, -15, 36, -5);
+      g.lineTo(35, 11);
+      g.quadraticCurveTo(16, 14, 0 + sinA * 6, 5);
+      g.quadraticCurveTo(-16, 14, -35, 11);
+      g.closePath(); g.fill();
+      // Dark grizzled median forehead & nasal bridge stripe dividing the brow
+      g.fillStyle = '#383a32';
+      g.beginPath();
+      g.moveTo(-5 + sinA * 4, -26); g.lineTo(5 + sinA * 4, -26);
+      g.lineTo(3.5 + sinA * 8, 6);  g.lineTo(-3.5 + sinA * 8, 6);
+      g.closePath(); g.fill();
+    } else {
+      g.fillStyle = '#3c3e36';
+      g.beginPath(); g.ellipse(0, 2, 22, 20, 0, 0, Math.PI * 2); g.fill();
+    }
+    g.strokeStyle = rimCol; g.globalAlpha = 0.85; g.lineWidth = 5.2;
+    traceRaccoonHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceRaccoonHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      const snX = isProfile ? dirSign * 23 : isFront34 ? dirSign * 11 : 0;
+      const snY = 9 + pitch * 4;
+      const hissing = stateIdx === 2 || stateIdx === 3;
+
+      // 3D Hinged Cornered-Raccoon Snarl Maw or Mischievous Smirk
+      if (hissing) {
+        const mw = isProfile ? 9.5 : 12.0;
+        g.fillStyle = '#e8e2d2'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.1;
+        g.beginPath(); g.ellipse(snX, snY + 11.5, mw * 0.88, 6.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#480a10'; g.strokeStyle = '#14100e'; g.lineWidth = 1.8;
+        hudHeadRoundedRectPath(g, snX - mw + 1.5, snY + 2.5, (mw - 1.5) * 2, 11.5, 4);
+        g.fill(); g.stroke();
+        g.fillStyle = '#ec5868';
+        g.beginPath(); g.ellipse(snX, snY + 9.5, mw * 0.5, 3.2, 0, 0, Math.PI * 2); g.fill();
+        // 4 Sharp White Procyonid Canine Fangs
+        g.fillStyle = '#ffffff'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.4;
+        const fSpan = isProfile ? 4.8 : 7.2;
+        for (const s of [-1, 1]) {
+          if (isProfile && s < 0) continue;
+          g.beginPath();
+          g.moveTo(snX + s * fSpan - 1.8, snY + 2.5);
+          g.lineTo(snX + s * fSpan, snY + 9.2);
+          g.lineTo(snX + s * fSpan + 1.8, snY + 2.5);
+          g.closePath(); g.fill(); g.stroke();
+          g.beginPath();
+          g.moveTo(snX + s * (fSpan - 1.2) - 1.5, snY + 13.0);
+          g.lineTo(snX + s * (fSpan - 1.2), snY + 8.2);
+          g.lineTo(snX + s * (fSpan - 1.2) + 1.5, snY + 13.0);
+          g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Narrow Pointed Conical White-Fur Raccoon Snout & Wet Black Nose Button
+      const sw = isProfile ? 10 : 12.2;
+      g.fillStyle = '#f4f0e4'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.1;
+      g.beginPath();
+      g.moveTo(snX - sw * 0.55, snY - 8);
+      g.lineTo(snX + sw * 0.55, snY - 8);
+      g.quadraticCurveTo(snX + sw, snY + 1, snX + sw * 0.72, snY + 5.2);
+      g.quadraticCurveTo(snX, snY + 2.8, snX - sw * 0.72, snY + 5.2);
+      g.quadraticCurveTo(snX - sw, snY + 1, snX - sw * 0.55, snY - 8);
+      g.closePath(); g.fill(); g.stroke();
+
+      // 6 White Tactile Vibrissae (Whiskers)
+      g.strokeStyle = 'rgba(255,255,255,0.82)'; g.lineWidth = 1.3;
+      for (const s of [-1, 1]) {
+        if (isProfile && s !== dirSign) continue;
+        g.beginPath();
+        g.moveTo(snX + s * 8, snY + 0.5); g.lineTo(snX + s * 24, snY - 1);
+        g.moveTo(snX + s * 8, snY + 2.8); g.lineTo(snX + s * 23, snY + 4.5);
+        g.stroke();
+      }
+
+      // Glossy Jet-Black Raccoon Nose Button
+      const nx = snX + (isProfile ? dirSign * 4 : 0);
+      const ny = snY - 1.5;
+      g.fillStyle = '#101214'; g.strokeStyle = '#050608'; g.lineWidth = 1.8;
+      g.beginPath(); g.arc(nx, ny, 4.4, 0, Math.PI * 2); g.fill(); g.stroke();
+      g.fillStyle = 'rgba(255,255,255,0.55)';
+      g.beginPath(); g.arc(nx - 1.2, ny - 1.4, 1.3, 0, Math.PI * 2); g.fill();
+
+      // Glossy Nocturnal Amber-Brown Bandit Eyes Set Inside the Black Mask
+      const ey = -4.5 + pitch * 4;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 11, ey, 4.8, 4.4, '#d49028', 'bear', lidTopL, dirSign < 0, 0.8);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 1, ey, 5.0, 4.6, '#d49028', 'bear', lidTopL, dirSign > 0, 0.8);
+        drawAnimalEye(dirSign * 17.5, ey, 4.0, 4.4, '#d49028', 'bear', lidTopR, dirSign < 0, 0.8);
+      } else {
+        drawAnimalEye(-12.5, ey, 5.0, 4.6, '#d49028', 'bear', lidTopL, true, 0.8);
+        drawAnimalEye(12.5, ey, 5.0, 4.6, '#d49028', 'bear', lidTopR, false, 0.8);
+      }
+    }
+    g.restore();
+
+  } else if (kind === 'beaver') {
+    // ========================================================================
+    // 13. NORTH AMERICAN BEAVER (3D PEAR CHEEK-JOWL SKULL & ORANGE INCISORS)
+    // ========================================================================
+    const hx = cx + sinA * 3;
+    const hy = 57 + pitch * 5 + bobY;
+
+    // A. Glossy Waterproof Chestnut-Umber Aquatic Fur Shoulders & Chest
+    const neckX = cx - sinA * 3;
+    g.fillStyle = '#684424'; g.strokeStyle = '#0d1218'; g.lineWidth = 3.0;
+    g.beginPath();
+    g.moveTo(neckX - 42, S + 4);
+    g.quadraticCurveTo(neckX - 36, 84, hx - 24, 70);
+    g.lineTo(hx + 24, 70);
+    g.quadraticCurveTo(neckX + 36, 84, neckX + 42, S + 4);
+    g.closePath();
+    g.fill(); g.stroke();
+
+    // B. 3D Sculpted Pear-Shaped Chubby Cheek-Jowl Castorid Skull, Tiny Aquatic Ears & Chiseled Orange Incisors
+    g.save();
+    g.translate(hx, hy);
+    g.rotate(roll);
+
+    // Tiny Rounded Waterproof Beaver Ear Flaps tucked high & back
+    for (const s of [-1, 1]) {
+      const ex0 = s * (isProfile ? 4 : 21) - (isProfile ? dirSign * 9 : 0);
+      const ey0 = -16;
+      g.fillStyle = '#3a2210'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      g.beginPath(); g.arc(ex0, ey0, 6.2, 0, Math.PI * 2); g.fill(); g.stroke();
+      if (!isBack) {
+        g.fillStyle = '#785230';
+        g.beginPath(); g.arc(ex0, ey0, 3.0, 0, Math.PI * 2); g.fill();
+      }
+    }
+
+    // Streamlined Narrow Upper Skull Flaring into Huge Pear-Shaped Chubby Lower Cheek Jowls!
+    const traceBeaverHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        const d = dirSign;
+        // Flat aquatic forehead -> blunt high rodent snout -> deep rounded lower cheek pouch
+        g.moveTo(-d * 20, -18);
+        g.quadraticCurveTo(0, -23, d * 16, -15);
+        g.lineTo(d * 29, -3);
+        g.quadraticCurveTo(d * 32, 8, d * 22, 16);
+        g.quadraticCurveTo(d * 8, 25, -d * 10, 23);
+        g.quadraticCurveTo(-d * 28, 17, -d * 20, -18);
+      } else {
+        // Narrow aquatic crown -> huge flaring chubby cheek pouches (x = ±35 at y = +12!) -> rounded chin
+        g.moveTo(-14, -21);
+        g.quadraticCurveTo(0, -24, 14, -21);
+        g.bezierCurveTo(22, -13, 36, 0, 34, 13);
+        g.quadraticCurveTo(31, 24, 0, 25);
+        g.quadraticCurveTo(-31, 24, -34, 13);
+        g.bezierCurveTo(-36, 0, -22, -13, -14, -21);
+      }
+      g.closePath();
+    };
+
+    traceBeaverHead();
+    g.fillStyle = (isBack || isRear34) ? '#624224' : '#7e5834';
+    g.fill();
+
+    g.save();
+    traceBeaverHead();
+    g.clip();
+    g.fillStyle = '#52341a';
+    g.beginPath(); g.ellipse(16 - sinA * 8, 9, 27, 24, -0.2, 0, Math.PI * 2); g.fill();
+    // Wet aquatic coat sheen highlight on upper crown & left cheek jowl
+    g.fillStyle = '#a87c52';
+    g.beginPath(); g.ellipse(-9 + sinA * 5, -13, 13, 8, -0.2, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.ellipse(-18 + sinA * 5, 9, 10, 8, 0.25, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = rimCol; g.globalAlpha = 0.85; g.lineWidth = 5.2;
+    traceBeaverHead(); g.stroke(); g.globalAlpha = 1;
+    g.restore();
+
+    traceBeaverHead();
+    g.strokeStyle = '#0d1218'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      const snX = isProfile ? dirSign * 19 : isFront34 ? dirSign * 10 : 0;
+      const snY = 7 + pitch * 4;
+      const chattering = stateIdx === 2 || stateIdx === 3;
+
+      // Peeled Birch / Alder Wood Log held in jaws when browsing (UNAWARE variants) or flying wood chips in COMBAT!
+      if (stateIdx === 0 && (variantIdx === 1 || variantIdx === 3)) {
+        g.save();
+        g.translate(snX, snY + 11);
+        g.rotate(-0.12);
+        g.fillStyle = '#8c5e34'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        hudHeadRoundedRectPath(g, -22, -3.5, 44, 7, 3);
+        g.fill(); g.stroke();
+        // Exposed pale golden chewed wood core in the middle
+        g.fillStyle = '#f2deb0';
+        g.fillRect(-8, -2.5, 16, 5);
+        g.restore();
+      }
+
+      // Signature Chiseled Iron-Rich Bright Orange Beaver Incisors (upper & lower pair when chattering!)
+      const tw = isProfile ? 4.2 : 5.0;
+      const th = chattering ? 9.5 : 8.2;
+      if (chattering) {
+        // Dark open rodent mouth cavity behind chattering orange incisors
+        g.fillStyle = '#3a0c10'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.0;
+        hudHeadRoundedRectPath(g, snX - tw * 2.1, snY + 2, tw * 4.2, 16.5, 4);
+        g.fill(); g.stroke();
+        // Lower pair of orange chisel incisors
+        g.fillStyle = '#f07c18'; g.strokeStyle = '#0d1218'; g.lineWidth = 1.6;
+        hudHeadRoundedRectPath(g, snX - tw - 0.3, snY + 11.5, tw, 6.8, 1.2); g.fill(); g.stroke();
+        if (!isProfile) {
+          hudHeadRoundedRectPath(g, snX + 0.3, snY + 11.5, tw, 6.8, 1.2); g.fill(); g.stroke();
+        }
+      }
+
+      // Prominent Upper Pair of Bevel-Edged Bright Orange Wood-Carving Incisors!
+      const tGrad = g.createLinearGradient(snX, snY + 2, snX, snY + 2 + th);
+      tGrad.addColorStop(0, '#e8680c');
+      tGrad.addColorStop(0.65, '#ff9428');
+      tGrad.addColorStop(1, '#ffd468');
+      g.fillStyle = tGrad; g.strokeStyle = '#0d1218'; g.lineWidth = 1.8;
+      hudHeadRoundedRectPath(g, snX - tw - 0.3, snY + 2.2, tw, th, 1.4);
+      g.fill(); g.stroke();
+      if (!isProfile) {
+        hudHeadRoundedRectPath(g, snX + 0.3, snY + 2.2, tw, th, 1.4);
+        g.fill(); g.stroke();
+      }
+      // Chisel bevel line near cutting edge
+      g.strokeStyle = '#fff2b8'; g.lineWidth = 1.2;
+      g.beginPath();
+      g.moveTo(snX - tw + 1, snY + th); g.lineTo(snX + (isProfile ? -1 : tw - 1), snY + th);
+      g.stroke();
+
+      // Plump Divided Tan-Chestnut Rodent Whisker Pads (overlapping top of incisors)
+      g.fillStyle = '#b48658'; g.strokeStyle = '#0d1218'; g.lineWidth = 2.2;
+      if (isProfile) {
+        g.beginPath(); g.ellipse(snX + dirSign * 2, snY - 0.5, 10.5, 6.8, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+      } else {
+        g.beginPath(); g.ellipse(snX - 7.5, snY - 0.5, 9.2, 6.6, -0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.beginPath(); g.ellipse(snX + 7.5, snY - 0.5, 9.2, 6.6, 0.15, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+      // Stiff Aquatic Vibrissae (Whiskers)
+      g.strokeStyle = 'rgba(245, 232, 210, 0.78)'; g.lineWidth = 1.4;
+      for (const s of [-1, 1]) {
+        if (isProfile && s !== dirSign) continue;
+        g.beginPath();
+        g.moveTo(snX + s * 11, snY - 1); g.lineTo(snX + s * 26, snY - 2);
+        g.moveTo(snX + s * 11, snY + 1.5); g.lineTo(snX + s * 25, snY + 4);
+        g.stroke();
+      }
+
+      // Broad Leathery Dark-Umber Valved Aquatic Nose Pad
+      const nx = snX + (isProfile ? dirSign * 4 : 0);
+      const ny = snY - 4.5;
+      g.fillStyle = '#1c120c'; g.strokeStyle = '#070404'; g.lineWidth = 1.9;
+      g.beginPath();
+      g.ellipse(nx, ny, isProfile ? 5.8 : 7.8, 4.4, 0, 0, Math.PI * 2);
+      g.fill(); g.stroke();
+      g.fillStyle = 'rgba(255,255,255,0.48)';
+      g.beginPath(); g.ellipse(nx - 1.8, ny - 1.5, 2.8, 1.0, -0.1, 0, Math.PI * 2); g.fill();
+
+      // High-Set Glossy Dark-Amber Aquatic Rodent Eyes (placed high on skull for waterline swimming!)
+      const ey = -8.5 + pitch * 4;
+      if (isProfile) {
+        drawAnimalEye(dirSign * 9, ey, 4.4, 4.2, '#4a2a12', 'bear', lidTopL, dirSign < 0, 0.6);
+      } else if (isFront34) {
+        drawAnimalEye(dirSign * 0, ey, 4.6, 4.4, '#4a2a12', 'bear', lidTopL, dirSign > 0, 0.6);
+        drawAnimalEye(dirSign * 15, ey, 3.8, 4.2, '#4a2a12', 'bear', lidTopR, dirSign < 0, 0.6);
+      } else {
+        drawAnimalEye(-10.5, ey, 4.5, 4.3, '#4a2a12', 'bear', lidTopL, true, 0.6);
+        drawAnimalEye(10.5, ey, 4.5, 4.3, '#4a2a12', 'bear', lidTopR, false, 0.6);
+      }
+    }
+    g.restore();
+  } else if (kind === 'alien_gator') {
+    // ========================================================================
+    // 14. ALIEN GATOR (100% NON-HUMANOID 3D CROCODILIAN SKULL, DORSAL SCUTES,
+    //     PERISCOPIC SLIT-EYE TURRETS, LONG BOSS-NOSTRIL SNOUT & DEATH-ROLL JAWS)
+    // ========================================================================
+    const neckX = cx + sinA * 4;
+    const neckY = 92 + bobY * 0.45;
+    // Armored Reptilian Neck & Shoulders with Dorsal Osteoderm Scutes & Pleated Ventral Throat
+    g.beginPath();
+    g.moveTo(neckX - 46, S + 4);
+    g.quadraticCurveTo(neckX - 40, neckY - 4, neckX - 24, neckY - 14);
+    g.lineTo(neckX + 24, neckY - 14);
+    g.quadraticCurveTo(neckX + 40, neckY - 4, neckX + 46, S + 4);
+    g.closePath();
+    const gNeckGrad = g.createLinearGradient(neckX - 38, neckY - 12, neckX + 38, S);
+    gNeckGrad.addColorStop(0, '#58a852');
+    gNeckGrad.addColorStop(0.5, '#3b8c42');
+    gNeckGrad.addColorStop(1, '#18421d');
+    g.fillStyle = gNeckGrad;
+    g.fill();
+    g.strokeStyle = '#0a140b'; g.lineWidth = 3.2; g.stroke();
+
+    if (!isBack && !isRear34) {
+      // Pale yellow-green pleated ventral crocodilian throat scutes
+      const vx = neckX + (isProfile ? dirSign * 12 : isFront34 ? dirSign * 6 : 0);
+      g.fillStyle = '#a4d47c'; g.strokeStyle = '#183e1c'; g.lineWidth = 1.6;
+      g.beginPath();
+      g.moveTo(vx - (isProfile ? 10 : 18), neckY - 6);
+      g.quadraticCurveTo(vx, neckY - 10, vx + (isProfile ? 12 : 18), neckY - 6);
+      g.lineTo(vx + (isProfile ? 14 : 22), S + 2);
+      g.lineTo(vx - (isProfile ? 12 : 22), S + 2);
+      g.closePath();
+      g.fill(); g.stroke();
+      for (let sy = neckY; sy < S; sy += 6.5) {
+        g.beginPath();
+        g.moveTo(vx - (isProfile ? 10 : 17), sy);
+        g.quadraticCurveTo(vx, sy + 2.5, vx + (isProfile ? 11 : 17), sy);
+        g.stroke();
+      }
+    }
+    // Raised triangular dorsal osteoderm keel plates along spine/shoulders
+    g.fillStyle = '#1d5222'; g.strokeStyle = '#09120a'; g.lineWidth = 1.8;
+    for (const sx of [-28, -14, 0, 14, 28]) {
+      if (!isBack && Math.abs(sx) < 12 && !isProfile) continue;
+      g.beginPath();
+      g.moveTo(neckX + sx - 5, neckY + 8);
+      g.lineTo(neckX + sx, neckY - 2);
+      g.lineTo(neckX + sx + 5, neckY + 8);
+      g.closePath();
+      g.fill(); g.stroke();
+    }
+
+    const headX = cx + sinA * 4;
+    const headY = 60 + pitch * 5 + bobY;
+    g.save();
+    g.translate(headX, headY);
+    g.rotate(roll);
+
+    // 3D Flattened Wide Rear Crocodilian Skull Shelf + Elevated Orbital Eye Turrets
+    const traceGatorSkull = () => {
+      g.beginPath();
+      if (isProfile) {
+        g.moveTo(-dirSign * 26, -6);
+        g.quadraticCurveTo(-dirSign * 24, -18, -dirSign * 8, -18);
+        // Elevated periscopic orbital turret
+        g.quadraticCurveTo(-dirSign * 2, -26, dirSign * 6, -24);
+        g.lineTo(dirSign * 12, -13);
+        // Long low sloping crocodilian snout bridge
+        g.quadraticCurveTo(dirSign * 26, -11, dirSign * 38, -8);
+        // Upturned bossed nostril tip
+        g.quadraticCurveTo(dirSign * 44, -11, dirSign * 44, -2);
+        g.quadraticCurveTo(dirSign * 42, 6, dirSign * 26, 7);
+        // Heavy rear temporal jaw muscle bulge
+        g.quadraticCurveTo(dirSign * 6, 18, -dirSign * 16, 17);
+        g.quadraticCurveTo(-dirSign * 28, 12, -dirSign * 26, -6);
+      } else {
+        // Wide armored temporal jaw lobes (x = ±37) + twin elevated top eye turrets
+        g.moveTo(0, -19);
+        g.quadraticCurveTo(8, -26, 16, -23);
+        g.quadraticCurveTo(22, -18, 28, -10);
+        g.quadraticCurveTo(38, 0, 36, 12);
+        g.quadraticCurveTo(30, 22, 16, 23);
+        g.quadraticCurveTo(0, 25, -16, 23);
+        g.quadraticCurveTo(-30, 22, -36, 12);
+        g.quadraticCurveTo(-38, 0, -28, -10);
+        g.quadraticCurveTo(-22, -18, -16, -23);
+        g.quadraticCurveTo(-8, -26, 0, -19);
+      }
+      g.closePath();
+    };
+
+    traceGatorSkull();
+    const gSkGrad = g.createLinearGradient(-34, -24, 34, 24);
+    gSkGrad.addColorStop(0, '#74c66c');
+    gSkGrad.addColorStop(0.48, '#3b8c42');
+    gSkGrad.addColorStop(1, '#173e1c');
+    g.fillStyle = gSkGrad;
+    g.fill();
+
+    // Cross-hatched crocodilian armor scale plates & rim light clipped to skull
+    g.save();
+    traceGatorSkull();
+    g.clip();
+    g.strokeStyle = 'rgba(14, 40, 18, 0.45)'; g.lineWidth = 1.4;
+    for (let y = -20; y <= 20; y += 7) {
+      g.beginPath(); g.moveTo(-38, y); g.quadraticCurveTo(0, y + 3, 38, y); g.stroke();
+    }
+    for (let x = -30; x <= 30; x += 9) {
+      g.beginPath(); g.moveTo(x, -24); g.lineTo(x + 3, 24); g.stroke();
+    }
+    // Studio state rim light
+    g.strokeStyle = rimCol; g.globalAlpha = 0.85; g.lineWidth = 5.5;
+    traceGatorSkull(); g.stroke();
+    g.globalAlpha = 1;
+    g.restore();
+
+    traceGatorSkull();
+    g.strokeStyle = '#09120a'; g.lineWidth = 3.0; g.stroke();
+
+    if (isBack || isRear34) {
+      // Rear cranial table osteoderm ridges & spinal scutes
+      g.fillStyle = '#1f5224'; g.strokeStyle = '#09120a'; g.lineWidth = 2.0;
+      for (const sx of [-14, 0, 14]) {
+        g.beginPath();
+        g.moveTo(sx - 5, -4); g.lineTo(sx, -16); g.lineTo(sx + 5, -4);
+        g.closePath(); g.fill(); g.stroke();
+      }
+    } else {
+      const snX = isProfile ? dirSign * 26 : isFront34 ? dirSign * 11 : 0;
+      const snY = 7 + pitch * 4;
+      const openJaw = stateIdx === 2 || stateIdx === 3 || (stateIdx === 4 && variantIdx !== 1);
+
+      // 1. Hinged Lower Crocodilian Jaw & Deep Fleshy Gullet (when snapping in ALERT / COMBAT / HURT)
+      if (openJaw) {
+        const drop = stateIdx === 3 ? 13 : 9.5;
+        const jw = isProfile ? 17 : 24;
+        // Lower scaly jaw mandible
+        g.fillStyle = '#26662c'; g.strokeStyle = '#09120a'; g.lineWidth = 2.6;
+        g.beginPath();
+        g.moveTo(snX - jw, snY + 2);
+        g.quadraticCurveTo(snX, snY + drop + 13, snX + jw, snY + 2);
+        g.closePath();
+        g.fill(); g.stroke();
+
+        // Deep crimson-magenta reptilian gullet & fleshy palatal tongue
+        g.fillStyle = '#4a0e1a'; g.strokeStyle = '#180508'; g.lineWidth = 1.8;
+        g.beginPath();
+        g.moveTo(snX - jw + 3, snY + 2);
+        g.quadraticCurveTo(snX, snY + drop + 9, snX + jw - 3, snY + 2);
+        g.closePath();
+        g.fill(); g.stroke();
+        g.fillStyle = '#c83e54';
+        g.beginPath();
+        g.ellipse(snX, snY + drop * 0.55 + 2, jw * 0.58, 4.2, 0, 0, Math.PI * 2);
+        g.fill();
+
+        // Lower interlocking conical ivory crocodile fangs
+        g.fillStyle = '#fbf8ec'; g.strokeStyle = '#09120a'; g.lineWidth = 1.5;
+        const lTeeth = isProfile ? [-10, -3, 4, 11] : [-17, -11, -5, 5, 11, 17];
+        for (const tx of lTeeth) {
+          const ty = snY + drop * 0.48 + 3;
+          g.beginPath();
+          g.moveTo(snX + tx - 2.3, ty + 3);
+          g.lineTo(snX + tx, ty - 5.2);
+          g.lineTo(snX + tx + 2.3, ty + 3);
+          g.closePath();
+          g.fill(); g.stroke();
+        }
+        // Toxic alien green bio-saliva strands in COMBAT
+        if (stateIdx === 3) {
+          g.strokeStyle = '#80ff44'; g.lineWidth = 1.7;
+          g.beginPath();
+          g.moveTo(snX - 8, snY + 1); g.lineTo(snX - 6, snY + drop + 2);
+          g.moveTo(snX + 9, snY + 1); g.lineTo(snX + 7, snY + drop + 1);
+          g.stroke();
+        }
+      }
+
+      // 2. Sculpted 3D Projecting Upper Crocodilian Snout Deck
+      if (!isProfile) {
+        const sw = isFront34 ? 25 : 27;
+        const sGrad = g.createLinearGradient(snX - sw, snY - 12, snX + sw, snY + 10);
+        sGrad.addColorStop(0, '#6ec266');
+        sGrad.addColorStop(0.5, '#3b8c42');
+        sGrad.addColorStop(1, '#1d4e22');
+        g.fillStyle = sGrad; g.strokeStyle = '#09120a'; g.lineWidth = 2.6;
+        g.beginPath();
+        g.moveTo(snX - sw * 0.78, snY - 11);
+        g.quadraticCurveTo(snX, snY - 15, snX + sw * 0.78, snY - 11);
+        g.quadraticCurveTo(snX + sw * 1.06, snY + 1, snX + sw * 0.85, snY + 8);
+        g.quadraticCurveTo(snX, snY + 12, snX - sw * 0.85, snY + 8);
+        g.quadraticCurveTo(snX - sw * 1.06, snY + 1, snX - sw * 0.78, snY - 11);
+        g.closePath();
+        g.fill(); g.stroke();
+        // Snout median scute ridges
+        g.strokeStyle = '#18421d'; g.lineWidth = 1.6;
+        g.beginPath();
+        g.moveTo(snX - 8, snY - 11); g.lineTo(snX - 11, snY + 2);
+        g.moveTo(snX + 8, snY - 11); g.lineTo(snX + 11, snY + 2);
+        g.stroke();
+      }
+
+      // Upper interlocking conical ivory crocodile fangs jutting down along jaw margin
+      g.fillStyle = '#fbf8ec'; g.strokeStyle = '#09120a'; g.lineWidth = 1.5;
+      const uTeeth = isProfile ? [-8, -1, 6, 13] : [-19, -13, -7, 0, 7, 13, 19];
+      for (let i = 0; i < uTeeth.length; i++) {
+        const tx = uTeeth[i];
+        const ty = isProfile ? 5.5 : (snY + 7.5);
+        const len = (i % 2 === 0) ? 6.2 : 4.4;
+        g.beginPath();
+        g.moveTo(snX + tx - 2.2, ty - 1);
+        g.lineTo(snX + tx, ty + len);
+        g.lineTo(snX + tx + 2.2, ty - 1);
+        g.closePath();
+        g.fill(); g.stroke();
+      }
+      // When jaws are closed, interlocking lower 4th canines poke upward outside the upper lip!
+      if (!openJaw) {
+        for (const tx of (isProfile ? [3] : [-15, 15])) {
+          const ty = isProfile ? 6 : (snY + 8);
+          g.beginPath();
+          g.moveTo(snX + tx - 2.0, ty + 1);
+          g.lineTo(snX + tx, ty - 5.2);
+          g.lineTo(snX + tx + 2.0, ty + 1);
+          g.closePath();
+          g.fill(); g.stroke();
+        }
+      }
+
+      // Bossed Nostrils at tip of Gator Snout
+      const nx = isProfile ? dirSign * 38 : (snX + (isFront34 ? dirSign * 4 : 0));
+      const ny = isProfile ? -4 : (snY - 1.5);
+      for (const s of (isProfile ? [0] : [-6.5, 6.5])) {
+        g.fillStyle = '#245e2a'; g.strokeStyle = '#09120a'; g.lineWidth = 1.6;
+        g.beginPath(); g.arc(nx + s, ny, 3.2, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#071208';
+        g.beginPath(); g.ellipse(nx + s, ny, 1.8, 1.1, s * 0.04, 0, Math.PI * 2); g.fill();
+      }
+
+      // Elevated Periscopic Crocodilian Slit-Eye Turrets
+      const ey = -13 + pitch * 3;
+      const drawGatorEye = (ex, rx, ry, topLid, isLeft) => {
+        drawAnimalEye(ex, ey, rx, ry, stateIdx >= 2 ? '#ffb824' : '#e8f438', 'feline', topLid, isLeft, 1.3);
+        // Heavy bony supraorbital scale brow ridge
+        const tilt = (isLeft ? browTiltL : browTiltR) * 4.5;
+        g.fillStyle = '#1f5224'; g.strokeStyle = '#09120a'; g.lineWidth = 2.0;
+        g.beginPath();
+        g.moveTo(ex - rx - 2, ey - ry + 1 - (isLeft ? tilt : -tilt));
+        g.quadraticCurveTo(ex, ey - ry - 4.5, ex + rx + 2, ey - ry + 1 + (isLeft ? tilt : -tilt));
+        g.lineTo(ex + rx, ey - ry + 3.2 + (isLeft ? tilt : -tilt));
+        g.quadraticCurveTo(ex, ey - ry - 0.5, ex - rx, ey - ry + 3.2 - (isLeft ? tilt : -tilt));
+        g.closePath();
+        g.fill(); g.stroke();
+      };
+      if (isProfile) {
+        drawGatorEye(dirSign * 2, 5.8, 4.8, lidTopL, dirSign < 0);
+      } else if (isFront34) {
+        drawGatorEye(-dirSign * 9, 6.2, 5.0, lidTopL, dirSign > 0);
+        drawGatorEye(dirSign * 14, 5.0, 4.6, lidTopR, dirSign < 0);
+      } else {
+        drawGatorEye(-12.5, 6.2, 5.0, lidTopL, true);
+        drawGatorEye(12.5, 6.2, 5.0, lidTopR, false);
+      }
+    }
+    g.restore();
+  } else if (kind === 'bug') {
+    // ========================================================================
+    // 15. GIANT BUG (100% NON-HUMANOID 3D CHITIN ARTHROPOD CEPHALON, SEGMENTED
+    //     PROTHORAX, HEX-FACETED COMPOUND EYES, 3 OCELLI, ANTENNAE & PINCER MANDIBLES)
+    // ========================================================================
+    const neckX = cx + sinA * 4;
+    const neckY = 92 + bobY * 0.45;
+    // Segmented Iridescent Chitin Prothorax & Spiked Raptorial Foreleg Joints
+    g.beginPath();
+    g.moveTo(neckX - 45, S + 4);
+    g.lineTo(neckX - 36, neckY - 8);
+    g.lineTo(neckX - 18, neckY - 16);
+    g.lineTo(neckX + 18, neckY - 16);
+    g.lineTo(neckX + 36, neckY - 8);
+    g.lineTo(neckX + 45, S + 4);
+    g.closePath();
+    const bThGrad = g.createLinearGradient(neckX - 38, neckY - 16, neckX + 38, S);
+    bThGrad.addColorStop(0, '#6e4368');
+    bThGrad.addColorStop(0.5, '#3d2438');
+    bThGrad.addColorStop(1, '#160b15');
+    g.fillStyle = bThGrad;
+    g.fill();
+    g.strokeStyle = '#090409'; g.lineWidth = 3.2; g.stroke();
+    // Overlapping chitin tergite plates & median carina
+    g.strokeStyle = '#8c5a84'; g.lineWidth = 1.8;
+    for (let ty = neckY - 4; ty < S; ty += 8) {
+      g.beginPath();
+      g.moveTo(neckX - 28, ty + 3);
+      g.quadraticCurveTo(neckX, ty - 3, neckX + 28, ty + 3);
+      g.stroke();
+    }
+    // Spiked raptorial mantis foreleg joints framing lower shoulders
+    for (const s of [-1, 1]) {
+      g.fillStyle = '#2b1728'; g.strokeStyle = '#090409'; g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(neckX + s * 28, S + 2);
+      g.lineTo(neckX + s * 42, neckY + 2);
+      g.lineTo(neckX + s * 33, neckY - 4);
+      g.lineTo(neckX + s * 22, S + 2);
+      g.closePath();
+      g.fill(); g.stroke();
+    }
+
+    const headX = cx + sinA * 4;
+    const headY = 58 + pitch * 5 + bobY;
+    g.save();
+    g.translate(headX, headY);
+    g.rotate(roll);
+
+    // 1. Segmented Whip Antennae (Scape + Pedicel + Sweeping Flagellum)
+    const antTwitch = stateIdx >= 2 ? 6 : stateIdx === 1 ? 3 : 0;
+    for (const s of [-1, 1]) {
+      if (isProfile && s !== dirSign) continue;
+      const ax = isProfile ? dirSign * 14 : (s * 14 + sinA * 4);
+      const ay = -20;
+      // Scape base joint
+      g.fillStyle = '#5a3654'; g.strokeStyle = '#090409'; g.lineWidth = 2.0;
+      g.beginPath(); g.arc(ax, ay, 4.0, 0, Math.PI * 2); g.fill(); g.stroke();
+      // Jointed flagellum whip
+      g.strokeStyle = '#090409'; g.lineWidth = 4.2;
+      g.beginPath();
+      g.moveTo(ax, ay - 2);
+      g.lineTo(ax + s * 10, ay - 15 + antTwitch * 0.4);
+      g.quadraticCurveTo(ax + s * 26, ay - 24 + antTwitch, ax + s * 36, ay - 12 + antTwitch);
+      g.stroke();
+      g.strokeStyle = '#9c6894'; g.lineWidth = 1.8;
+      g.stroke();
+      // Glowing sensory antenna tip node
+      g.fillStyle = stateIdx >= 2 ? '#ff3c28' : '#d2ff38';
+      g.beginPath(); g.arc(ax + s * 36, ay - 12 + antTwitch, 2.4, 0, Math.PI * 2); g.fill();
+    }
+
+    // 2. Sculpted Triangular Insectoid Cephalon Capsule with Cheek Spines
+    const traceBugHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        g.moveTo(-dirSign * 22, -16);
+        g.quadraticCurveTo(0, -28, dirSign * 18, -20);
+        g.quadraticCurveTo(dirSign * 32, -8, dirSign * 28, 12);
+        g.lineTo(dirSign * 18, 22);
+        g.lineTo(-dirSign * 12, 18);
+        g.quadraticCurveTo(-dirSign * 26, 4, -dirSign * 22, -16);
+      } else {
+        // Wide angular mantis-arachnid head capsule narrowing toward clypeus/mandibles
+        g.moveTo(0, -26);
+        g.quadraticCurveTo(22, -26, 33, -12);
+        // Lateral cheek spine
+        g.lineTo(39, -6); g.lineTo(32, 2);
+        g.lineTo(36, 8); g.lineTo(25, 14);
+        g.quadraticCurveTo(16, 22, 0, 22);
+        g.quadraticCurveTo(-16, 22, -25, 14);
+        g.lineTo(-36, 8); g.lineTo(-32, 2);
+        g.lineTo(-39, -6); g.lineTo(-33, -12);
+        g.quadraticCurveTo(-22, -26, 0, -26);
+      }
+      g.closePath();
+    };
+
+    traceBugHead();
+    const bHdGrad = g.createLinearGradient(-32, -26, 32, 24);
+    bHdGrad.addColorStop(0, '#784c72');
+    bHdGrad.addColorStop(0.5, '#442b42');
+    bHdGrad.addColorStop(1, '#190e18');
+    g.fillStyle = bHdGrad;
+    g.fill();
+
+    // Specular chitin highlight & state rim light
+    g.save();
+    traceBugHead();
+    g.clip();
+    g.fillStyle = 'rgba(218, 155, 210, 0.25)';
+    g.beginPath(); g.ellipse(-10 + sinA * 5, -17, 14, 6, -0.25, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = rimCol; g.globalAlpha = 0.85; g.lineWidth = 5.5;
+    traceBugHead(); g.stroke();
+    g.globalAlpha = 1;
+    g.restore();
+
+    traceBugHead();
+    g.strokeStyle = '#090409'; g.lineWidth = 3.0; g.stroke();
+
+    if (!isBack && !isRear34) {
+      const fx = isProfile ? dirSign * 16 : isFront34 ? dirSign * 9 : 0;
+      const fy = pitch * 5;
+
+      // 3. Hinged Serrated Pincer Mandibles & Bio-Acid Spinneret Maw
+      const openMand = stateIdx >= 2;
+      const spread = stateIdx === 3 ? 11 : stateIdx === 2 ? 7.5 : 1.5;
+      const my = fy + 16;
+
+      if (openMand) {
+        // Glowing chartreuse-green bio-acid oral cavity & dripping acid droplet
+        g.fillStyle = '#1f2e08'; g.strokeStyle = '#090409'; g.lineWidth = 1.8;
+        g.beginPath(); g.ellipse(fx, my + 4, isProfile ? 7 : 11, 7.5, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#c8e628';
+        g.beginPath(); g.arc(fx, my + 3, 4.2, 0, Math.PI * 2); g.fill();
+        if (stateIdx === 3) {
+          g.fillStyle = '#d8ff38'; g.strokeStyle = '#090409'; g.lineWidth = 1.2;
+          g.beginPath();
+          g.moveTo(fx, my + 10);
+          g.quadraticCurveTo(fx + 3, my + 16, fx, my + 18);
+          g.quadraticCurveTo(fx - 3, my + 16, fx, my + 10);
+          g.closePath(); g.fill(); g.stroke();
+        }
+      }
+
+      // Left & Right Chitinous Serrated Pincer Mandibles + Sensory Maxillary Palps
+      for (const s of [-1, 1]) {
+        if (isProfile && s !== dirSign) continue;
+        const mx0 = fx + s * (11 + spread * 0.45);
+        g.save();
+        g.translate(mx0, my);
+        g.rotate(-s * (openMand ? 0.42 : 0.06));
+        const mGrad = g.createLinearGradient(-6, -4, 6, 16);
+        mGrad.addColorStop(0, '#5e3a5a');
+        mGrad.addColorStop(0.5, '#2b1629');
+        mGrad.addColorStop(1, '#120811');
+        g.fillStyle = mGrad; g.strokeStyle = '#090409'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(-s * 3, -4);
+        g.quadraticCurveTo(s * 8, 4, -s * 8, 16);
+        g.lineTo(-s * 10, 11);
+        // Inner serrated pincer teeth
+        g.lineTo(-s * 4, 8);
+        g.lineTo(-s * 8, 6);
+        g.lineTo(-s * 3, 3);
+        g.closePath();
+        g.fill(); g.stroke();
+        g.restore();
+      }
+      // Sculpted trapezoidal clypeus/labrum upper mouthplate
+      g.fillStyle = '#563452'; g.strokeStyle = '#090409'; g.lineWidth = 2.0;
+      g.beginPath();
+      g.moveTo(fx - (isProfile ? 6 : 11), my - 5);
+      g.lineTo(fx + (isProfile ? 8 : 11), my - 5);
+      g.lineTo(fx + (isProfile ? 6 : 8), my + 2);
+      g.lineTo(fx - (isProfile ? 4 : 8), my + 2);
+      g.closePath();
+      g.fill(); g.stroke();
+
+      // 4. Three Glowing Dorsal Ocelli (Simple Eyes) in Triangle on Forehead Vertex
+      const oCol = stateIdx >= 2 ? '#ffea38' : '#ffb830';
+      for (const [ox0, oy0] of (isProfile ? [[dirSign * 4, -13]] : [[-5, -14], [5, -14], [0, -9.5]])) {
+        g.fillStyle = oCol; g.strokeStyle = '#090409'; g.lineWidth = 1.3;
+        g.beginPath(); g.arc(fx + ox0, fy + oy0, 2.2, 0, Math.PI * 2); g.fill(); g.stroke();
+      }
+
+      // 5. Huge Bulging Multi-Faceted Compound Arthropod Eyes with Hexagonal Ommatidia Grid
+      const drawCompoundEye = (ex, ey, rx, ry, tilt) => {
+        g.save();
+        g.translate(ex, ey);
+        g.rotate(tilt);
+        const eGrad = g.createRadialGradient(-rx * 0.25, -ry * 0.3, 1, 0, 0, Math.max(rx, ry));
+        eGrad.addColorStop(0, stateIdx >= 2 ? '#ff9468' : '#ff8268');
+        eGrad.addColorStop(0.45, stateIdx >= 2 ? '#ff1e2e' : (prof.eyeCol || '#ff5238'));
+        eGrad.addColorStop(1, '#580814');
+        g.fillStyle = eGrad;
+        g.beginPath(); g.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2); g.fill();
+
+        // Clip hexagonal ommatidia facet cross-hatch grid inside compound eye
+        g.save();
+        g.clip();
+        g.strokeStyle = 'rgba(40, 4, 12, 0.38)'; g.lineWidth = 1.1;
+        for (let d = -18; d <= 18; d += 4.2) {
+          g.beginPath();
+          g.moveTo(d - 10, -ry - 2); g.lineTo(d + 10, ry + 2);
+          g.moveTo(d + 10, -ry - 2); g.lineTo(d - 10, ry + 2);
+          g.stroke();
+        }
+        // Dark pseudopupil tracking spot
+        g.fillStyle = 'rgba(18, 2, 6, 0.65)';
+        g.beginPath(); g.ellipse(gazeX * 3, gazeY * 3, rx * 0.32, ry * 0.32, 0, 0, Math.PI * 2); g.fill();
+        // Dual glossy chitin lens highlights
+        g.fillStyle = 'rgba(255, 250, 225, 0.78)';
+        g.beginPath(); g.ellipse(-rx * 0.32, -ry * 0.38, rx * 0.28, ry * 0.18, -0.35, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.arc(rx * 0.22, ry * 0.32, 1.4, 0, Math.PI * 2); g.fill();
+        g.restore();
+
+        g.strokeStyle = '#090409'; g.lineWidth = 2.4;
+        g.beginPath(); g.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2); g.stroke();
+        g.restore();
+      };
+
+      const cEy = fy - 2.5;
+      if (isProfile) {
+        drawCompoundEye(fx + dirSign * 4, cEy, 10.5, 13.0, dirSign * 0.15);
+      } else if (isFront34) {
+        drawCompoundEye(fx - dirSign * 14, cEy, 11.2, 13.2, -dirSign * 0.22);
+        drawCompoundEye(fx + dirSign * 15, cEy, 9.2, 12.2, dirSign * 0.22);
+      } else {
+        drawCompoundEye(-17.5, cEy, 11.0, 13.2, -0.22);
+        drawCompoundEye(17.5, cEy, 11.0, 13.2, 0.22);
+      }
+    }
+    g.restore();
+  } else if (kind === 'snail' || kind === 'snail_hybrid') {
+    // ========================================================================
+    // 16 & 17. GIANT SNAIL & MUTANT SNAIL HYBRID (100% NON-HUMANOID 3D COILED
+    //          SPIRAL SHELL, MUSCULAR MANTLE FOOT, BILOBED GASTROPOD CEPHALON,
+    //          LOWER TACTILE TENTACLES, OMMATOPHORE EYE-STALKS & RADULA MAW)
+    // ========================================================================
+    const isHybrid = kind === 'snail_hybrid';
+    const neckX = cx + sinA * 3;
+    const neckY = 94 + bobY * 0.45;
+
+    // Helper to draw the 3D Coiled Logarithmic Spiral Gastropod Shell
+    const drawSnailShell = (shX, shY, shR, dir) => {
+      g.save();
+      g.translate(shX, shY);
+      const sGrad = g.createRadialGradient(-shR * 0.25, -shR * 0.28, 3, 0, 0, shR);
+      if (isHybrid) {
+        sGrad.addColorStop(0, '#a864dc');
+        sGrad.addColorStop(0.55, '#6e329a');
+        sGrad.addColorStop(1, '#2b0f42');
+      } else {
+        sGrad.addColorStop(0, '#d08e54');
+        sGrad.addColorStop(0.55, '#9a5e32');
+        sGrad.addColorStop(1, '#482610');
+      }
+      g.fillStyle = sGrad; g.strokeStyle = '#0c0806'; g.lineWidth = 3.0;
+      g.beginPath(); g.arc(0, 0, shR, 0, Math.PI * 2); g.fill(); g.stroke();
+
+      // Radial shell growth ribs / mutant bioluminescent veins
+      g.save();
+      g.beginPath(); g.arc(0, 0, shR, 0, Math.PI * 2); g.clip();
+      g.strokeStyle = isHybrid ? 'rgba(126, 255, 154, 0.42)' : 'rgba(62, 30, 12, 0.38)';
+      g.lineWidth = isHybrid ? 2.0 : 1.6;
+      for (let a = 0; a < Math.PI * 2; a += Math.PI / 5) {
+        g.beginPath();
+        g.moveTo(0, 0);
+        g.quadraticCurveTo(Math.cos(a + 0.35) * shR * 0.6, Math.sin(a + 0.35) * shR * 0.6, Math.cos(a) * shR, Math.sin(a) * shR);
+        g.stroke();
+      }
+      g.restore();
+
+      // Logarithmic 3D spiral whorl suture line
+      g.strokeStyle = '#0c0806'; g.lineWidth = 2.6;
+      g.beginPath();
+      for (let t = 0; t <= 16.5; t += 0.25) {
+        const r = (t / 16.5) * (shR * 0.88);
+        const px = Math.cos(t * dir) * r;
+        const py = Math.sin(t * dir) * r;
+        if (t === 0) g.moveTo(px, py); else g.lineTo(px, py);
+      }
+      g.stroke();
+      if (isHybrid) {
+        // Glowing neon bio-spiral accent on hybrid shell
+        g.strokeStyle = '#7eff9a'; g.lineWidth = 1.2;
+        g.stroke();
+      }
+      // Glossy calcium shell specular highlight
+      g.fillStyle = 'rgba(255, 255, 255, 0.32)';
+      g.beginPath(); g.ellipse(-shR * 0.34, -shR * 0.36, shR * 0.32, shR * 0.16, -0.45, 0, Math.PI * 2); g.fill();
+      g.restore();
+    };
+
+    // On Front / Front-3/4 / Profile angles, the huge 3D spiral shell rises BEHIND the gastropod mantle & head!
+    if (!isBack && !isRear34) {
+      const shX = isProfile ? (cx - dirSign * 15) : isFront34 ? (cx - dirSign * 11) : (cx - 10);
+      const shY = isProfile ? 58 : 54;
+      const shR = isProfile ? 29 : 31;
+      drawSnailShell(shX, shY + bobY * 0.5, shR, dirSign);
+    }
+
+    // 1. Glistening Scalloped Muscular Gastropod Mantle & Pedal Foot Bust (replaces human collar)
+    g.beginPath();
+    g.moveTo(neckX - 46, S + 4);
+    g.quadraticCurveTo(neckX - 42, neckY - 2, neckX - 24, neckY - 12);
+    g.quadraticCurveTo(neckX, neckY - 18, neckX + 24, neckY - 12);
+    g.quadraticCurveTo(neckX + 42, neckY - 2, neckX + 46, S + 4);
+    g.closePath();
+    const mGrad = g.createLinearGradient(neckX - 40, neckY - 14, neckX + 40, S);
+    if (isHybrid) {
+      mGrad.addColorStop(0, '#92e2a0');
+      mGrad.addColorStop(0.5, '#4da462');
+      mGrad.addColorStop(1, '#1d4a2b');
+    } else {
+      mGrad.addColorStop(0, '#e6d6a2');
+      mGrad.addColorStop(0.5, '#bca46c');
+      mGrad.addColorStop(1, '#685630');
+    }
+    g.fillStyle = mGrad;
+    g.fill();
+    g.strokeStyle = '#0c100a'; g.lineWidth = 3.0; g.stroke();
+    // Pleated mollusk pedal foot ripples & wet mucus sheen
+    g.strokeStyle = isHybrid ? '#245834' : '#78643a'; g.lineWidth = 1.6;
+    for (let sx = -32; sx <= 32; sx += 10) {
+      g.beginPath();
+      g.moveTo(neckX + sx, neckY + 2);
+      g.quadraticCurveTo(neckX + sx * 1.1, neckY + 14, neckX + sx * 1.15, S + 2);
+      g.stroke();
+    }
+
+    const headX = cx + (isProfile ? dirSign * 9 : sinA * 5);
+    const headY = 66 + pitch * 5 + bobY;
+    g.save();
+    g.translate(headX, headY);
+    g.rotate(roll);
+
+    // 2. Twin Flexible Upper Ommatophore Eye-Stalks (drawn behind/from top of head dome)
+    const stalkLean = stateIdx >= 2 ? 6 : stateIdx === 1 ? 3 : 0;
+    const stalkShrink = stateIdx === 4 ? 7 : 0;
+    const drawOmmatophore = (baseX, tipX, tipY, bulbR, isFar) => {
+      // Flexible muscular eye-stalk column
+      g.strokeStyle = '#0c100a'; g.lineWidth = isFar ? 7.6 : 8.6;
+      g.beginPath();
+      g.moveTo(baseX, -12);
+      g.quadraticCurveTo(baseX + (tipX - baseX) * 0.35, (tipY - 12) * 0.55, tipX, tipY);
+      g.stroke();
+      g.strokeStyle = isHybrid ? (isFar ? '#3a864e' : '#58b46e') : (isFar ? '#9c8854' : '#c4b078');
+      g.lineWidth = isFar ? 4.2 : 5.0;
+      g.stroke();
+
+      // Spherical ommatophore eye bulb at tip
+      g.fillStyle = isHybrid ? '#4da462' : '#d2be86';
+      g.strokeStyle = '#0c100a'; g.lineWidth = 2.2;
+      g.beginPath(); g.arc(tipX, tipY, bulbR + 1.8, 0, Math.PI * 2); g.fill(); g.stroke();
+
+      if (!isBack) {
+        if (winceEyes) {
+          g.strokeStyle = '#0c100a'; g.lineWidth = 2.4;
+          g.beginPath();
+          g.moveTo(tipX - 3.5, tipY - 2.5); g.lineTo(tipX + 2.5, tipY); g.lineTo(tipX - 3.5, tipY + 2.5);
+          g.stroke();
+        } else {
+          // Sclera / Glowing hybrid orb
+          g.fillStyle = isHybrid ? (stateIdx >= 2 ? '#ff6448' : '#8eff9c') : '#fffdf4';
+          g.beginPath(); g.arc(tipX + (isProfile ? dirSign * 1.2 : 0), tipY, bulbR, 0, Math.PI * 2); g.fill(); g.stroke();
+          // Pupil
+          const px = tipX + (isProfile ? dirSign * 2.2 : gazeX * 2.2);
+          const py = tipY + gazeY * 1.8;
+          g.fillStyle = '#0a0e0a';
+          if (isHybrid) {
+            g.beginPath(); g.ellipse(px, py, 1.5, bulbR * 0.78, 0, 0, Math.PI * 2); g.fill();
+          } else {
+            g.beginPath(); g.arc(px, py, stateIdx === 2 ? 2.2 : 2.8, 0, Math.PI * 2); g.fill();
+          }
+          // Specular catchlight
+          g.fillStyle = '#ffffff';
+          g.beginPath(); g.arc(px - 1.2, py - 1.4, 1.2, 0, Math.PI * 2); g.fill();
+          // Angry/suspicious stalk brow fold
+          if (stateIdx >= 1) {
+            g.strokeStyle = '#0c100a'; g.lineWidth = 2.0;
+            g.beginPath();
+            g.moveTo(tipX - bulbR, tipY - bulbR * 0.55);
+            g.lineTo(tipX + bulbR, tipY - bulbR * 0.15);
+            g.stroke();
+          }
+        }
+      }
+    };
+
+    const stY = -36 + stalkShrink + pitch * 3;
+    if (isProfile) {
+      drawOmmatophore(dirSign * 2, dirSign * (11 + stalkLean), stY + 2, 5.2, true);
+      drawOmmatophore(dirSign * 6, dirSign * (17 + stalkLean), stY, 5.8, false);
+    } else {
+      drawOmmatophore(-11, -16 + sinA * 4, stY, 5.8, false);
+      drawOmmatophore(11, 16 + sinA * 4, stY, 5.8, false);
+    }
+
+    // 3. Soft Bilobed Gastropod Cephalic Head Dome (Zero human ears/nose/brows!)
+    const traceSnailHead = () => {
+      g.beginPath();
+      if (isProfile) {
+        g.moveTo(-dirSign * 16, -12);
+        g.quadraticCurveTo(0, -22, dirSign * 16, -12);
+        g.quadraticCurveTo(dirSign * 28, -2, dirSign * 24, 12);
+        g.quadraticCurveTo(dirSign * 12, 22, -dirSign * 14, 18);
+        g.quadraticCurveTo(-dirSign * 22, 6, -dirSign * 16, -12);
+      } else {
+        // Plump pear-shaped bilobed mollusk head
+        g.moveTo(0, -19);
+        g.quadraticCurveTo(18, -19, 23, -4);
+        g.quadraticCurveTo(28, 12, 16, 19);
+        g.quadraticCurveTo(0, 22, -16, 19);
+        g.quadraticCurveTo(-28, 12, -23, -4);
+        g.quadraticCurveTo(-18, -19, 0, -19);
+      }
+      g.closePath();
+    };
+
+    traceSnailHead();
+    const sHdGrad = g.createRadialGradient(-6 + sinA * 5, -8, 3, 0, 2, 28);
+    if (isHybrid) {
+      sHdGrad.addColorStop(0, '#9ef0aa');
+      sHdGrad.addColorStop(0.55, '#58b46e');
+      sHdGrad.addColorStop(1, '#205430');
+    } else {
+      sHdGrad.addColorStop(0, '#eee0b0');
+      sHdGrad.addColorStop(0.55, '#c4b078');
+      sHdGrad.addColorStop(1, '#685834');
+    }
+    g.fillStyle = sHdGrad;
+    g.fill();
+
+    // Wet mucus specular highlight & state rim light
+    g.save();
+    traceSnailHead();
+    g.clip();
+    g.fillStyle = 'rgba(255, 255, 255, 0.36)';
+    g.beginPath(); g.ellipse(-7 + sinA * 5, -10, 10, 4.5, -0.25, 0, Math.PI * 2); g.fill();
+    if (isHybrid) {
+      // Bioluminescent dorsal spots on Snail Hybrid head
+      g.fillStyle = 'rgba(150, 255, 120, 0.45)';
+      g.beginPath(); g.arc(-12, 2, 3.2, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(13, 3, 2.8, 0, Math.PI * 2); g.fill();
+    }
+    g.strokeStyle = rimCol; g.globalAlpha = 0.85; g.lineWidth = 5.2;
+    traceSnailHead(); g.stroke();
+    g.globalAlpha = 1;
+    g.restore();
+
+    traceSnailHead();
+    g.strokeStyle = '#0c100a'; g.lineWidth = 2.8; g.stroke();
+
+    // 4. Lower Sensory Oral Tentacles & Rasping Radula Maw (Front / 3/4 / Profile)
+    if (!isBack && !isRear34) {
+      const fx = isProfile ? dirSign * 14 : isFront34 ? dirSign * 8 : 0;
+      const fy = pitch * 4 + 6;
+
+      // Twin Lower Tactile Sensory Tentacles drooping from lower cheeks
+      for (const s of [-1, 1]) {
+        if (isProfile && s !== dirSign) continue;
+        const tx0 = fx + s * (isProfile ? 6 : 16);
+        const ty0 = fy + 4;
+        g.strokeStyle = '#0c100a'; g.lineWidth = 5.6;
+        g.beginPath();
+        g.moveTo(tx0, ty0);
+        g.quadraticCurveTo(tx0 + s * 9, ty0 + 4, tx0 + s * 12, ty0 + 11);
+        g.stroke();
+        g.strokeStyle = isHybrid ? '#74d488' : '#d8c48c'; g.lineWidth = 2.8;
+        g.stroke();
+      }
+
+      // Expressive Gastropod Radula Maw
+      if (stateIdx >= 2) {
+        // Everting circular rasping radula maw with ring of curved chitinous teeth!
+        const mr = stateIdx === 3 ? (isHybrid ? 9.5 : 7.8) : (isHybrid ? 7.8 : 6.4);
+        g.fillStyle = isHybrid ? '#2a0c24' : '#3a1a14';
+        g.strokeStyle = '#0c100a'; g.lineWidth = 2.2;
+        g.beginPath(); g.arc(fx, fy + 4, mr, 0, Math.PI * 2); g.fill(); g.stroke();
+        // Ring of rasping radula denticles
+        g.fillStyle = isHybrid ? '#e4ff98' : '#f6eed8';
+        g.strokeStyle = '#0c100a'; g.lineWidth = 1.2;
+        const teethCount = isHybrid ? 8 : 6;
+        for (let k = 0; k < teethCount; k++) {
+          const a = (k / teethCount) * Math.PI * 2;
+          const bx = fx + Math.cos(a) * (mr - 1.2);
+          const by = (fy + 4) + Math.sin(a) * (mr - 1.2);
+          const tx = fx + Math.cos(a) * (mr * 0.36);
+          const ty = (fy + 4) + Math.sin(a) * (mr * 0.36);
+          g.beginPath();
+          g.moveTo(bx - Math.sin(a) * 1.8, by + Math.cos(a) * 1.8);
+          g.lineTo(tx, ty);
+          g.lineTo(bx + Math.sin(a) * 1.8, by - Math.cos(a) * 1.8);
+          g.closePath();
+          g.fill(); g.stroke();
+        }
+        if (isHybrid && stateIdx === 3) {
+          // Glowing radioactive bio-slime drip
+          g.fillStyle = '#b8ff38'; g.strokeStyle = '#0c100a'; g.lineWidth = 1.2;
+          g.beginPath();
+          g.moveTo(fx, fy + 4 + mr);
+          g.quadraticCurveTo(fx + 3, fy + 10 + mr, fx, fy + 12 + mr);
+          g.quadraticCurveTo(fx - 3, fy + 10 + mr, fx, fy + 4 + mr);
+          g.closePath(); g.fill(); g.stroke();
+        }
+      } else {
+        // Calm pleated T-shaped mollusk mouth (+ nibbling green leaf in UNAWARE V2)
+        g.strokeStyle = '#282012'; g.lineWidth = 2.2;
+        g.beginPath();
+        g.moveTo(fx - 5.5, fy + 2); g.quadraticCurveTo(fx, fy + 5, fx + 5.5, fy + 2);
+        g.moveTo(fx, fy + 3.5); g.lineTo(fx, fy + 8.5);
+        g.stroke();
+        if (!isHybrid && stateIdx === 0 && variantIdx === 1) {
+          // Nibbling fresh green leaf blade
+          g.fillStyle = '#52b848'; g.strokeStyle = '#0c100a'; g.lineWidth = 1.5;
+          g.beginPath();
+          g.moveTo(fx, fy + 5);
+          g.quadraticCurveTo(fx + 12, fy + 3, fx + 15, fy + 11);
+          g.quadraticCurveTo(fx + 6, fy + 13, fx, fy + 5);
+          g.closePath(); g.fill(); g.stroke();
+        }
+      }
+    }
+
+    // On Rear-3/4 and 180° Back views, the massive 3D Coiled Shell sits IN FRONT of the head/mantle!
+    if (isBack || isRear34) {
+      const shX = isBack ? 0 : -dirSign * 4;
+      drawSnailShell(shX, -4, 30, -dirSign);
+    }
+    g.restore();
   }
 
   // Impact flash on HURT
@@ -78246,8 +81650,8 @@ function paintHudEnemyHeadFrame(g, ox, oy, stateIdx, variantIdx, angleIdx, profi
     g.beginPath(); g.moveTo(8, y); g.lineTo(S - 8, y); g.stroke();
   }
 
-  // Dedicated 100% Non-Humanoid 3D Animal Head Renderer (Passes 1–3: horse, cow, grizzly_bear, gray_wolf, mountain_lion, moose, bighorn_sheep, elk, wolverine)
-  if (prof.head === 'horse' || prof.head === 'cow' || prof.head === 'grizzly_bear' || prof.head === 'gray_wolf' || prof.head === 'mountain_lion' || prof.head === 'moose' || prof.head === 'bighorn_sheep' || prof.head === 'elk' || prof.head === 'wolverine') {
+  // Dedicated 100% Non-Humanoid 3D Animal Head Renderer (All 13 Animals & Forest Wildlife: horse, cow, grizzly_bear, gray_wolf, mountain_lion, moose, bighorn_sheep, elk, wolverine, bald_eagle, rattlesnake, raccoon, beaver)
+  if (prof.head === 'horse' || prof.head === 'cow' || prof.head === 'grizzly_bear' || prof.head === 'gray_wolf' || prof.head === 'mountain_lion' || prof.head === 'moose' || prof.head === 'bighorn_sheep' || prof.head === 'elk' || prof.head === 'wolverine' || prof.head === 'bald_eagle' || prof.head === 'rattlesnake' || prof.head === 'raccoon' || prof.head === 'beaver' || prof.head === 'alien_gator' || prof.head === 'bug' || prof.head === 'snail' || prof.head === 'snail_hybrid') {
     paintHudAnimalHead3D(g, S, cx, cy, medR, stateIdx, variantIdx, angleIdx, sinA, dirSign, isBack, isRear34, isProfile, isFront34, pitch, roll, bobY, lidTopL, lidTopR, browTiltL, browTiltR, browY, gazeX, gazeY, winceEyes, enemySweat, rimCol, flashAmt, prof);
     return;
   }
@@ -80681,8 +84085,12 @@ function drawHudEnemyEdgePopup(ctx) {
 function initHudHeadWidget() {
   if (!_hudHead.initialized) {
     _hudHead.initialized = true;
-    // 1. Build offscreen-cached pseudo-3D cel-shaded player fallback sheet immediately
-    const fallback = buildHudHeadFallbackSheet();
+    // 1. Build offscreen-cached pseudo-3D cel-shaded player sheet lazily per equipped suit
+    const initSuit = getActivePlayerHudSuit();
+    const fallback = buildHudHeadFallbackSheet(initSuit);
+    _hudHead.suitSheets = _hudHead.suitSheets || {};
+    _hudHead.suitSheets[initSuit] = fallback;
+    _hudHead.activeSuit = initSuit;
     _hudHead.fallbackCanvas = fallback;
     _hudHead.sheet = fallback;
     _hudHead.usingExternal = false;
@@ -80927,8 +84335,30 @@ function resolveHudHeadState(h, ms, stealthActive, inCover, stance, light, ghost
   return HUD_HEAD_STATE.IDLE;
 }
 
+function syncHudHeadSuitSheet() {
+  if (!_hudHead.initialized || _hudHead.usingExternal) return;
+  const suit = getActivePlayerHudSuit();
+  const hKey = (typeof hudHeadHairKey === 'function' && typeof getPlayerHairInfo === 'function')
+    ? hudHeadHairKey(getPlayerHairInfo()) : '';
+  const cacheKey = suit + '|' + hKey;
+  if (cacheKey === _hudHead.activeSuit && _hudHead.sheet) return;
+  if (typeof _hudHeadHair === 'object' && _hudHeadHair) _hudHeadHair.paint = null;
+  _hudHead.suitSheets = _hudHead.suitSheets || {};
+  let sheet = _hudHead.suitSheets[cacheKey];
+  if (!sheet) {
+    sheet = buildHudHeadFallbackSheet(suit);
+    if (sheet) _hudHead.suitSheets[cacheKey] = sheet;
+  }
+  if (sheet) {
+    _hudHead.activeSuit = cacheKey;
+    _hudHead.fallbackCanvas = sheet;
+    _hudHead.sheet = sheet;
+  }
+}
+
 function updateHudHeadAnimation(ms, targetState) {
   if (!_hudHead.initialized) initHudHeadWidget();
+  syncHudHeadSuitSheet();
 
   if (targetState !== _hudHead.state) {
     _hudHead.state = targetState;
@@ -87570,10 +91000,12 @@ function player3DPose(actor, options = {}) {
         c.isMoving&&!aiming?Math.sin(cycle)*gait.twist*motion:0;
       const turnCascade=c.isPlayer&&!stance&&c._playerTurnCascade&&Number.isFinite(c._playerTurnCascade.torsoAngle)?c._playerTurnCascade:null;
       const headHeading=turnCascade?turnCascade.headAngle:heading;
-      const torsoHeading=(turnCascade?turnCascade.torsoAngle:heading)+twist;
-      const hipHeading=stance?heading+(stance.hipYaw||0):turnCascade?turnCascade.hipAngle:lower?lower.angle:safe(()=>entityMoveHeading(c),Number(c.moveAngle)||angle);
+      const swapBladeYaw=c.isPlayer&&!stance&&!c.dead&&!c.isCorpse&&!c.mounted&&typeof TorusSwapFX==='object'&&TorusSwapFX&&typeof TorusSwapFX.torsoYawOffset==='function'?TorusSwapFX.torsoYawOffset(c):0;
+      const torsoHeading=(turnCascade?turnCascade.torsoAngle:heading)+twist+swapBladeYaw;
       const standCycle=turnCascade&&Number.isFinite(turnCascade.stridePhase)?turnCascade.stridePhase:cycle;
       const standMotion=turnCascade&&Number.isFinite(turnCascade.strideMotion)?turnCascade.strideMotion:motion;
+      const swapHipYaw=c.isPlayer&&!stance&&!c.dead&&!c.isCorpse&&!c.mounted&&typeof TorusSwapFX==='object'&&TorusSwapFX&&typeof TorusSwapFX.hipYawOffset==='function'?TorusSwapFX.hipYawOffset(c,standMotion):0;
+      const hipHeading=(stance?heading+(stance.hipYaw||0):turnCascade?turnCascade.hipAngle:lower?lower.angle:safe(()=>entityMoveHeading(c),Number(c.moveAngle)||angle))+swapHipYaw;
       const dive=safe(()=>proneDiveLift(c),0),
         hoverLift=isAerial?(7+Math.sin(frame*.1+c.x*.02)*2.5):isOccultMage?(2.5+Math.sin(frame*.08+(c.occultHoverPhase||0))*1.5):0,
         air=(c.mounted?4:0)+Number(c.jetpackHeight||0)+hoverLift;
@@ -87920,18 +91352,25 @@ function player3DPose(actor, options = {}) {
     }
   }
   if(!p||!p.head||!p.chest||!p.pelvis)return null;
+  if(c.isPlayer&&!stance&&!options.pose&&!c.dead&&!c.isCorpse&&!c.mounted&&typeof TorusSwapFX==='object'&&TorusSwapFX){const _swapNight=(typeof _glFxTerms==='object'&&_glFxTerms&&Number(_glFxTerms.night)>0.65)||(typeof dayTime==='number'&&Math.sin(dayTime)<=0.02);if(typeof TorusSwapFX.applyLeftHandPose==='function')TorusSwapFX.applyLeftHandPose(c,p,M,R,rotatePoint,add,mix,angle,_swapNight);if(typeof TorusSwapFX.applyStandingStancePose==='function')TorusSwapFX.applyStandingStancePose(c,p,M,R,rotatePoint,add,mix,p.hipHeading,motion);}
   if(streetAction && streetAction.amount>0 && !options.pose && p.arms[1]) {
     const arm=p.arms[1], heading=p.chestHeading;
     const wrist=rotate(sub(arm.fist,p.chest),-heading);
-    // Preserve the native hand target in the chest plane, and lift the wrist
-    // to the cheek or mouth over the same reach/use/lower interval.
     const target=cityStreetActionHand(streetAction,wrist.x,wrist.y);
     const t=clamp(streetAction.amount), raise=t*t*(3-2*t);
-    const useHeight=p.head.z-(streetAction.kind==='PHONE'?0:2);
+    const isHold=streetAction.kind==='PHONE_HOLD', isText=streetAction.kind==='PHONE_TEXT';
+    const useHeight=isText?(p.chest.z+5.0):isHold?(p.chest.z+5.6):(p.head.z-(streetAction.kind==='PHONE'?0:2));
     const hand=add(p.chest,rotatePoint(target.x,target.y,wrist.z+(useHeight-arm.fist.z)*raise,heading));
-    const pole=add(p.chest,rotatePoint(-4,bh*.65,-3,heading));
+    const pole=add(p.chest,rotatePoint(isHold||isText?2:-4,bh*.65,-3,heading));
     arm.elbow=mix(arm.elbow,M.elbow(arm.shoulder,hand,R.upper,R.fore,pole),raise);
     arm.fist=hand;
+    if(isText && p.arms[0]) {
+      const lArm=p.arms[0];
+      const lTarget=add(p.chest,rotatePoint(target.x,-target.y,useHeight-p.chest.z,heading));
+      const lPole=add(p.chest,rotatePoint(2,-bh*.65,-3,heading));
+      lArm.fist=mix(lArm.fist,lTarget,raise);
+      lArm.elbow=mix(lArm.elbow,M.elbow(lArm.shoulder,lArm.fist,R.upper,R.fore,lPole),raise);
+    }
   }
   const widthScale=Number(options.widthScale)>0?Number(options.widthScale):1;
   const parts=[],sockets={head:point(p.head.x,p.head.y,p.head.z),chest:point(p.chest.x,p.chest.y,p.chest.z),pelvis:point(p.pelvis.x,p.pelvis.y,p.pelvis.z)};
@@ -88418,6 +91857,10 @@ function player3DPose(actor, options = {}) {
       addPart('jetpack',[87,94,104],M.matrix(packCenter,packAxes.x,packAxes.y,packAxes.z,
         packScale,packScale,packScale),'jetpack');
       sockets.jetpackMount=mount;sockets.jetpackCenter=packCenter;
+      sockets.jetpackLeftCylTop=add(add(packCenter,mul(packAxes.y,-0.34*packScale)),mul(packAxes.z,0.16*packScale));
+      sockets.jetpackLeftCylBottom=add(add(packCenter,mul(packAxes.y,-0.34*packScale)),mul(packAxes.z,-0.24*packScale));
+      sockets.jetpackRightCylTop=add(add(packCenter,mul(packAxes.y,0.34*packScale)),mul(packAxes.z,0.16*packScale));
+      sockets.jetpackRightCylBottom=add(add(packCenter,mul(packAxes.y,0.34*packScale)),mul(packAxes.z,-0.24*packScale));
       p={...p,jetpack:{center:packCenter,mount,backNormal,spine:packAxes.z,roll:packRoll,scale:packScale}};
     }
     if(c.isPlayer&&typeof Player3DRefinement==='object'&&Player3DRefinement&&typeof Player3DRefinement.appendPlayerDetailParts==='function') {
@@ -88446,7 +91889,7 @@ function player3DPose(actor, options = {}) {
     if(typeof WEAPONS==='undefined')return String(c.currentWeapon&&c.currentWeapon.name||'PISTOL').toLowerCase();
     for(const key of Object.keys(WEAPONS))if(WEAPONS[key]===c.currentWeapon)return key.toLowerCase();return 'pistol';
   },'pistol');
-  const weaponNames={assault_rifle:'rifle',rocket_launcher:'rocket',dual_smg:'smg',machine_gun:'smg',dual_smgs:'smg'};
+  const weaponNames={assault_rifle:'rifle',rocket_launcher:'rocket',dual_smg:'smg',machine_gun:'smg',dual_smgs:'smg',drum_auto_pistol:'drum_auto_pistol',stock_auto_pistol:'stock_auto_pistol',micro_draco:'micro_draco'};
   const molotov=!c.isPlayer&&c.eType==='MOLOTOV';
   if(molotov&&options.weapon!==false&&!options.skeleton&&kind!=='BOXING'&&kind!=='STUN'&&c.meleeTimer<=0) {
     // Native bottle body is (16,7)-(24,23), with its wick at (20,5).
@@ -88474,25 +91917,39 @@ function player3DPose(actor, options = {}) {
       // string. Firearms keep the strong-side grip as their rigid anchor.
       const hand=name==='bow'&&sockets.leftHand?sockets.leftHand:record.hand,heading=Number.isFinite(record.heading)?record.heading:angle,el=Number(record.elevation)||0;
       const grip=(meshes&&meshes[name]&&meshes[name].grip)||[-.28,0,0],muzzleLocal=(meshes&&meshes[name]&&meshes[name].muzzle)||[.5,0,0],span=Math.max(.01,muzzleLocal[0]-grip[0]);
-      let length=record.length||(['rifle','shotgun','coach_gun','particle_beam'].includes(name)?49:name==='rocket'?57:name==='bow'?40:name==='revolver'?32:name==='taser'?22:24);
+      let length=record.length||(['rifle','shotgun','coach_gun','particle_beam'].includes(name)?49:name==='rocket'?57:name==='bow'?40:name==='micro_draco'?36:name==='stock_auto_pistol'?34:name==='revolver'?32:name==='drum_auto_pistol'?28:name==='taser'?22:24);
       let axis=rotatePoint(Math.cos(el),0,Math.sin(el),heading);
       if(!muzzle||p.reworkedProne)muzzle=add(hand,mul(axis,length*span));
       else {
         const dx=muzzle.x-hand.x,dy=muzzle.y-hand.y,d=Math.hypot(dx,dy),z=Math.sin(el)*length*span;
-        axis=M.norm(point(dx,dy,z));length=Math.max(1,Math.hypot(d,z)/span);muzzle.z=hand.z+z;
+        axis=M.norm(point(dx,dy,z));
+        const customLen=(name==='micro_draco'?36:name==='stock_auto_pistol'?34:name==='drum_auto_pistol'?28:0);
+        length=customLen||Math.max(1,Math.hypot(d,z)/span);muzzle=add(hand,mul(axis,length*span));
       }
       let side=M.norm(M.cross(point(0,0,1),axis));if(Math.hypot(side.x,side.y,side.z)<.01)side=rotatePoint(0,1,0,heading);
       const upAxis=M.norm(M.cross(axis,side));
-      const center=sub(hand,add(mul(axis,grip[0]*length),add(mul(side,grip[1]*length),mul(upAxis,grip[2]*length))));
+      const swapDrawProg=c.isPlayer&&!options.pose&&typeof TorusSwapFX==='object'&&TorusSwapFX&&typeof TorusSwapFX.weaponDrawProgress==='function'?TorusSwapFX.weaponDrawProgress(c):1;
       const sourceMaterial=meshes&&meshes[name]&&meshes[name].material;
       const sourceColor=typeof PLAYER3D_ASSET!=='undefined'&&PLAYER3D_ASSET.palette&&PLAYER3D_ASSET.palette[sourceMaterial];
       const weaponColor=name==='taser'?[235,200,32]:sourceColor?sourceColor.slice(0,3).map(x=>x*255):sourceMaterial==='wood'?palette.wood:palette.steel;
-      const weaponMatrix=M.matrix(center,axis,side,upAxis,length,length,length);
-      addPart(name,weaponColor,weaponMatrix,tag);
+      const lenDraw=length*swapDrawProg;
+      const crossDraw=length*(0.35+0.65*Math.min(1,swapDrawProg*1.6));
+      const center=sub(hand,add(mul(axis,grip[0]*lenDraw),add(mul(side,grip[1]*crossDraw),mul(upAxis,grip[2]*crossDraw))));
+      const weaponMatrix=M.matrix(center,axis,side,upAxis,lenDraw,crossDraw,crossDraw);
+      if(swapDrawProg>0.01){
+        addPart(name,weaponColor,weaponMatrix,tag);
+        if(name==='drum_auto_pistol'){
+          parts[parts.length-1].materials={armor:[0.16,0.17,0.20],sole:[0.10,0.11,0.13],metal:[0.62,0.65,0.70],trim:[0.80,0.16,0.18]};
+        } else if(name==='stock_auto_pistol'){
+          parts[parts.length-1].materials={armor:[0.18,0.20,0.23],sole:[0.11,0.12,0.14],metal:[0.54,0.58,0.64],trim:[0.58,0.44,0.24]};
+        } else if(name==='micro_draco'){
+          parts[parts.length-1].materials={armor:[0.16,0.17,0.19],metal:[0.38,0.41,0.45],holster:[0.60,0.34,0.15],boots:[0.70,0.37,0.16],trim:[0.24,0.25,0.28]};
+        }
+      }
       // The front hand supports a long gun from below. Keep the original
       // authored XY grip and lower only its real depth; draw order cannot
       // enforce this when the meshes share a depth buffer.
-      if(!record.index&&!action&&['rifle','shotgun','particle_beam','rocket','coach_gun'].includes(name)&&
+      if(swapDrawProg>=0.99&&!record.index&&!action&&['rifle','shotgun','particle_beam','rocket','coach_gun'].includes(name)&&
           safe(()=>weaponHands(c.currentWeapon)===2,false)&&meshes&&meshes[name]){
         const support=arms.find(a=>a.side===-1)||arms[0],palm=parts.find(part=>part.part==='hand_left');
         if(support&&palm&&meshes[palm.mesh]){

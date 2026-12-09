@@ -99,7 +99,8 @@ test('the asset carries attribution, the five landmarks, its grid and a clear ar
 test('level 1 starts in front of the Rialto with no Stick City block in the district', () => {
   const { r } = level1();
   assert.equal(r(`cityDistrictOn()`), true);
-  assert.deepEqual(JSON.parse(r(`JSON.stringify([Math.round(player.x), Math.round(player.y)])`)), [A.spawn.x, A.spawn.y]);
+  const sp = JSON.parse(r(`JSON.stringify(CityDistrict.spawn())`));
+  assert.deepEqual(JSON.parse(r(`JSON.stringify([Math.round(player.x), Math.round(player.y)])`)), [Math.round(sp.x), Math.round(sp.y)]);
   const b = A.bounds;
   assert.equal(r(`buildings.filter(o => (o.isGovFortress || o.isGiantBarrier || o.isBlockBuilding || o.isTower) &&
     o.x > ${b[0]} && o.x < ${b[2]} && o.y > ${b[1]} && o.y < ${b[3]}).length`), 0);
@@ -281,12 +282,13 @@ test("the main menu's JOLIET (DEBUG) chip lands at the Rialto, and a plain start
   const m = JSON.parse(r(`JSON.stringify(controllerMainLayout())`));
   assert.ok(m.chip.x + m.chip.w < m.joliet.x && m.joliet.y + m.joliet.h < m.y, JSON.stringify(m));
   assert.equal(r(`controllerMainScreen().buttons.some(b => b.id === 'JOLIET')`), true);
-  assert.equal(r(`cityDistrictMenuLabel()`), 'JOLIET (DEBUG)');
+  assert.equal(r(`cityDistrictMenuLabel()`), 'STEELSTON (DEBUG)');
   r(`controllerClick(${m.joliet.x + m.joliet.w / 2}, ${m.joliet.y + m.joliet.h / 2}); 'ok'`);
   for (let i = 0; i < 100 && r(`!started`); i++) await new Promise((res) => setTimeout(res, 20));
   assert.equal(fetched, 1);
   assert.equal(r(`started && cityDistrictOn() && isStoryMode && !inStoryIntro && !isHardMode`), true);
-  assert.deepEqual(JSON.parse(r(`JSON.stringify([Math.round(player.x), Math.round(player.y)])`)), [A.spawn.x, A.spawn.y]);
+  const sp2 = JSON.parse(r(`JSON.stringify(CityDistrict.spawn())`));
+  assert.deepEqual(JSON.parse(r(`JSON.stringify([Math.round(player.x), Math.round(player.y)])`)), [Math.round(sp2.x), Math.round(sp2.y)]);
   // Back on the menu, STORY MODE builds Stick City again.
   r(`started = false; pendingLevel = 1; pendingStoryMode = true; pendingDebugStory = true; beginSelectedRun(); 'ok'`);
   assert.equal(r(`cityDistrictOn()`), false);
