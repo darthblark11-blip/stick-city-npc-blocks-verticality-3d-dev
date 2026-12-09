@@ -167,6 +167,10 @@ const HEROES = [
   { id: 'union_station', re: /joliet union station/i, style: 'historic_brick', feature: 'clocktower', minStoreys: 3, accent: [170, 128, 84] },
 ];
 const HERO_IDS = ['rialto', 'harrahs', 'duly_field', 'joliet_central', 'henry_mansion', 'union_station'];
+// Joliet's Gothic limestone landmarks, by name: battlements round the roof,
+// lancets in the stone (the 1903 library, Central High, the old Ottawa Street
+// church that holds the historical museum).
+const GOTHIC = /^joliet public libr?a?ry|^joliet central high|historical society museum/i;
 // Landmark set pieces drawn in place of a mapped building, by its OSM id. The
 // map has Bicentennial Park's band shell as a plain building.
 const SET_PIECES = { w539682204: 'bandshell' };
@@ -1204,6 +1208,7 @@ async function main() {
     if (b.shape) { o.ft = b.shape; if (b.shape === 'steeple' && b.front >= 0) o.fe = b.front; }
     if (b.pumps) o.pp = 1;
     if (b.pole) o.pl = 1;
+    if (GOTHIC.test(b.name)) o.gt = 1;
     if (b.hero) {
       o.isHero = true; o.hero = b.hero.id;
       // A landmark of several buildings carries its feature on the biggest.

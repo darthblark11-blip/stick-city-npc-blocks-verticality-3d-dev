@@ -209,6 +209,8 @@ const CityDistrict = (() => {
     sh.storefront = DETAIL && (style === 'downtown_midrise' || style === 'historic_brick' || style === 'casino_hotel') && (d.lv || 1) >= 2;
     if (sh.storefront) sh.awning = sh.biz ? sh.biz.a : AWNINGS[Math.floor(hash(i, 31) * AWNINGS.length)];
     if (sh.biz && d.pl && !sh.isHero) sh.pole = poleOf(sh);
+    // A Gothic landmark: limestone, lancets, battlements round its roof.
+    if (d.gt) { sh.gothic = true; sh.wall = vivid(LIMESTONE[Math.floor(hash(i, 52) * LIMESTONE.length)], 1.15); }
     if (d.ft === 'steeple') {
       sh.steeple = steepleOf(sh);
       // A church: Joliet limestone, three in four, under steep slate roofs
@@ -2225,8 +2227,10 @@ const CityDistrict = (() => {
   // water -- pavers and an iron railing on the wall here; its lanterns and
   // benches are ordinary lamp and bench props.
   let pieces = null, gsQ = null;
-  const WALK_W = 4.5 * UK;
+  // Sized in real metres, so set once the asset has said how big one is.
+  let WALK_W = 90, GRATE_DASH = NO_DASH, RAIL_DASH = NO_DASH, MERLONS = NO_DASH;
   function prepPieces() {
+    WALK_W = 4.5 * UK; GRATE_DASH = [.14 * UK, .5 * UK]; RAIL_DASH = [.3 * UK, 1.7 * UK]; MERLONS = [.9 * UK, .8 * UK];
     pieces = [];
     for (const q of A.pieces || []) {
       const fx = Math.cos(q[3]), fy = Math.sin(q[3]), hd = q[4], hw = q[5];
@@ -2532,7 +2536,6 @@ const CityDistrict = (() => {
   }
   // A movable span on its deck: a bascule's leaves of steel grating meeting
   // at a joint in the middle; a lift's span between its two trusses.
-  const GRATE_DASH = [.14 * UK, .5 * UK];
   function drawMovableDeck(ctx, d) {
     if (!d.mv || !d.p || d.p.length < 4) return;
     const p = d.p, n = p.length, ax = p[0], ay = p[1], bx = p[n - 2], by = p[n - 1], L = Math.hypot(bx - ax, by - ay);
@@ -2606,7 +2609,6 @@ const CityDistrict = (() => {
   // The riverwalks: a kerb, pavers the width of the walk on the land side of
   // the wall, and on the wall an iron railing -- its shadow, the rail, a post
   // every 2 m.
-  const RAIL_DASH = [.3 * UK, 1.7 * UK];
   function drawWalks(ctx, list, n, paver) {
     if (!n) return;
     ctx.save();
@@ -2756,8 +2758,9 @@ const CityDistrict = (() => {
     // table only when one is new.
     let pat = b.pats[band];
     if (pat !== undefined) return pat;
-    const stone = !b.deck && !b.glass && (b.style === 'civic_campus' || !!b.steeple);
-    const key = b.wallStyle[band] + (b.glass ? 'g' : '') + (b.night ? 'n' : '') + b.style[0] + (b.deck ? 'd' : '') + (stone ? 'm' : '') + (b.steeple ? 'L' : '');
+    const stone = !b.deck && !b.glass && (b.style === 'civic_campus' || !!b.steeple || !!b.gothic);
+    const key = b.wallStyle[band] + (b.glass ? 'g' : '') + (b.night ? 'n' : '') + b.style[0] + (b.deck ? 'd' : '') + (stone ? 'm' : '') +
+      (b.steeple ? 'L' : b.gothic ? 'G' : '');
     pat = tiles.get(key);
     if (pat !== undefined) { b.pats[band] = pat; return pat; }
     pat = null;
@@ -2778,7 +2781,7 @@ const CityDistrict = (() => {
         } else if (b.style === 'industrial') {
           q.fillStyle = frame; q.fillRect(0, 2, TILE, 4); q.fillStyle = winStyle; q.fillRect(1, 3, TILE - 2, 2);
           q.fillStyle = 'rgba(0,0,0,.10)'; for (let x = 0; x < TILE; x += 3) q.fillRect(x, 6, 1, TILE - 6);
-        } else if (b.steeple && !b.glass) {
+        } else if ((b.steeple || b.gothic) && !b.glass) {
           // A church's bay: coursed limestone and a lancet -- a tall window
           // pointed at the top -- of stained glass in a stone frame, glowing
           // warm from inside after dark.
@@ -2794,7 +2797,9 @@ const CityDistrict = (() => {
           };
           arch(0); q.fillStyle = frame; q.fill();
           arch(1); q.save(); q.clip();
-          const glassCols = b.night ? ['rgb(255,206,120)', 'rgb(255,170,96)', 'rgb(255,226,150)'] : ['rgb(52,78,150)', 'rgb(150,44,52)', 'rgb(196,156,62)'];
+          // A church's glass is stained; a Gothic library's or school's clear.
+          const glassCols = b.night ? ['rgb(255,206,120)', 'rgb(255,170,96)', 'rgb(255,226,150)'] : b.steeple ?
+            ['rgb(52,78,150)', 'rgb(150,44,52)', 'rgb(196,156,62)'] : ['rgb(92,126,146)', 'rgb(108,142,160)', 'rgb(82,114,132)'];
           for (let x = 5, k = 0; x < 11; x += 2, k++) { q.fillStyle = glassCols[(k + band) % 3]; q.fillRect(x, 0, 2, TILE); }
           q.fillStyle = 'rgba(255,255,255,.18)'; q.fillRect(5, 0, 6, 1.5);
           q.restore();
@@ -2985,6 +2990,17 @@ const CityDistrict = (() => {
     const t = b.top;
     if (edge) { ctx.lineJoin = 'bevel'; ctx.lineWidth = 1.3; ctx.strokeStyle = 'rgba(26,22,38,.78)'; ctx.beginPath(); tracePoly(ctx, t); ctx.stroke(); }
     ctx.fillStyle = b.roofStyle; ctx.beginPath(); tracePoly(ctx, t); ctx.fill();
+    if (b.gothic) {
+      // Battlements: the parapet's shadow on the roof, its wall walk, and the
+      // merlons standing up from it.
+      ctx.save();
+      ctx.lineJoin = 'miter'; ctx.lineCap = 'butt';
+      ctx.strokeStyle = 'rgba(40,34,28,.42)'; ctx.lineWidth = 1.6 * UK; ctx.stroke();
+      ctx.strokeStyle = b.wallStyle[1]; ctx.lineWidth = 1.1 * UK; ctx.stroke();
+      ctx.setLineDash(MERLONS); ctx.strokeStyle = b.wallStyle[2]; ctx.lineWidth = 1.4 * UK; ctx.stroke();
+      ctx.setLineDash(NO_DASH); ctx.strokeStyle = 'rgba(26,22,38,.6)'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.restore();
+    }
     const D = b.roofDetail;
     if (D) {
       // Membrane seams and skylights, laid at load inside the footprint and

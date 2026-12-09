@@ -369,6 +369,21 @@ test("the river's movable bridges keep a tender's house by each bascule and towe
   assert.equal(r(`CityDistrict.drawGroundLive(viewLeft, viewTop, viewRight, viewBottom)`), true);
 });
 
+test('the Gothic limestone landmarks wear battlements and lancets', () => {
+  const gothic = A.buildings.filter((b) => b.gt).map((b) => b.n);
+  for (const name of ['Joliet Public Libary - Main Branch', 'Joliet Central High School', 'Joliet Area Historical Society Museum'])
+    assert.ok(gothic.includes(name), name);
+  const { r, at } = level1();
+  const lib = A.buildings.find((b) => b.n === 'Joliet Public Libary - Main Branch');
+  at(lib.p[0], lib.p[1] + 300);
+  const got = JSON.parse(r(`(() => { const m = [], rf = []; CityDistrict.collectMasses(m, rf, true);
+    const s = rf.concat(m).find((b) => b.cityShell && b.name === 'Joliet Public Libary - Main Branch');
+    if (!s) return 'null';
+    CityDistrict.draw(s, 1, false); CityDistrict.draw(s, 2, true);
+    return JSON.stringify({ gothic: !!s.gothic, wall: s.wall }); })()`));
+  assert.ok(got && got.gothic, JSON.stringify(got));
+});
+
 test('parked Leon EVs are drawn once a frame, in the depth pass, never again on top of it', () => {
   const files = FILES.slice(0, FILES.indexOf('city-district.js')).concat(['leon-ev.js', 'city-district.js', 'game.js']);
   const h = load({ seed: 5, search: '?city=joliet', files, globals: { __cityAsset: A } });
