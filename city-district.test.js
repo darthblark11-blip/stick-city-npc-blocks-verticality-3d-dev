@@ -208,6 +208,22 @@ test('the paint is laid out from the road network: crosswalks on streets, lines 
   assert.ok(tunnels.length > 0);
 });
 
+test('parked Leon EVs are drawn once a frame, in the depth pass, never again on top of it', () => {
+  const files = FILES.slice(0, FILES.indexOf('city-district.js')).concat(['leon-ev.js', 'city-district.js', 'game.js']);
+  const h = load({ seed: 5, search: '?city=joliet', files, globals: { __cityAsset: A } });
+  h.run(`CityDistrict.load(__cityAsset); player = new Character(0, 0, true, 'PLAYER'); player.isPlayer = true;
+    isStoryMode = true; startAtLevel(1); 'ok'`);
+  assert.equal(h.run(`typeof LeonEV`), 'object');
+  assert.equal(h.run(`depthSortActive()`), true);
+  // The depth pass has run and cleared _depthOn: the cars still need no second pass.
+  assert.equal(h.run(`_depthOn = false; parkedCarsOwnPass()`), false);
+  // Without the EV script, the old flat cars draw in their own pass as before.
+  assert.equal(h.run(`(() => { const L = LeonEV; try { LeonEV = undefined; return parkedCarsOwnPass(); } finally { LeonEV = L; } })()`), true);
+  const src = fs.readFileSync(path.join(__dirname, 'game.js'), 'utf8');
+  assert.match(src, /\n  if \(parkedCarsOwnPass\(\)\) drawParkingCars\(\);\n/);
+  assert.doesNotMatch(src, /!_depthOn && typeof drawParkingCars/);
+});
+
 test('Stick City relief is not under the district, and its towers lean less than Stick City blocks', () => {
   const j = level1();
   // Stick City's downtown ridge and park mounds lie under Joliet's river.

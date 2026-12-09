@@ -820,6 +820,9 @@
     const hasInView = typeof inView === 'function';
     const night = daylight < 0.58;
 
+    // Each shadow is painted once now. The game used to paint them twice (see
+    // drawParkingCars in game.js), and these are the opacities those two
+    // layers added up to (1 - (1 - a)^2), so they look as they always have.
     ctx.save();
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i];
@@ -829,7 +832,7 @@
       const ca = Math.cos(a), sa = Math.sin(a);
 
       // Sun-cast shadow
-      ctx.fillStyle = daylight < 0.45 ? 'rgba(6,8,14,0.38)' : 'rgba(10,12,20,0.30)';
+      ctx.fillStyle = daylight < 0.45 ? 'rgba(6,8,14,0.62)' : 'rgba(10,12,20,0.51)';
       ctx.beginPath();
       const hw = 25, hl = 44;
       const x0 = c.x + sx, y0 = c.y + sy;
@@ -841,7 +844,7 @@
       ctx.fill();
 
       // Tight dark ambient occlusion directly under chassis & tires
-      ctx.fillStyle = 'rgba(6,8,12,0.44)';
+      ctx.fillStyle = 'rgba(6,8,12,0.69)';
       ctx.beginPath();
       const aw = 25.5, al = 44;
       ctx.moveTo(c.x - aw * ca + al * sa, c.y - aw * sa - al * ca);
@@ -858,7 +861,7 @@
         const bx = c.x + fx * 44, by = c.y + fy * 44;
         const beamLen = night ? 230 : 120;
         const beamW = night ? 78 : 48;
-        ctx.fillStyle = night ? 'rgba(225,244,255,0.22)' : 'rgba(235,248,255,0.09)';
+        ctx.fillStyle = night ? 'rgba(225,244,255,0.39)' : 'rgba(235,248,255,0.17)';
         ctx.beginPath();
         ctx.moveTo(bx - rx * 16, by - ry * 16);
         ctx.lineTo(bx + rx * 16, by + ry * 16);

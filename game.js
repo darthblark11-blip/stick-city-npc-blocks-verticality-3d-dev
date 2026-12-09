@@ -9920,6 +9920,12 @@ function buildingProfKind(b) {
 
 
 
+// Whether the parked cars need their own pass after the actors. They stand in
+// the depth pass whenever it runs (drawDepthSorted), as Leon EVs. Ask
+// depthSortActive(), not _depthOn: that pass clears _depthOn on its way out,
+// and testing it drew every car within 1500 units a second time, on top of
+// everything, every frame.
+function parkedCarsOwnPass() { return !depthSortActive() || typeof LeonEV === 'undefined'; }
 function drawParkingCars() {
   if (!activeParkingCars || !activeParkingCars.length) return;
   if (typeof LeonEV !== 'undefined') {
@@ -11730,7 +11736,7 @@ viewBottom = camY + height / zoom + shakePad;
 
   profLap('drawActors+buildings');
   if (BIOME_ACTIVE && currentBiome === 3) drawFrontierDecksOverhead();
-  if (!_depthOn && typeof drawParkingCars === 'function') drawParkingCars();
+  if (parkedCarsOwnPass()) drawParkingCars();
   if(currentLevel===8){drawHQBranchDoors();drawNM0OfficeDoors();}
   if(currentLevel===9){drawUndergroundElevator(undergroundDoorOpenAmount());drawUndergroundGates();}
 
