@@ -6431,7 +6431,8 @@ function drawBuildingShadows() {
              b.x + sdx - spx * 3.2, b.y + sdy - spy * 3.2,
              b.x + sdx + spx * 3.2, b.y + sdy + spy * 3.2);
         ellipse(b.x, b.y, b.w, b.h * 0.8);
-        ellipse(b.x + sdx, b.y + sdy + STREET_LAMP_ARM * 0.7, 16, 12);
+        const _lh = streetLampHead(b, _lampHeadTmp);
+        ellipse(b.x + sdx + _lh[0] * 0.7, b.y + sdy + _lh[1] * 0.7, 16, 12);
     }
     else if (b.isTower) {
         // Four legs and a mast, thrown from the FOOTPRINT along the light. The
@@ -9031,6 +9032,7 @@ function drawBuildings(list, i0, i1) {
                pX * (s * r1 - r1 * 0.34), pY * (s * r1 - r1 * 0.34),
                pX * (s * r1 + r1 * 0.34), pY * (s * r1 + r1 * 0.34));
         }
+        if (b.lampStyle === 1 || Number.isFinite(b.lampAngle)) { drawDistrictLampHead(b); pop(); continue; }
         // Collar, bracket and lantern. The lantern is an oval because what a
         // top-down camera sees of a lamp head is its reflector.
         const aY = STREET_LAMP_ARM;
@@ -58560,6 +58562,43 @@ const STREET_LAMP_RISE = 30;
 // How far south of the column the lantern hangs. sceneEmitters() offsets the
 // source by the same number, so the lamp and its light are the same object.
 const STREET_LAMP_ARM  = 9;
+// Where a lamp's head sits from the top of its post. Stick City's lamps hang
+// it STREET_LAMP_ARM south. The Joliet district's (city-district.js sets
+// lampStyle and lampAngle) differ: a neighbourhood cobra head reaches out over
+// its street, so its pool lands on the road; a downtown post carries twin
+// lanterns on a crossbar over the post itself.
+const STREET_LAMP_REACH = 17, _lampHeadTmp = [0, STREET_LAMP_ARM];
+// A Joliet lamp's head, in the frame drawBuildings() leaves it: the leaned top
+// of the post at 0,0. Downtown, a crossbar across the street's line and two
+// globe lanterns; elsewhere, an arm out over the street and its cobra head.
+function drawDistrictLampHead(b) {
+  const lit = 1 - daylight(), head = streetLampHead(b, _lampHeadTmp);
+  const lens = [150 + 100 * lit, 148 + 96 * lit, 130 + 68 * lit, 200 + 55 * lit];
+  if (b.lampStyle === 1) {
+    const a = Number.isFinite(b.lampAngle) ? b.lampAngle : 0, cx = -Math.sin(a) * 7, cy = Math.cos(a) * 7;
+    stroke(36, 38, 42); strokeWeight(2.4); line(-cx, -cy, cx, cy); noStroke();
+    fill(52, 56, 62); ellipse(0, 0, 7, 7);
+    for (let k = -1; k <= 1; k += 2) {
+      fill(24, 26, 30); ellipse(cx * k, cy * k, 10, 10);
+      fill(lens[0], lens[1], lens[2], lens[3]); ellipse(cx * k - LIGHT_DX * .6, cy * k - LIGHT_DY * .6, 6.4, 6.4);
+    }
+    return;
+  }
+  const hx = head[0], hy = head[1];
+  stroke(52, 56, 62); strokeWeight(3.4); line(0, 0, hx * .86, hy * .86); noStroke();
+  fill(74, 78, 86); ellipse(0, 0, 8, 8);
+  push(); translate(hx, hy); rotate(Math.atan2(hy, hx));
+  fill(30, 32, 36); ellipse(0, 0, 18, 10);
+  fill(62, 66, 72); ellipse(-1.5, -1.2, 13, 6.5);
+  fill(lens[0], lens[1], lens[2], lens[3]); ellipse(1.5, 1, 9, 5);
+  pop();
+}
+function streetLampHead(b, out) {
+  if (b.lampStyle === 1) { out[0] = 0; out[1] = 2; }
+  else if (Number.isFinite(b.lampAngle)) { out[0] = Math.cos(b.lampAngle) * STREET_LAMP_REACH; out[1] = Math.sin(b.lampAngle) * STREET_LAMP_REACH; }
+  else { out[0] = 0; out[1] = STREET_LAMP_ARM; }
+  return out;
+}
 
 // PARALLAX SELLS HEIGHT AS A RATIO OF DISPLACEMENT TO THE OBJECT'S OWN SIZE,
 // and a lean that is right for a building is absurd on a lamp post. massLean()
@@ -64050,7 +64089,8 @@ function drawBiomeShadows() {
            b.x + ldx - lpx * 3.2, b.y + ldy - lpy * 3.2,
            b.x + ldx + lpx * 3.2, b.y + ldy + lpy * 3.2);
       ellipse(b.x, b.y, w, h * 0.8);
-      ellipse(b.x + ldx, b.y + ldy + STREET_LAMP_ARM * 0.7, 16, 12);
+      const _lh = streetLampHead(b, _lampHeadTmp);
+      ellipse(b.x + ldx + _lh[0] * 0.7, b.y + ldy + _lh[1] * 0.7, 16, 12);
     } else if (b.isTower) {
       // Four legs and a head, and nothing in between -- a mast is mostly air,
       // so the generic branch's full-footprint slab was the one shape it must
@@ -70159,9 +70199,10 @@ function sceneEmitters() {
       // as a bright disc lying in the road.
       massLean(b.x, b.y, STREET_LAMP_RISE, _leanTmp);
       clampLean(_leanTmp, leanCapOf(b));
+      const _lh = streetLampHead(b, _lampHeadTmp);
       out.push({
-        x: b.x, y: b.y + STREET_LAMP_ARM, z: 46 + (b.isCivic ? groundElev(b.x, b.y) : 0), r: 330, rMin: 24, soft: 0.020,
-        fx: b.x + _leanTmp[0], fy: b.y + STREET_LAMP_ARM + _leanTmp[1],
+        x: b.x + _lh[0], y: b.y + _lh[1], z: 46 + (b.isCivic ? groundElev(b.x, b.y) : 0), r: 330, rMin: 24, soft: 0.020,
+        fx: b.x + _lh[0] + _leanTmp[0], fy: b.y + _lh[1] + _leanTmp[1],
         // Slow shallow mains hum rather than a per-frame random, which buzzed.
         p: 0.92 * (0.965 + 0.035 * Math.sin(frameCount * 0.031 + b.x * 0.013)),
         c: [1.00, 0.93, 0.78], fix: 'LAMP', b: b, d2: dx * dx + dy * dy

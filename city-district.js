@@ -58,12 +58,12 @@ const CityDistrict = (() => {
   let grid = null, cells = null;
   // Per-frame counts (the last frame drawn) beside running totals.
   const stats = { frame: -1, shells: 0, visible: 0, drawn: 0, walls: 0, patterned: 0, roofs: 0, shadows: 0, shadowBuilds: 0,
-    heightDraws: 0, chunksBuilt: 0, groundBakes: 0, ground: 0, groundAreas: 0, groundRoads: 0, groundCells: 0, signs: 0 };
+    heightDraws: 0, chunksBuilt: 0, groundBakes: 0, ground: 0, groundAreas: 0, groundRoads: 0, groundCells: 0, signs: 0, furniture: 0 };
   function frameStats() {
     const f = typeof frameCount === 'number' ? frameCount : 0;
     if (stats.frame === f) return;
     stats.frame = f; stats.visible = stats.drawn = stats.walls = stats.patterned = stats.roofs = stats.shadows = stats.heightDraws = 0;
-    stats.ground = stats.groundAreas = stats.groundRoads = stats.groundCells = stats.signs = 0;
+    stats.ground = stats.groundAreas = stats.groundRoads = stats.groundCells = stats.signs = stats.furniture = 0;
   }
   const lean = [0, 0];
 
@@ -139,6 +139,7 @@ const CityDistrict = (() => {
     for (const b of shells) if (b.topZ > maxRise) maxRise = b.topZ;
     LEAN_REACH = maxRise * 2.7 * LEAN_K + 20;
     prepGround();
+    prepFurniture();
     detail = { on: DETAIL, unitsPerMeter: UK, seams: 0, vents: 0, skylights: 0, chimneys: 0, storefronts: 0,
       manholes: 0, drains: 0, patches: 0, cracks: 0, stains: 0, lawnPatches: 0 };
     if (cellDecals) for (const d of cellDecals) {
@@ -362,7 +363,8 @@ const CityDistrict = (() => {
           : { x: p.x, y: p.y, w: 90, h: 50, isCar: true, isParkingCar: true, isLeonEV: true, model: 'LEON_EV_1',
               colorIndex: colorIdx, col: CAR_COLS[colorIdx].slice(), angle: p.a || 0, hp: 100, maxHp: 100, parked: true });
       }
-      else if (kind === 'lamp') solid.push({ x: p.x, y: p.y, w: 16, h: 16, isStreetLight: true });
+      else if (kind === 'lamp') solid.push({ x: p.x, y: p.y, w: 16, h: 16, isStreetLight: true, lampStyle: p.t | 0,
+        lampAngle: Number.isFinite(p.a) ? p.a : null });
       // Street and park trees grow with the city, short of real size: a real
       // crown would bury the street under it at this camera.
       else if (kind === 'tree') decor.push({ t: 'TREE', x: p.x, y: p.y, s: (0.9 + 0.35 * r) * Math.max(1, Math.min(2.2, SK * 0.6)),
@@ -371,6 +373,12 @@ const CityDistrict = (() => {
       else if (kind === 'bench') solid.push({ x: p.x, y: p.y, w: 84, h: 26, isBiomeProp: true, propType: 'BENCH', angle: (p.a || 0) + Math.PI / 2 });
       else if (kind === 'planter') solid.push({ x: p.x, y: p.y, w: 70, h: 70, isBiomeProp: true, propType: 'PLANTER', tint: r });
       else if (kind === 'fountain') solid.push({ x: p.x, y: p.y, w: 190, h: 190, isBiomeProp: true, propType: 'FOUNTAIN', tint: r });
+    }
+    // A signal mast or a sign post is solid where it stands.
+    if (c.f && furn) for (const id of c.f) {
+      const f = furn[id];
+      if (f.kind === 3) continue;
+      solid.push({ x: f.x, y: f.y, w: f.kind === 0 ? 10 : 6, h: f.kind === 0 ? 10 : 6, cityPiece: true });
     }
     return { solid, decor, decorBake, cars };
   }
@@ -508,6 +516,7 @@ const CityDistrict = (() => {
       }
       ctx.setLineDash([]); ctx.lineCap = 'round';
     }
+    drawStopBars(ctx, ox, oy, ox + W, oy + W);
     // Rails: ballast, sleepers, two rails.
     if (c.l) {
       for (const pass of [0, 1, 2, 3]) for (const id of c.l) {
@@ -561,7 +570,7 @@ const CityDistrict = (() => {
   let gsA = null, gsR = null, gsW = null, gsD = null, gsL = null, gsB = null, gFrame = 0;
   let glA = null, glR = null, glW = null, glD = null, glL = null, glB = null, glC = null;
   let gnA = 0, gnR = 0, gnW = 0, gnD = 0, gnL = 0, gnB = 0, gnC = 0;
-  let rKind = null, rGroup = null, rFoot = null, rMarked = null, rWidths = [], edgeLines = null, railLines = null;
+  let rKind = null, rGroup = null, rFoot = null, rMarked = null, rWidths = [], edgeLines = null, edgeYellow = null, railLines = null;
   let areaLines = null, areaBands = null, areaInfield = null, fenceKind = -1;
   let rBox = null, aBox = null, wBox = null, dBox = null, lBox = null;
   const LR = [0, 0, 0, 0];
@@ -728,7 +737,7 @@ const CityDistrict = (() => {
       if (rKind[i] <= R_LANE && ws.indexOf(r.w) < 0) ws.push(r.w);
     }
     ws.sort((a, b) => a - b); rWidths = ws;
-    edgeLines = new Array(nR).fill(null);
+    edgeLines = new Array(nR).fill(null); edgeYellow = new Array(nR).fill(null);
     for (let i = 0; i < nR; i++) {
       if (rKind[i] <= R_LANE) rGroup[i] = ws.indexOf(A.roads[i].w);
     }
@@ -854,7 +863,7 @@ const CityDistrict = (() => {
     rParkway = new Uint8Array(nR);
     for (let i = 0; i < nR; i++) rParkway[i] = rKind[i] === R_STREET && PARKWAY.has(A.roadClasses[A.roads[i].c]) ? 1 : 0;
     centreMode = new Uint8Array(nR); absorbed = new Uint8Array(nR);
-    netStats = { zebras: 0, crossingsDropped: 0, absorbedFootways: 0, centrePieces: 0, edgePieces: 0 };
+    netStats = { zebras: 0, crossingsDropped: 0, absorbedFootways: 0, centrePieces: 0, edgePieces: 0, oneWay: 0 };
     const step = .9 * UK;
     for (let i = 0; i < nR; i++) {
       const r = A.roads[i];
@@ -862,6 +871,19 @@ const CityDistrict = (() => {
       // Slab joints stop short of a junction's corner, where two sidewalks meet.
       joints[i] = openPieces(r.p, nbr[i], i, 3 * UK, 1.5 * UK);
       if (!rMarked[i]) continue;
+      // A one-way street has no centre line: white dashes between its lanes,
+      // a white edge line on the right and, as American one-ways have it, a
+      // yellow one on the left.
+      if (r.ow) {
+        const lanes = Math.max(1, Math.min(4, Math.round(r.w / (3.4 * UK)))), d = r.w / 2 - .5 * UK, left = r.ow > 0 ? -d : d;
+        let pcs = [];
+        for (let k = 1; k < lanes; k++) pcs = pcs.concat(openPieces(offsetLine(r.p, -r.w / 2 + r.w * k / lanes), nbr[i], i, 1.2 * UK, step));
+        laneLines[i] = pcs.length ? pcs : null;
+        edgeYellow[i] = openPieces(offsetLine(r.p, left), nbr[i], i, .4 * UK, step);
+        edgeLines[i] = openPieces(offsetLine(r.p, -left), nbr[i], i, .4 * UK, step);
+        netStats.edgePieces += edgeLines[i].length + edgeYellow[i].length; netStats.oneWay++;
+        continue;
+      }
       // An arterial (14 m and over) gets a double yellow line and white lane
       // dashes; a two-lane street a broken yellow centre line.
       if (r.w >= 14 * UK) {
@@ -1455,6 +1477,13 @@ const CityDistrict = (() => {
       for (let k = 0; k < pcs.length; k++) { traceLine(ctx, pcs[k]); any = true; }
     }
     if (any) { ctx.strokeStyle = 'rgba(236,236,228,.7)'; ctx.lineWidth = .12 * UK; ctx.stroke(); }
+    any = false; ctx.beginPath();
+    for (let i = 0; i < gnR; i++) {
+      const id = glR[i], pcs = edgeYellow[id];
+      if (!pcs || rLayer[id] !== layer) continue;
+      for (let k = 0; k < pcs.length; k++) { traceLine(ctx, pcs[k]); any = true; }
+    }
+    if (any) { ctx.strokeStyle = F.mark; ctx.lineWidth = .12 * UK; ctx.stroke(); }
     if (layer !== 0 || !zebraCells) return;
     // The crosswalks: bars a street's width long, laid along it.
     ctx.lineCap = 'butt'; ctx.setLineDash(ZEBRA_DASH); ctx.strokeStyle = 'rgba(238,238,230,.9)';
@@ -1466,6 +1495,7 @@ const CityDistrict = (() => {
       }
     }
     ctx.setLineDash(NO_DASH); ctx.lineCap = 'round';
+    drawStopBars(ctx, LR[0], LR[1], LR[2], LR[3]);
   }
   // Bridges and overpasses: their own sidewalk edge, asphalt and paint, over
   // everything at grade; then the rail bridges.
@@ -1646,7 +1676,7 @@ const CityDistrict = (() => {
     }
     // A line may graze a kerb where it is cut; it may not run 0.3 m into another street.
     const P = [0, 0];
-    for (const table of [centres, laneLines, edgeLines]) for (let id = 0; id < table.length; id++) {
+    for (const table of [centres, laneLines, edgeLines, edgeYellow]) for (let id = 0; id < table.length; id++) {
       const pcs = table[id];
       if (!pcs) continue;
       for (const piece of pcs) {
@@ -1974,6 +2004,140 @@ const CityDistrict = (() => {
   // sides are trapezoids up to the ridge, the ends triangles up to its tips.
   const HIP_F0 = [0, 2, 10, 8], HIP_F1 = [4, 6, 8, 10], HIP_F2 = [6, 0, 8], HIP_F3 = [2, 4, 10];
 
+  // ---- Street furniture: traffic signals, stop and yield signs -------------------------
+  // Baked by tools/city/junctions: one record for each controlled approach of a
+  // junction -- a mast-arm signal on its far-right corner, or a stop or yield
+  // sign on its near right -- and the stop line painted across its lanes.
+  // Signals run a two-phase cycle (each junction offset from its neighbours),
+  // and between 1 and 5 am flash amber on the main street, red across it.
+  // Everything here stands in the depth pass like a lamp: a post, a capped
+  // lean, and what it carries at the top.
+  let furn = null;
+  const SIG_GREEN = 13, SIG_AMBER = 3, SIG_CLEAR = 2, SIG_CYCLE = 2 * (SIG_GREEN + SIG_AMBER + SIG_CLEAR);
+  const SIG_LIT = ['rgb(255,66,54)', 'rgb(255,188,44)', 'rgb(74,242,124)'];
+  const SIG_DIM = ['rgb(72,28,26)', 'rgb(78,60,24)', 'rgb(24,64,38)'];
+  const SIG_HALO = ['rgba(255,80,60,.30)', 'rgba(255,196,60,.30)', 'rgba(80,255,140,.30)'];
+  function prepFurniture() {
+    furn = [];
+    const F = A.furniture || [];
+    for (let i = 0; i < F.length; i++) {
+      const f = F[i];
+      furn.push({ cityShell: true, furniture: true, kind: f[0], x: f[1], y: f[2], w: 10, h: 10, sj: f[3], ph: f[4],
+        mx: f[5] / 1000, my: f[6] / 1000, ml: f[7], fx: f[8] / 1000, fy: f[9] / 1000,
+        bar: f[10] === f[12] && f[11] === f[13] ? null : [f[10], f[11], f[12], f[13]],
+        heads: f[14] !== undefined ? f[14] : f[0] === 0 ? 2 : 0, _depthKey: f[2] });
+    }
+  }
+  // A signal head's state: 0 red, 1 amber, 2 green, 3 dark (the off beat of a flash).
+  function signalState(sj, ph) {
+    const sig = A.signals && A.signals[sj], off = sig ? sig[2] / 1000 : 0;
+    const t = (typeof millis === 'function' ? +millis() || 0 : 0) / 1000;
+    const cal = typeof worldCalendar === 'function' ? worldCalendar() : null, h = cal ? cal.hour : 12;
+    if (h >= 1 && h < 5) return Math.floor(t * 1.6 + off * 7) % 2 ? 3 : (ph === 0 ? 1 : 0);
+    let u = (t + off * SIG_CYCLE) % SIG_CYCLE;
+    if (ph === 1) u = (u + SIG_CYCLE / 2) % SIG_CYCLE;
+    return u < SIG_GREEN ? 2 : u < SIG_GREEN + SIG_AMBER ? 1 : 0;
+  }
+  // The furniture standing in the view, for the depth pass.
+  function collectFurniture(masses) {
+    if (!furn || !furn.length) return;
+    const ch = A.chunk, pad = 60;
+    const L = viewLeft - pad, R = viewRight + pad, T = viewTop - pad, B = viewBottom + pad;
+    const c0 = Math.max(0, Math.floor(L / ch) - grid.cx0), c1 = Math.min(grid.cols - 1, Math.floor(R / ch) - grid.cx0);
+    const r0 = Math.max(0, Math.floor(T / ch) - grid.cy0), r1 = Math.min(grid.rows - 1, Math.floor(B / ch) - grid.cy0);
+    for (let j = r0; j <= r1; j++) for (let i = c0; i <= c1; i++) {
+      const c = cells[j * grid.cols + i], v = c && c.f;
+      if (!v) continue;
+      for (let q = 0; q < v.length; q++) {
+        const f = furn[v[q]];
+        if (f.kind === 3 || f.x < L || f.x > R || f.y < T || f.y > B) continue;
+        f._depthKey = f.y;
+        masses.push(f);
+      }
+    }
+  }
+  function drawFurniture(ctx, f) {
+    // A post leans like a lamp: enough to stand up, capped before it falls over.
+    massLean(f.x, f.y, 1, lean);
+    const sig = f.kind === 0, H = (sig ? 7 : 2.6) * UK, cap = sig ? 22 : 13;
+    let ox = lean[0] * LEAN_K * H, oy = lean[1] * LEAN_K * H;
+    const m = Math.hypot(ox, oy);
+    if (m > cap) { ox *= cap / m; oy *= cap / m; }
+    const tx = f.x + ox, ty = f.y + oy;
+    ctx.save();
+    try {
+      ctx.globalAlpha = 1; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.fillStyle = 'rgba(0,0,0,.22)'; ctx.beginPath(); ctx.arc(f.x + 1.5, f.y + 2, (sig ? .55 : .3) * UK, 0, TAU); ctx.fill();
+      ctx.fillStyle = 'rgb(46,48,52)'; ctx.beginPath(); ctx.arc(f.x, f.y, (sig ? .42 : .2) * UK, 0, TAU); ctx.fill();
+      ctx.strokeStyle = 'rgb(56,58,64)'; ctx.lineWidth = (sig ? .34 : .14) * UK;
+      ctx.beginPath(); ctx.moveTo(f.x, f.y); ctx.lineTo(tx, ty); ctx.stroke();
+      if (sig) drawSignalHeads(ctx, f, tx, ty); else drawSignPlate(ctx, f, tx, ty);
+    } finally { ctx.restore(); }
+    stats.furniture++;
+  }
+  // The mast arm out over the approach's lanes and its heads, one over each
+  // lane: three lamps laid along the way the head faces, the lit one bright
+  // (and haloed after dark). A signal with no mast carries its head on the post.
+  function drawSignalHeads(ctx, f, tx, ty) {
+    const mast = f.ml > 1, ex = tx + f.mx * f.ml, ey = ty + f.my * f.ml;
+    if (mast) {
+      ctx.strokeStyle = CEL_INK; ctx.lineWidth = .3 * UK; ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(ex, ey); ctx.stroke();
+      ctx.strokeStyle = 'rgb(84,88,96)'; ctx.lineWidth = .18 * UK; ctx.stroke();
+    }
+    const st = signalState(f.sj, f.ph), night = (typeof sceneLightDaylight === 'function' ? sceneLightDaylight() : 1) < .48;
+    const fx = f.fx, fy = f.fy, px = -fy, py = fx, L = .7 * UK, W = .3 * UK, r = .19 * UK;
+    const n = mast ? Math.max(1, f.heads) : 1;
+    for (let hk = 0; hk < n; hk++) {
+      const k = mast ? .32 + .64 * (hk + .5) / n : 0, hx = tx + f.mx * f.ml * k, hy = ty + f.my * f.ml * k;
+      ctx.fillStyle = 'rgb(26,28,32)'; ctx.beginPath();
+      ctx.moveTo(hx - fx * L - px * W, hy - fy * L - py * W); ctx.lineTo(hx + fx * L - px * W, hy + fy * L - py * W);
+      ctx.lineTo(hx + fx * L + px * W, hy + fy * L + py * W); ctx.lineTo(hx - fx * L + px * W, hy - fy * L + py * W); ctx.closePath();
+      ctx.fill(); ctx.strokeStyle = 'rgb(214,176,40)'; ctx.lineWidth = .06 * UK; ctx.stroke();
+      for (let lamp = 0; lamp < 3; lamp++) {
+        const s = (lamp - 1) * L * .64, lx = hx - fx * s, ly = hy - fy * s, lit = st === lamp;
+        if (lit && night) { ctx.fillStyle = SIG_HALO[lamp]; ctx.beginPath(); ctx.arc(lx, ly, r * 4.2, 0, TAU); ctx.fill(); }
+        ctx.fillStyle = lit ? SIG_LIT[lamp] : SIG_DIM[lamp]; ctx.beginPath(); ctx.arc(lx, ly, r, 0, TAU); ctx.fill();
+      }
+    }
+  }
+  // A sign plate faces the camera: a red octagon with its white rim and band,
+  // or a white triangle point-down with a red border.
+  function drawSignPlate(ctx, f, tx, ty) {
+    const r = .46 * UK;
+    ctx.beginPath();
+    if (f.kind === 1) for (let k = 0; k < 8; k++) { const a = (k + .5) * Math.PI / 4; ctx.lineTo(tx + Math.cos(a) * r, ty + Math.sin(a) * r); }
+    else { ctx.moveTo(tx - r, ty - r * .62); ctx.lineTo(tx + r, ty - r * .62); ctx.lineTo(tx, ty + r * .95); }
+    ctx.closePath();
+    ctx.fillStyle = f.kind === 1 ? 'rgb(204,30,36)' : 'rgb(246,244,238)'; ctx.fill();
+    ctx.strokeStyle = CEL_INK; ctx.lineWidth = .1 * UK; ctx.stroke();
+    if (f.kind === 1) {
+      ctx.strokeStyle = 'rgb(246,244,238)'; ctx.lineWidth = .06 * UK; ctx.stroke();
+      ctx.fillStyle = 'rgb(246,244,238)'; ctx.fillRect(tx - r * .58, ty - r * .13, r * 1.16, r * .26);
+    } else {
+      ctx.strokeStyle = 'rgb(204,30,36)'; ctx.lineWidth = .09 * UK; ctx.stroke();
+    }
+  }
+  // The stop lines, for the furniture within reach of [L, R] x [T, B].
+  function drawStopBars(ctx, L, T, R, B) {
+    if (!furn || !furn.length) return;
+    const ch = A.chunk, pad = 450;
+    const c0 = Math.max(0, Math.floor((L - pad) / ch) - grid.cx0), c1 = Math.min(grid.cols - 1, Math.floor((R + pad) / ch) - grid.cx0);
+    const r0 = Math.max(0, Math.floor((T - pad) / ch) - grid.cy0), r1 = Math.min(grid.rows - 1, Math.floor((B + pad) / ch) - grid.cy0);
+    let any = false;
+    ctx.beginPath();
+    for (let j = r0; j <= r1; j++) for (let i = c0; i <= c1; i++) {
+      const c = cells[j * grid.cols + i], v = c && c.f;
+      if (!v) continue;
+      for (let q = 0; q < v.length; q++) {
+        const b = furn[v[q]].bar;
+        if (!b || Math.max(b[0], b[2]) < L || Math.min(b[0], b[2]) > R || Math.max(b[1], b[3]) < T || Math.min(b[1], b[3]) > B) continue;
+        ctx.moveTo(b[0], b[1]); ctx.lineTo(b[2], b[3]); any = true;
+      }
+    }
+    if (!any) return;
+    ctx.strokeStyle = 'rgba(240,240,232,.92)'; ctx.lineWidth = .45 * UK; ctx.lineCap = 'butt'; ctx.stroke(); ctx.lineCap = 'round';
+  }
+
   // ---- Shells in the depth pass ------------------------------------------------------
   // Every shell whose footprint or leaned roof reaches the view, keyed for the
   // sort the way CityBuildings3D.depth() keys its blocks.
@@ -2019,6 +2183,7 @@ const CityDistrict = (() => {
       stats.visible++;
       if (split) { b._splitMass = true; roofs.push(b); } else masses.push(b);
     }
+    collectFurniture(masses);
   }
   function project(b) {
     if (b.frame !== frameCount) shellLean(b);
@@ -2215,6 +2380,7 @@ const CityDistrict = (() => {
     if (!b || !b.cityShell || typeof drawingContext === 'undefined' || !drawingContext) return false;
     const ctx = drawingContext;
     frameStats();
+    if (b.furniture) { if (part !== 2) drawFurniture(ctx, b); return true; }
     const m = project(b);
     colours(b);
     ctx.save();
@@ -2685,13 +2851,13 @@ const CityDistrict = (() => {
   function diagnostics() {
     return Object.assign({ flag: FLAG, ready: ready(), failed: failed ? String(failed.message || failed) : null,
       asset: A ? { id: A.id, buildings: A.buildings.length, roads: A.roads.length, solids: A.solids.length, props: A.props.length,
-        chunks: grid.cols * grid.rows, attribution: A.attribution } : null, detail,
+        chunks: grid.cols * grid.rows, attribution: A.attribution, furniture: furn ? furn.length : 0, signals: (A.signals || []).length } : null, detail,
       groundLive: { on: LIVE_GROUND, textured: !!groundTiles, tiles: groundTiles ? Object.keys(groundTiles).length : 0 },
       network: netStats, lean: LEAN_K }, stats);
   }
   function resetStats() { stats.frame = -1; frameStats(); }
 
-  return { preload, load, request, setEnabled, ready, ownsChunk, chunkContent, paintGround, drawGroundLive, groundLiveCovers, groundAudit, paintWater, collectMasses, draw, castShadows,
+  return { preload, load, request, setEnabled, ready, ownsChunk, chunkContent, paintGround, drawGroundLive, groundLiveCovers, groundAudit, paintWater, collectMasses, draw, castShadows, signalState,
     paintHeight, spawn, bounds, govPerimeters, civilianSpawnPoints, gangSpawnPoints, diagnostics, resetStats, get flag() { return FLAG; }, get loaded() { return !!A; },
     get loading() { return loading; }, get failed() { return failed; }, get shells() { return shells; } };
 })();

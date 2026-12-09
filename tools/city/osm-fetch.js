@@ -57,6 +57,8 @@ function overpassQuery(b) {
   way["brand"];
   way["office"]["name"];
   way["craft"]["name"];
+  node["highway"~"^(traffic_signals|stop|give_way|street_lamp|crossing|mini_roundabout)$"];
+  node["crossing"="traffic_signals"];
   node["railway"="station"];
   node["public_transport"="station"];
 );

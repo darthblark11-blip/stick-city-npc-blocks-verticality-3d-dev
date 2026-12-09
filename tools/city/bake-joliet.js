@@ -21,6 +21,7 @@ const path = require('path');
 const G = require('./geometry.js');
 const { loadOsm } = require('./osm-fetch.js');
 const Brands = require('./brands.js');
+const Junctions = require('./junctions.js');
 
 // ---- Configuration -----------------------------------------------------------
 // North past the 1000 block of Nicholson, and a few blocks west of it (the
@@ -373,9 +374,13 @@ async function main() {
       const lanes = num(t.lanes);
       if (lanes > 0 && CAR_ROADS.has(cls)) wm = Math.max(wm, lanes * 3.3 + 1.5);
       if (num(t.width) > 0) wm = num(t.width);
+      // One-way along the way's own nodes (1) or against them (-1); clipping and
+      // simplifying keep their order.
+      const ow = t.oneway === 'yes' || t.oneway === 'true' || t.oneway === '1' ? 1 : t.oneway === '-1' || t.oneway === 'reverse' ? -1
+        : t.oneway !== 'no' && (t.junction === 'roundabout' || t.junction === 'circular' || t.highway === 'motorway') ? 1 : 0;
       for (const part of G.clipLineToRect(line, DX0 - 27 * K, DY0 - 27 * K, DX1 + 27 * K, DY1 + 27 * K)) {
         const p = G.simplifyLine(part, 0.4 * K);
-        roads.push({ osm: 'w' + el.id, cls, w: wm * K, p, bridge, layer: num(t.layer) || 0, name: t.name || '' });
+        roads.push({ osm: 'w' + el.id, cls, w: wm * K, p, bridge, layer: num(t.layer) || 0, name: t.name || '', ow });
         if (bridge) decks.push({ kind: CAR_ROADS.has(cls) || cls === 'service' ? 'road' : 'foot', p, half: (wm * K) / 2 + 1.2 * K });
       }
     } else if (t.railway && ['rail', 'light_rail', 'subway', 'tram', 'narrow_gauge', 'abandoned', 'disused', 'preserved'].includes(t.railway)) {
@@ -596,26 +601,161 @@ async function main() {
       }
     }
   }
-  // Street lamps down the kerbs of every through street.
+  // Every carriageway (driveways and alleys too) and crossing, in 30 m cells:
+  // what a pole or a lamp may not stand in.
+  const LANE_CLASSES = new Set([...CAR_ROADS, 'service', 'alley', 'aisle', 'driveway']);
+  const lampRoads = roads.filter((r) => LANE_CLASSES.has(r.cls) && !(r.layer < 0));
+  const crossings = roads.filter((r) => r.cls === 'crossing');
+  const RG = 30 * K, rgrid = new Map();
+  const rput = (key, v) => { let b = rgrid.get(key); if (!b) rgrid.set(key, (b = [])); b.push(v); };
+  for (const r of lampRoads.concat(crossings)) {
+    const b = r.bb || (r.bb = G.bbox(r.p)), pad = r.w / 2 + 2 * K;
+    for (let i = Math.floor((b[0] - pad) / RG); i <= Math.floor((b[2] + pad) / RG); i++)
+      for (let j = Math.floor((b[1] - pad) / RG); j <= Math.floor((b[3] + pad) / RG); j++) rput(i + ',' + j, r);
+  }
+  const roadsAt = (x, y) => rgrid.get(Math.floor(x / RG) + ',' + Math.floor(y / RG)) || [];
+  const lineD = (p, x, y) => { let d = Infinity; for (let i = 0; i + 3 < p.length; i += 2) d = Math.min(d, G.segDist(x, y, p[i], p[i + 1], p[i + 2], p[i + 3])); return d; };
+  const inCarriage = (x, y, pad) => roadsAt(x, y).some((r) => r.cls !== 'crossing' && lineD(r.p, x, y) < r.w / 2 + pad);
+  const onCrossing = (x, y, pad) => roadsAt(x, y).some((r) => r.cls === 'crossing' && lineD(r.p, x, y) < r.w / 2 + pad);
+  // ---- Junctions, signals and signs (tools/city/junctions) ----------------------------
+  // The map's traffic_signals (and signalled crossings), stop and give_way
+  // points decide control where it has them; the usual American rules do
+  // elsewhere. Each controlled approach gets its hardware: a mast-arm signal
+  // on the far-right corner, or a sign on the near right, and its stop line.
+  const nodePts = (pred) => els.filter((e) => e.type === 'node' && e.tags && pred(e.tags)).map((e) => project(e.lat, e.lon));
+  const jr = Junctions.findJunctions(roads, K, {
+    signals: nodePts((t) => t.highway === 'traffic_signals' || t.crossing === 'traffic_signals'),
+    stops: nodePts((t) => t.highway === 'stop'), yields: nodePts((t) => t.highway === 'give_way'),
+  });
+  const junctions = jr.junctions.filter((jn) => inDistrict(jn.x, jn.y));
+  // Furniture records: [type (0 signal, 1 stop sign, 2 yield sign, 3 a stop line
+  // alone), x, y, signal index, phase, mast dx*1000, dy*1000, mast length,
+  // facing dx*1000, dy*1000, stop line x0, y0, x1, y1, heads]. An approach's
+  // stop line rides on its first pole.
+  const signalJ = [], furniture = [];
+  const poleClear = (x, y) => inDistrict(x, y) && !inCarriage(x, y, 0.4 * K) && !onCrossing(x, y, 0.3 * K) &&
+    !inBuilding(x, y, 0.2 * K) && !inWater(x, y);
+  let barOnly = 0, oneWayIn = 0;
+  for (const jn of junctions) {
+    let sj = -1;
+    if (jn.sig) { sj = signalJ.length; signalJ.push([ri(jn.x), ri(jn.y), Math.floor(hash01(Math.round(jn.x), Math.round(jn.y), 'cycle') * 1000)]); }
+    for (const a of jn.arms) {
+      const hw = Junctions.hardwareFor(jn, a, K, poleClear, (x, y) => !inBuilding(x, y, 0.6 * K));
+      if (!hw) continue;
+      if (a.ow === 1) oneWayIn++;
+      const type = a.ctrl === Junctions.SIGNAL ? 0 : a.ctrl === Junctions.STOP ? 1 : 2;
+      const bar = [ri(hw.bar.x0), ri(hw.bar.y0), ri(hw.bar.x1), ri(hw.bar.y1)];
+      const face = [Math.round(hw.face[0] * 1000), Math.round(hw.face[1] * 1000)];
+      if (!hw.poles.length) {
+        barOnly++;
+        furniture.push([3, ri((hw.bar.x0 + hw.bar.x1) / 2), ri((hw.bar.y0 + hw.bar.y1) / 2), -1, 0, 0, 0, 0, ...face, ...bar, 0]);
+        continue;
+      }
+      hw.poles.forEach((pl, k) => furniture.push([type, ri(pl.x), ri(pl.y), sj, a.phase,
+        pl.mast ? Math.round(pl.mast[0] * 1000) : 0, pl.mast ? Math.round(pl.mast[1] * 1000) : 0, pl.mast ? r1(pl.mast[2]) : 0,
+        ...face, ...(k === 0 ? bar : [0, 0, 0, 0]), pl.heads]));
+    }
+  }
+  const ft = (k) => furniture.filter((f) => f[0] === k).length;
+  log(`junctions ${junctions.length}: signalled ${signalJ.length} (map ${jr.stats.signalled}), stop/yield arms ${jr.stats.mappedStops} mapped + ` +
+    `${jr.stats.ruledStops} by rule; ${oneWayIn} one-way approaches; poles: ${ft(0)} signals (${furniture.filter((f) => f[0] === 0 && !f[7]).length} on posts), ` +
+    `${ft(1)} stop and ${ft(2)} yield signs; ${barOnly} stop lines with no kerb for their pole`);
+
+  // ---- Street lamps ---------------------------------------------------------------
+  // A column at the kerb at the corners of the junctions and down each block
+  // between them -- never in a carriageway (a driveway's or an alley's mouth
+  // included), on a crossing, inside a junction box, or hard by a signal or
+  // a sign. The map's own lamps go in first. Downtown wears twin-lantern
+  // posts; the neighbourhoods cobra heads reaching over the street.
+  const JG = 40 * K, jgrid = new Map();
+  for (const jn of junctions) { const k = Math.floor(jn.x / JG) + ',' + Math.floor(jn.y / JG); (jgrid.get(k) || jgrid.set(k, []).get(k)).push(jn); }
+  const inJunction = (x, y, pad) => {
+    const ci = Math.floor(x / JG), cj = Math.floor(y / JG);
+    for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const jn of jgrid.get(i + ',' + j) || []) {
+      const reach = Math.max(...jn.arms.map((a) => a.box)) + pad;
+      if (Math.hypot(x - jn.x, y - jn.y) < reach) return true;
+    }
+    return false;
+  };
+  const LG = 20 * K, lgrid = new Map(), lamps = [];
+  const nearLamp = (x, y, d) => {
+    const ci = Math.floor(x / LG), cj = Math.floor(y / LG);
+    for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const q of lgrid.get(i + ',' + j) || []) if (Math.hypot(q.x - x, q.y - y) < d) return true;
+    return false;
+  };
+  const nearHardware = (x, y, d) => furniture.some((f) => f[0] !== 3 && Math.abs(f[1] - x) < d && Math.abs(f[2] - y) < d);
+  const downtown = (x, y) => contextAt(x, y) === 'commercial';
+  const tryLamp = (x, y, toward, corner) => {
+    if (!inDistrict(x, y) || inBuilding(x, y, 0.6 * K) || inWater(x, y) || onDeck(x, y)) return false;
+    if (inCarriage(x, y, 0.35 * K) || onCrossing(x, y, 2 * K) || (!corner && inJunction(x, y, 4 * K))) return false;
+    if (nearLamp(x, y, 9 * K) || nearHardware(x, y, 2.5 * K)) return false;
+    const q = { k: 'lamp', x, y, a: toward, t: downtown(x, y) ? 1 : 0 };
+    lamps.push(q); props.push(q);
+    const key = Math.floor(x / LG) + ',' + Math.floor(y / LG);
+    (lgrid.get(key) || lgrid.set(key, []).get(key)).push(q);
+    return true;
+  };
+  // The bearing from a point to the nearest street's centre line.
+  const towardStreet = (x, y) => {
+    let best = Infinity, ang = 0;
+    for (const r of roadsAt(x, y)) {
+      if (!CAR_ROADS.has(r.cls)) continue;
+      for (let i = 0; i + 3 < r.p.length; i += 2) {
+        const ax = r.p[i], ay = r.p[i + 1], dx = r.p[i + 2] - ax, dy = r.p[i + 3] - ay, l2 = dx * dx + dy * dy;
+        const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)) : 0;
+        const px = ax + dx * t, py = ay + dy * t, d = Math.hypot(px - x, py - y);
+        if (d < best) { best = d; ang = Math.atan2(py - y, px - x); }
+      }
+    }
+    return ang;
+  };
+  let mappedLamps = 0, cornerLamps = 0;
+  for (const e of els) {
+    if (e.type !== 'node' || !e.tags || e.tags.highway !== 'street_lamp') continue;
+    const q = project(e.lat, e.lon);
+    if (tryLamp(q[0], q[1], towardStreet(q[0], q[1]), true)) mappedLamps++;
+  }
+  // Corners: where two arms of a junction meet, a lamp set back from both kerbs.
+  for (const jn of junctions) {
+    if (Math.max(...jn.arms.map((a) => a.rank)) < 2) continue;
+    const n = jn.arms.length;
+    for (let i = 0; i < n; i++) {
+      if ((i + Math.round(jn.x)) % 2) continue;
+      const a = jn.arms[i], b = jn.arms[(i + 1) % n];
+      let turn = Math.atan2(b.dy, b.dx) - Math.atan2(a.dy, a.dx);
+      while (turn <= 0) turn += 2 * Math.PI;
+      if (turn < 0.7 || turn > 2.9) continue;
+      // Each kerb line, pushed out toward the other arm, and where they meet.
+      const na = [-a.dy, a.dx], nb = [b.dy, -b.dx], oa = a.w / 2 + 1.1 * K, ob = b.w / 2 + 1.1 * K;
+      const pax = jn.x + na[0] * oa, pay = jn.y + na[1] * oa, pbx = jn.x + nb[0] * ob, pby = jn.y + nb[1] * ob;
+      const den = a.dx * b.dy - a.dy * b.dx;
+      if (Math.abs(den) < 0.2) continue;
+      const t = ((pbx - pax) * b.dy - (pby - pay) * b.dx) / den, x = pax + a.dx * t, y = pay + a.dy * t;
+      if (t < 0 || Math.hypot(x - jn.x, y - jn.y) > 30 * K) continue;
+      if (tryLamp(x, y, Math.atan2(jn.y - y, jn.x - x), true)) cornerLamps++;
+    }
+  }
+  // Down each block, both sides in turn.
   let lampCount = 0;
   for (const r of roads) {
-    if (!['primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'link'].includes(r.cls) || r.bridge) continue;
-    const spacing = (r.cls === 'residential' ? 38 : 30) * K;
-    let carry = hash01(r.osm, 'lamp') * spacing, sideFlip = 0;
+    if (!['primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'link'].includes(r.cls) || r.bridge || r.layer < 0) continue;
+    let carry = hash01(r.osm, 'lamp') * 20 * K, sideFlip = 0;
     for (let i = 0; i + 3 < r.p.length; i += 2) {
       const ax = r.p[i], ay = r.p[i + 1], bx = r.p[i + 2], by = r.p[i + 3], len = Math.hypot(bx - ax, by - ay);
       if (len < 1) continue;
       const nx = -(by - ay) / len, ny = (bx - ax) / len;
-      for (let s = carry; s < len; s += spacing) {
-        const side = (sideFlip++ % 2) ? 1 : -1, off = r.w / 2 + 1.4 * K;
-        const x = ax + (bx - ax) * s / len + nx * off * side, y = ay + (by - ay) * s / len + ny * off * side;
-        if (!inDistrict(x, y) || inBuilding(x, y, 1.2 * K) || inWater(x, y) || onDeck(x, y)) continue;
-        if (props.some((p) => p.k === 'lamp' && Math.abs(p.x - x) < 60 && Math.abs(p.y - y) < 60)) continue;
-        props.push({ k: 'lamp', x, y }); lampCount++;
+      for (let s = carry; s < len;) {
+        const mx = ax + (bx - ax) * s / len, my = ay + (by - ay) * s / len, spacing = (downtown(mx, my) ? 24 : 34) * K;
+        const side = (sideFlip++ % 2) ? 1 : -1, off = r.w / 2 + 0.9 * K;
+        const x = mx + nx * off * side, y = my + ny * off * side;
+        if (tryLamp(x, y, Math.atan2(my - y, mx - x), false)) lampCount++;
+        s += spacing;
+        carry = s - len;
       }
-      carry = (carry - len) % spacing; if (carry < 0) carry += spacing;
+      if (carry < 0) carry = 0;
     }
   }
+  log(`lamps ${lamps.length}: ${mappedLamps} mapped, ${cornerLamps} at corners, ${lampCount} down the blocks (${lamps.filter((q) => q.t === 1).length} downtown posts)`);
   // Trees in the parks.
   for (const a of areas) {
     if (!['park', 'school', 'cemetery', 'grass'].includes(a.kind) || a.areaM2 < 150) continue;
@@ -635,7 +775,7 @@ async function main() {
     const w = Math.max(3, c * p.l + s * 3), h = Math.max(3, s * p.l + c * 3);
     fenceSolids.push({ x: p.x, y: p.y, w, h, k: 'f' });
   }
-  log(`props ${props.length} (cars ${props.filter((p) => p.k === 'car').length}, lamps ${lampCount}, trees ${props.filter((p) => p.k === 'tree').length}, fence runs ${fenceSolids.length}); lots ${JSON.stringify(lotStats)}`);
+  log(`props ${props.length} (cars ${props.filter((p) => p.k === 'car').length}, lamps ${props.filter((p) => p.k === 'lamp').length}, trees ${props.filter((p) => p.k === 'tree').length}, fence runs ${fenceSolids.length}); lots ${JSON.stringify(lotStats)}`);
 
   // ---- Landmark fronts: the wall that faces the busiest street ----------------------------
   const MAJOR = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'link']);
@@ -884,6 +1024,7 @@ async function main() {
     const o = { c: RC[r.cls], w: r1(r.w), p: intArr(r.p) };
     if (r.bridge) o.br = 1;
     if (r.layer) o.ly = r.layer;
+    if (r.ow) o.ow = r.ow;
     return o;
   });
   const outRails = rails.map((r) => {
@@ -931,7 +1072,7 @@ async function main() {
 
   // ---- Spatial grid, one cell per game chunk ------------------------------------------
   const cols = CX1 - CX0 + 1, rows = CY1 - CY0 + 1;
-  const cells = Array.from({ length: cols * rows }, () => ({ b: [], s: [], r: [], a: [], w: [], d: [], l: [], p: [] }));
+  const cells = Array.from({ length: cols * rows }, () => ({ b: [], s: [], r: [], a: [], w: [], d: [], l: [], p: [], f: [] }));
   const putBox = (list, id, b, pad = 0) => {
     const c0 = Math.max(CX0, Math.floor((b[0] - pad) / CHUNK)), c1 = Math.min(CX1, Math.floor((b[2] + pad) / CHUNK));
     const r0 = Math.max(CY0, Math.floor((b[1] - pad) / CHUNK)), r1_ = Math.min(CY1, Math.floor((b[3] + pad) / CHUNK));
@@ -957,6 +1098,8 @@ async function main() {
   let droppedProps = 0;
   for (let i = outProps.length - 1; i >= 0; i--) if (!inGrid(outProps[i].x, outProps[i].y)) { outProps.splice(i, 1); droppedProps++; }
   outProps.forEach((p, i) => putPoint('p', i, p.x, p.y));
+  for (let i = furniture.length - 1; i >= 0; i--) if (!inGrid(furniture[i][1], furniture[i][2])) furniture.splice(i, 1);
+  furniture.forEach((f, i) => putPoint('f', i, f[1], f[2]));
   const outCells = cells.map((c) => {
     const o = {};
     for (const k of Object.keys(c)) if (c[k].length) o[k] = c[k];
@@ -976,6 +1119,12 @@ async function main() {
     styles: STYLES, roadClasses: ROAD_CLASSES, areaKinds: AREA_KINDS, propKinds: PROP_KINDS, heroes: HERO_IDS,
     buildings: outBuildings, roads: outRoads, rails: outRails, water: outWater, decks: outDecks, areas: outAreas,
     props: outProps, solids: outSolids, cells: outCells,
+    // Street furniture: [type (0 signal, 1 stop, 2 yield, 3 a stop line with no
+    // pole), pole x, y, signal junction (into signals), phase, mast dir x, y
+    // (x1000), mast length (0: the heads ride the post), facing x, y (x1000,
+    // toward the traffic it faces), stop line x0, y0, x1, y1 (all 0 on an
+    // approach's second pole), heads]. signals: [x, y, cycle offset x1000].
+    furniture, signals: signalJ,
   };
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
   const text = JSON.stringify(asset);

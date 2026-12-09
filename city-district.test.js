@@ -208,6 +208,75 @@ test('the paint is laid out from the road network: crosswalks on streets, lines 
   assert.ok(tunnels.length > 0);
 });
 
+test('junctions carry their signals, signs and stop lines, and every post and lamp stands at the kerb', () => {
+  const K = A.units.unitsPerRealMeter, cls = (r) => A.roadClasses[r.c];
+  const LANES = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'living_street', 'link',
+    'busway', 'service', 'alley', 'aisle', 'driveway']);
+  const lanes = A.roads.filter((r) => LANES.has(cls(r)) && !((r.ly | 0) < 0));
+  const lineD = (p, x, y) => { let d = Infinity; for (let i = 0; i + 3 < p.length; i += 2) d = Math.min(d, segDist(x, y, p[i], p[i + 1], p[i + 2], p[i + 3])); return d; };
+  const inLane = (x, y, pad) => lanes.some((r) => lineD(r.p, x, y) < r.w / 2 + pad);
+  const inBuilding = (x, y) => A.buildings.some((b) => inRing(b.p, x, y));
+  // Every signalled junction has its heads; signs and signals stand off the asphalt.
+  const F = A.furniture, posts = F.filter((f) => f[0] !== 3);
+  assert.ok(A.signals.length >= 30 && posts.length > 500, `${A.signals.length} signals, ${posts.length} posts`);
+  const signalled = new Set(F.filter((f) => f[0] === 0).map((f) => f[3]));
+  assert.equal(signalled.size, A.signals.length);
+  assert.deepEqual(posts.filter((f) => inLane(f[1], f[2], 0.3 * K)).map((f) => [f[0], f[1], f[2]]), []);
+  assert.deepEqual(posts.filter((f) => inWater(f[1], f[2])).map((f) => [f[1], f[2]]), []);
+  // A mast reaches out toward the lanes it serves (at the top of a T, along
+  // the far kerb), a head for each.
+  for (const f of F.filter((g) => g[0] === 0 && g[7] > 0)) {
+    assert.ok(f[14] >= 2 && f[14] <= 4, JSON.stringify(f));
+    const ex = f[1] + f[5] / 1000 * f[7], ey = f[2] + f[6] / 1000 * f[7];
+    assert.ok(inLane(ex, ey, 6 * K) && !inBuilding(ex, ey), `mast ends off the street: ${JSON.stringify(f)}`);
+  }
+  // Each stop line lies across the street it stops.
+  for (const f of F) if (f[10] !== f[12] || f[11] !== f[13]) {
+    assert.ok(inLane(f[10], f[11], 0.2 * K) && inLane(f[12], f[13], 0.2 * K), `stop line off the street: ${JSON.stringify(f)}`);
+  }
+  // One-way streets are baked with their direction and painted without a centre line.
+  assert.ok(A.roads.filter((r) => r.ow).length > 100);
+  const lampK = A.propKinds.indexOf('lamp'), lamps = A.props.filter((p) => p.k === lampK);
+  assert.ok(lamps.length > 1500, String(lamps.length));
+  assert.deepEqual(lamps.filter((p) => !Number.isFinite(p.a) || (p.t !== 0 && p.t !== 1)), []);
+  assert.ok(lamps.filter((p) => p.t === 1).length > 100, 'downtown has its lantern posts');
+  assert.deepEqual(lamps.filter((p) => inLane(p.x, p.y, 0.2 * K)).map((p) => [p.x, p.y]), []);
+
+  const { r, at, blocked } = level1();
+  const d = JSON.parse(r(`JSON.stringify(CityDistrict.diagnostics())`));
+  assert.equal(d.asset.furniture, F.length);
+  assert.equal(d.asset.signals, A.signals.length);
+  assert.ok(d.network.oneWay > 20, JSON.stringify(d.network));
+  // The two phases of a junction are never let go at once; between 1 and 5 am
+  // the main street flashes amber and the cross street red.
+  const states = JSON.parse(r(`(() => { const g = globalThis, out = [], m0 = g.millis, cal = g.worldCalendar;
+    try {
+      for (let t = 0; t < 40; t += 0.5) { g.millis = () => t * 1000; g.worldCalendar = () => ({ hour: 14 });
+        for (let j = 0; j < ${A.signals.length}; j++) out.push([CityDistrict.signalState(j, 0), CityDistrict.signalState(j, 1)]); }
+      const night = [];
+      for (let t = 0; t < 4; t += 0.3) { g.millis = () => t * 1000; g.worldCalendar = () => ({ hour: 3 });
+        night.push([CityDistrict.signalState(0, 0), CityDistrict.signalState(0, 1)]); }
+      return JSON.stringify({ day: out, night });
+    } finally { if (m0) g.millis = m0; else delete g.millis; g.worldCalendar = cal; } })()`));
+  assert.deepEqual(states.day.filter(([a, b]) => a !== 0 && b !== 0), []);
+  for (const ph of [0, 1]) assert.deepEqual([...new Set(states.day.map((s) => s[ph]))].sort(), [0, 1, 2]);
+  assert.deepEqual([...new Set(states.night.map((s) => s[0]))].sort(), [1, 3]);
+  assert.deepEqual([...new Set(states.night.map((s) => s[1]))].sort(), [0, 3]);
+  // A signal post is solid, a stop line is not; and the depth pass draws the furniture in view.
+  const sig = F.find((f) => f[0] === 0 && f[3] === 0);
+  at(sig[1], sig[2] + 200);
+  assert.equal(blocked(sig[1], sig[2]), true);
+  const lone = F.find((f) => f[0] === 3);
+  if (lone) { at(lone[1], lone[2] + 200); assert.equal(blocked(lone[1], lone[2]), false); }
+  at(sig[1], sig[2] + 200);
+  const drawn = JSON.parse(r(`(() => { CityDistrict.resetStats(); const masses = [], roofs = [];
+    CityDistrict.collectMasses(masses, roofs, false);
+    const furn = masses.filter((b) => b.furniture);
+    for (const b of furn) CityDistrict.draw(b, 0);
+    return JSON.stringify({ n: furn.length, drawn: CityDistrict.diagnostics().furniture }); })()`));
+  assert.ok(drawn.n > 0 && drawn.drawn === drawn.n, JSON.stringify(drawn));
+});
+
 test('parked Leon EVs are drawn once a frame, in the depth pass, never again on top of it', () => {
   const files = FILES.slice(0, FILES.indexOf('city-district.js')).concat(['leon-ev.js', 'city-district.js', 'game.js']);
   const h = load({ seed: 5, search: '?city=joliet', files, globals: { __cityAsset: A } });

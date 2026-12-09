@@ -50,6 +50,27 @@ Building shapes:
 - Multi-storey car parks have open storeys and a top deck of bays and cars.
 - Big industrial sheds wear sawtooth north lights.
 
+Traffic control and street lighting (`tools/city/junctions.js`, which future maps can reuse):
+- **Junctions** are found where the streets meet in the map. Each one is controlled the way the map says: its traffic signals (including signalled crossings), stop signs and give-way signs.
+  - Elsewhere the usual American rules apply. A street meeting a bigger one stops for it, two residential streets crossing stop all ways, and the stem of a residential T stops.
+  - Where traffic only divides, like a slip lane splitting off, nothing is controlled.
+- **One-way streets** keep the direction the map gives them.
+  - An approach whose traffic only leaves the junction carries no hardware.
+  - One-way streets are painted without a centre line: white dashes between the lanes, a white edge line on the right and a yellow one on the left.
+- **Signals** stand on the far-right corner, on the right kerb of the street straight across, with a mast arm over that street's lanes and a head for each lane.
+  - At the top of a T the mast runs along the far kerb.
+  - Where no corner is clear, a single head stands on a post on the near right.
+  - Each junction runs two phases: the main street, then the street across it. That is 13 s green, 3 s amber and 2 s all-red each, offset from its neighbours.
+  - From 1 to 5 am the main street flashes amber and the street across it flashes red. After dark the lit lamp glows.
+- **Signs**: a stop or yield sign stands on the near-right corner, and a one-way of two lanes or more gets a second on the near left.
+  - Every controlled approach has a white stop line across its lanes, in the live ground and in the far-zoom bake.
+  - Posts step back along the kerb until they are clear of every carriageway, crosswalk, building and the water. Masts never reach into a wall.
+  - Lines and posts are placed along each street's own centre line, so they sit square to it even where the junction's centre is off the street (a jog).
+- **Street lamps** stand at the kerb: at junction corners and down each block, every 24 m downtown and 34 m elsewhere. The map's own lamps go in first.
+  - None stands in a carriageway (driveway and alley mouths included), on a crosswalk, inside a junction box or beside a signal.
+  - Downtown posts carry twin globe lanterns. Elsewhere a cobra head reaches out over the street, and its pool of light lands on the road.
+- Signal posts, sign posts and lamps are solid. `city-district.test.js` checks the hardware's placement, the signal phases and the paint.
+
 - `tools/city/bake-joliet.js` is the offline baker. It uses Node built-ins only, and its scale, rotation and bounding box are constants at the top of the file.
   - The first bake makes one Overpass query and caches it in `tools/city/joliet-osm-raw.json`.
   - Every later bake reads that cache. A cache fetched for another bounding box is refused, so change the box and run with `--refresh` (or without `--offline`) to fetch it again.
