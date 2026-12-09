@@ -385,6 +385,8 @@ test('businesses are off-brand versions: no real name on a sign, none on a house
   for (const bad of [/mcdonald/i, /walgreens/i, /wendy'?s/i, /domino'?s/i, /popeyes/i, /autozone/i, /exxon\b/i, /\bbp\b/i, /harrah/i, /caesar/i])
     assert.ok(!biz.some((b) => bad.test(b.bz[1])), 'a chain under its own name: ' + bad);
   assert.ok(biz.some((b) => b.bz[1] === "McDougal's") && biz.some((b) => b.bz[1] === 'Walgrains'));
+  // Local spots wear their hand-made puns (brands.js LOCAL), not a one-letter twist.
+  for (const pun of ["Romeo's Tavern", 'The Blue Tamale', 'Taquería Casa Rosada']) assert.ok(biz.some((b) => b.bz[1] === pun), pun);
   // One pole sign to each filling station or drive-in, and on a business of that kind.
   const poles = A.buildings.filter((b) => b.pl);
   assert.ok(poles.length >= 3);

@@ -122,6 +122,35 @@ const CHAINS = [
 ];
 
 // Words a twist leaves alone: the trade, the town, and the small words.
+// Joliet's own spots, each given a pun a local would catch in place of the
+// one-letter twist the rest get. Keyed on the real name, which never reaches
+// the asset; the business keeps its own kind and colours.
+const LOCAL = [
+  [/^juliet'?s tavern/i, "Romeo's Tavern"],
+  [/^rich (&|and) creamy/i, 'Rich & Dreamy'],
+  [/^the blue taco/i, 'The Blue Tamale'],
+  [/^the forge\b/i, 'The Anvil'],
+  [/^elder brewing/i, 'Elderberry Brewing Co.'],
+  [/^mygrain brewing/i, 'MyGrind Brewing Company'],
+  [/^judge'?s bar/i, "Jury's Bar"],
+  [/^maneuvers/i, 'Manners & Co.'],
+  [/^vela.?s restaurant/i, "Candela's Restaurant & Lounge"],
+  [/^puerto escondido/i, 'Puerto Perdido'],
+  [/^taquer[ií]a los comales/i, 'Taquería Los Tamales'],
+  [/^taquer[ií]a casa blanca/i, 'Taquería Casa Rosada'],
+  [/^supermercado casa blanca/i, 'Supermercado Casa Rosada'],
+  [/^super mercados el g[uü]ero/i, 'Super Mercados El Güerito'],
+  [/^carnicer[ií]a r[ií]o grande/i, 'Carnicería Río Chico'],
+  [/^plaza robles/i, 'Plaza Pinos'],
+  [/^el camale[oó]n/i, 'La Iguana Bar and Grill'],
+  [/^la pupusera/i, 'La Pupusería Linda'],
+  [/^tamales korinna/i, 'Tamales Karina'],
+  [/^catrina/i, "Calavera's"],
+  [/^hotel plaza/i, 'Hotel Piazza'],
+  [/^andy'?s handyman/i, "Randy's Handyman Service"],
+  [/^joe'?s food mart/i, "Moe's Food Mart"],
+  [/^joliet discount zone/i, 'Joliet Discount Corner'],
+];
 const KEEP = new Set(('a an and & the of de del la las los el y en on at in to for co co. company inc inc. llc ltd ' +
   'joliet chicago illinois will county route 66 downtown cass jefferson collins ottawa scott clinton washington ' +
   'van buren cass broadway river des plaines nicholson raynor center centre plaza main ' +
@@ -257,6 +286,7 @@ function offBrand(t, seed) {
   if (!kind) return null;
   // An office's name is usually a person's: those get an invented one.
   if (!t.name || kind === 'law' || kind === 'insurance' || kind === 'office') return inventBusiness(kind, seed);
+  for (const [re, n] of LOCAL) if (re.test(t.name)) return { name: n, kind, pal: kindPal(kind, seed), chain: false };
   const twisted = twistName(t.name, seed);
   return { name: twisted || inventBusiness(kind, seed).name, kind, pal: kindPal(kind, seed), chain: false };
 }
@@ -304,4 +334,4 @@ function inventBusiness(kind, seed) {
   return { name, kind: BANK[kind] ? kind : 'shop', pal: kindPal(kind, seed), chain: false, invented: true };
 }
 
-module.exports = { KINDS, CHAINS, offBrand, inventBusiness, twistName, kindOf, hash01 };
+module.exports = { KINDS, CHAINS, LOCAL, offBrand, inventBusiness, twistName, kindOf, hash01 };
