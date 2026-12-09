@@ -59,6 +59,9 @@ Landmarks:
 - **Parks:** every named park shows its name on a limestone sign by its busiest street. A park on the river keeps a riverwalk along it.
   - Nothing is invented inside a public park, so the park's theatre stays itself.
   - A fountain the map draws 12 m or more across stands as a grand fountain.
+- **Movable bridges:** each of the river's bascules (Cass, Jefferson and Ruby Streets, and one more) has a tender's house on the bank. The house is limestone with a window all round and a copper pyramid roof.
+  - A bascule's deck is steel grating, with its two leaves meeting at a joint mid-span.
+  - The railroad's lift span stands between two lattice steel towers, each with its machinery house on top.
 - **Churches:** three in four are Joliet limestone, under steep slate roofs that follow the plan: the nave, plus a transept where the plan widens.
   - Their walls carry stained-glass lancets.
   - The tower clears the ridge, and the roofs and spire throw their shadows.

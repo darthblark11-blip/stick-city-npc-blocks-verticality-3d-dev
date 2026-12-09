@@ -340,6 +340,35 @@ test('Bicentennial Park keeps its band shell, fountain, riverwalk and name, and 
   assert.equal(r(`CityDistrict.drawGroundLive(viewLeft, viewTop, viewRight, viewBottom)`), true);
 });
 
+test("the river's movable bridges keep a tender's house by each bascule and towers over each lift", () => {
+  const K = A.units.unitsPerRealMeter;
+  const movable = A.decks.filter((d) => d.mv);
+  const bascules = movable.filter((d) => d.mv === 1), lifts = movable.filter((d) => d.mv === 2);
+  assert.ok(bascules.length >= 3 && lifts.length >= 1, JSON.stringify(movable.map((d) => d.mv)));
+  const near = (q, d, r) => { const p = d.p; return Math.min(...[0, p.length - 2].map((k) => Math.hypot(p[k] - q[1], p[k + 1] - q[2]))) < r; };
+  // A house on the bank at one end of every bascule, off the water.
+  for (const d of bascules) {
+    const h = A.pieces.filter((q) => q[0] === 3 && near(q, d, 22 * K));
+    assert.equal(h.length, 1, JSON.stringify(d.p));
+    assert.equal(inWater(h[0][1], h[0][2]), false);
+  }
+  // A tower at each end of every lift span.
+  for (const d of lifts) assert.equal(A.pieces.filter((q) => q[0] === 4 && near(q, d, 1)).length, 2);
+  // Both kinds draw, and the steel of their spans goes down with the live ground.
+  const { r, at } = level1();
+  for (const kind of [3, 4]) {
+    const q = A.pieces.find((p) => p[0] === kind);
+    at(q[1], q[2] + 200);
+    const n = r(`(() => { CityDistrict.resetStats(); const m = [], rf = []; CityDistrict.collectMasses(m, rf, false);
+      const mine = m.filter((b) => b.piece && b.kind === ${kind}); for (const b of mine) CityDistrict.draw(b, 0);
+      return CityDistrict.diagnostics().pieces === mine.length ? mine.length : -1; })()`);
+    assert.ok(n > 0, `kind ${kind}: ${n}`);
+  }
+  const d = bascules[0];
+  at((d.p[0] + d.p[2]) / 2, (d.p[1] + d.p[3]) / 2);
+  assert.equal(r(`CityDistrict.drawGroundLive(viewLeft, viewTop, viewRight, viewBottom)`), true);
+});
+
 test('parked Leon EVs are drawn once a frame, in the depth pass, never again on top of it', () => {
   const files = FILES.slice(0, FILES.indexOf('city-district.js')).concat(['leon-ev.js', 'city-district.js', 'game.js']);
   const h = load({ seed: 5, search: '?city=joliet', files, globals: { __cityAsset: A } });

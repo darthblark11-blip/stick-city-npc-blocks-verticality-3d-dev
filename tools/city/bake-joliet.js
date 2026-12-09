@@ -385,14 +385,16 @@ async function main() {
       for (const part of G.clipLineToRect(line, DX0 - 27 * K, DY0 - 27 * K, DX1 + 27 * K, DY1 + 27 * K)) {
         const p = G.simplifyLine(part, 0.4 * K);
         roads.push({ osm: 'w' + el.id, cls, w: wm * K, p, bridge, layer: num(t.layer) || 0, name: t.name || '', ow });
-        if (bridge) decks.push({ kind: CAR_ROADS.has(cls) || cls === 'service' ? 'road' : 'foot', p, half: (wm * K) / 2 + 1.2 * K });
+        // A movable span (Joliet's bascules, the railroads' lifts) says how it moves.
+        const movable = t.bridge === 'movable' ? (t['bridge:movable'] || 'bascule') : '';
+        if (bridge) decks.push({ kind: CAR_ROADS.has(cls) || cls === 'service' ? 'road' : 'foot', p, half: (wm * K) / 2 + 1.2 * K, movable });
       }
     } else if (t.railway && ['rail', 'light_rail', 'subway', 'tram', 'narrow_gauge', 'abandoned', 'disused', 'preserved'].includes(t.railway)) {
       for (const part of G.clipLineToRect(line, DX0 - 27 * K, DY0 - 27 * K, DX1 + 27 * K, DY1 + 27 * K)) {
         const p = G.simplifyLine(part, 0.35 * K);
         rails.push({ osm: 'w' + el.id, kind: t.railway === 'abandoned' || t.railway === 'disused' ? 'abandoned' : 'rail',
           p, bridge, service: t.service || '' });
-        if (bridge) decks.push({ kind: 'rail', p, half: 5 * K });
+        if (bridge) decks.push({ kind: 'rail', p, half: 5 * K, movable: t.bridge === 'movable' ? (t['bridge:movable'] || 'lift') : '' });
       }
     } else if (t.waterway && ['river', 'canal', 'stream', 'ditch', 'drain'].includes(t.waterway) && t.tunnel !== 'culvert' && t.tunnel !== 'yes') {
       for (const part of G.clipLineToRect(line, DX0 - 53 * K, DY0 - 53 * K, DX1 + 53 * K, DY1 + 53 * K))
@@ -666,7 +668,7 @@ async function main() {
     `${ft(1)} stop and ${ft(2)} yield signs; ${barOnly} stop lines with no kerb for their pole`);
 
   // ---- Parks: Bicentennial Park's band shell, riverwalks, fountains, name signs ---------
-  // pieces: [kind (0 band shell, 1 name sign, 2 grand fountain), x, y, facing (radians: the way
+  // pieces: [kind (0 band shell, 1 name sign, 2 grand fountain, 3 bridge tender's house, 4 lift tower), x, y, facing (radians: the way
   // its open side or its lettered face looks), half depth (along the facing),
   // half width (across it), text (into pieceText) or -1].
   // walks:  a park's promenade along the water: p, the water's edge; s, the
@@ -800,6 +802,34 @@ async function main() {
   }
   log(`parks ${parks.length}: ${setPieces.filter((q) => q[0] === 0).length} band shell, ${setPieces.filter((q) => q[0] === 1).length} name signs ` +
     `(${pieceText.length} parks), ${walks.length} riverwalks (${Math.round(walks.reduce((m, w) => m + G.lineLength(w.p), 0) / K)} m), ${mappedFountains} mapped fountains`);
+
+  // ---- Movable bridges: a tender's house by each bascule, towers over each lift ---------
+  // pieces kind 3: the bridge tender's house, on the bank beside one end of a
+  // bascule, just off its deck; kind 4: a lift span's tower, astride the
+  // track at each end of the span.
+  let tenders = 0, liftTowers = 0;
+  for (const d of decks) {
+    if (!d.movable || !d.p || d.p.length < 4) continue;
+    const n = d.p.length, ax = d.p[0], ay = d.p[1], bx = d.p[n - 2], by = d.p[n - 1], L = Math.hypot(bx - ax, by - ay);
+    if (L < 10 * K) continue;
+    const tx = (bx - ax) / L, ty = (by - ay) / L, nx = -ty, ny = tx;
+    if (d.movable === 'lift') {
+      for (const [ex, ey] of [[ax, ay], [bx, by]]) { setPieces.push([4, ex, ey, Math.atan2(ty, tx), 2.6 * K, d.half + 1.2 * K, -1]); liftTowers++; }
+      continue;
+    }
+    let placed = false;
+    for (const [ex, ey, back, sg] of [[ax, ay, -1, 1], [ax, ay, -1, -1], [bx, by, 1, 1], [bx, by, 1, -1]]) {
+      for (let st = 0; st < 8 && !placed; st++) {
+        const x = ex + tx * back * (2 + st * 2) * K + nx * sg * (d.half + 3.2 * K), y = ey + ty * back * (2 + st * 2) * K + ny * sg * (d.half + 3.2 * K);
+        if (!inDistrict(x, y) || inWater(x, y) || inBuilding(x, y, 3 * K) || roadNear(x, y, 1.5 * K) || keepClear(x, y, 2 * K)) continue;
+        setPieces.push([3, x, y, Math.atan2(-ny * sg, -nx * sg), 2.2 * K, 2.2 * K, -1]);
+        clearSpots.push([x, y, 4 * K]);
+        tenders++; placed = true;
+      }
+      if (placed) break;
+    }
+  }
+  log(`movable bridges: ${decks.filter((d) => d.movable).length} spans, ${tenders} tender houses, ${liftTowers} lift towers`);
 
   // ---- Street lamps ---------------------------------------------------------------
   // A column at the kerb at the corners of the junctions and down each block
@@ -1207,8 +1237,12 @@ async function main() {
     if (w.inner.length) o.i = w.inner.map(intArr);
     return o;
   });
-  const outDecks = decks.map((d) => d.ring ? { k: 3, p: intArr(d.ring) } :
-    { k: d.kind === 'road' ? 0 : d.kind === 'rail' ? 1 : 2, w: r1(d.half * 2), p: intArr(d.p) });
+  const outDecks = decks.map((d) => {
+    if (d.ring) return { k: 3, p: intArr(d.ring) };
+    const o = { k: d.kind === 'road' ? 0 : d.kind === 'rail' ? 1 : 2, w: r1(d.half * 2), p: intArr(d.p) };
+    if (d.movable) o.mv = d.movable === 'lift' ? 2 : 1;
+    return o;
+  });
   const outAreas = areas.filter((a) => a.kind).map((a) => {
     const o = { k: AK[a.kind], p: intArr(a.ring) };
     if (a.treatment) o.t = ['plain', 'fenced', 'plaza', 'alley'].indexOf(a.treatment);
@@ -1300,7 +1334,7 @@ async function main() {
     // toward the traffic it faces), stop line x0, y0, x1, y1 (all 0 on an
     // approach's second pole), heads]. signals: [x, y, cycle offset x1000].
     furniture, signals: signalJ,
-    // Park set pieces: [kind (0 band shell, 1 name sign, 2 grand fountain), x, y, facing, half
+    // Set pieces: [kind (0 band shell, 1 name sign, 2 grand fountain, 3 bridge tender's house, 4 lift tower), x, y, facing, half
     // depth, half width, text (into pieceText) or -1]; walks: promenades along
     // the water, p its edge and s the side the land lies (+1 right of p).
     pieces: outPieces, pieceText, walks: outWalks,

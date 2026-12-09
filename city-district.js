@@ -607,6 +607,8 @@ const CityDistrict = (() => {
       }
       ctx.setLineDash([]);
     }
+    // A movable span's steel, over its road or its track.
+    if (c.d) for (const id of c.d) if (A.decks[id].mv) drawMovableDeck(ctx, A.decks[id]);
     // Chain-link round the fenced lots (their posts are solid pieces).
     if (c.p) {
       ctx.strokeStyle = 'rgba(70,74,78,.9)'; ctx.lineWidth = 2.4 * Math.sqrt(SK); ctx.beginPath();
@@ -1797,6 +1799,7 @@ const CityDistrict = (() => {
       drawWaterLive(ctx, F);
       drawWalksLive(ctx, F);
       drawRoadsLive(ctx, F);
+      for (let i = 0; i < gnD; i++) { const d = A.decks[glD[i]]; if (d.mv) drawMovableDeck(ctx, d); }
       drawFencesAndPlinths(ctx);
     } finally { ctx.restore(); }
     stats.ground = 1; stats.groundAreas = gnA; stats.groundRoads = gnR; stats.groundCells = gnC;
@@ -2259,6 +2262,8 @@ const CityDistrict = (() => {
       ctx.globalAlpha = 1; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.setLineDash(NO_DASH);
       if (b.kind === 0) drawBandShell(ctx, b, ux, uy);
       else if (b.kind === 2) drawGrandFountain(ctx, b, ux, uy);
+      else if (b.kind === 3) drawTenderHouse(ctx, b, ux, uy);
+      else if (b.kind === 4) drawLiftTower(ctx, b, ux, uy);
       else drawParkSign(ctx, b, ux, uy);
     } finally { ctx.restore(); }
     stats.pieces++;
@@ -2459,6 +2464,100 @@ const CityDistrict = (() => {
     C(x, y, .5 * UK, z1); ctx.fillStyle = 'rgba(250,254,255,.9)'; ctx.fill();
   }
 
+  // A bascule's tender's house: two storeys of limestone with a window all
+  // round each, under a copper pyramid roof.
+  function drawTenderHouse(ctx, b, ux, uy) {
+    const hd = b.hd, hw = b.hw, zt = 6.2 * UK, zr = zt + 2.4 * UK;
+    drawBoxSides(ctx, b, ux, uy, hd, hw, () => zt, [204, 194, 170]);
+    const fx = b.fx, fy = b.fy, rx = -fy, ry = fx;
+    const P = (u, v, z) => [b.x + fx * u + rx * v + ux * z, b.y + fy * u + ry * v + uy * z];
+    const night = (typeof sceneLightDaylight === 'function' ? sceneLightDaylight() : 1) < .48;
+    // A window in each face the lean shows, upstairs where the tender sits.
+    for (const [nu, nv] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = fx * nu + rx * nv, ny = fy * nu + ry * nv;
+      if (nx * ux + ny * uy >= 0) continue;
+      const cu = nu * hd, cv = nv * hw, au = nv ? .55 * hd : 0, av = nu ? .55 * hw : 0;
+      const a = P(cu - au, cv - av, 3.6 * UK), c = P(cu + au, cv + av, 3.6 * UK), e = P(cu + au, cv + av, 5.4 * UK), g = P(cu - au, cv - av, 5.4 * UK);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(c[0], c[1]); ctx.lineTo(e[0], e[1]); ctx.lineTo(g[0], g[1]); ctx.closePath();
+      ctx.fillStyle = night ? 'rgb(255,206,128)' : 'rgb(72,104,122)'; ctx.fill(); ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1; ctx.stroke();
+    }
+    // The roof: four faces up to its point, the far ones first, each by the sun.
+    sunVec(SUN);
+    const apex = P(0, 0, zr), cs = [P(hd, -hw, zt), P(hd, hw, zt), P(-hd, hw, zt), P(-hd, -hw, zt)];
+    const faces = [];
+    for (let k = 0; k < 4; k++) {
+      const a = cs[k], c = cs[(k + 1) % 4], mu = [hd, 0, -hd, 0][k], mv = [0, hw, 0, -hw][k];
+      const nx = fx * Math.sign(mu) + rx * Math.sign(mv), ny = fy * Math.sign(mu) + ry * Math.sign(mv);
+      faces.push([-(nx * ux + ny * uy), a, c, nx, ny]);
+    }
+    faces.sort((p, q) => p[0] - q[0]);
+    for (const [, a, c, nx, ny] of faces) {
+      const lit = Math.max(0, nx * SUN[0] + ny * SUN[1]) / Math.hypot(SUN[0], SUN[1]);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(c[0], c[1]); ctx.lineTo(apex[0], apex[1]); ctx.closePath();
+      ctx.fillStyle = SPIRE_STYLES[lit < .3 ? 0 : lit < .7 ? 1 : 2]; ctx.fill(); ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.2; ctx.stroke();
+    }
+  }
+  // A lift span's tower: four steel legs braced in X's on the faces the lean
+  // shows, and the machinery house on top where the cables turn.
+  function drawLiftTower(ctx, b, ux, uy) {
+    const hd = b.hd, hw = b.hw, H = 22 * UK, fx = b.fx, fy = b.fy, rx = -fy, ry = fx;
+    const P = (u, v, z) => [b.x + fx * u + rx * v + ux * z, b.y + fy * u + ry * v + uy * z];
+    const legs = [[hd, -hw], [hd, hw], [-hd, hw], [-hd, -hw]];
+    ctx.lineCap = 'butt';
+    // The bracing, on each face the camera sees.
+    ctx.beginPath();
+    for (let k = 0; k < 4; k++) {
+      const [au, av] = legs[k], [cu, cv] = legs[(k + 1) % 4];
+      const mu = (au + cu) / 2, mv = (av + cv) / 2, nx = fx * Math.sign(mu) + rx * Math.sign(mv), ny = fy * Math.sign(mu) + ry * Math.sign(mv);
+      if (nx * ux + ny * uy >= 0) continue;
+      for (let z = 0; z < H; z += 4 * UK) {
+        const z1 = Math.min(H, z + 4 * UK), p0 = P(au, av, z), p1 = P(cu, cv, z1), p2 = P(cu, cv, z), p3 = P(au, av, z1);
+        ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.moveTo(p2[0], p2[1]); ctx.lineTo(p3[0], p3[1]);
+        ctx.moveTo(p3[0], p3[1]); ctx.lineTo(p1[0], p1[1]);
+      }
+    }
+    ctx.strokeStyle = 'rgb(52,58,62)'; ctx.lineWidth = Math.max(1, .16 * UK); ctx.stroke();
+    // The legs.
+    ctx.beginPath();
+    for (const [u, v] of legs) { const p0 = P(u, v, 0), p1 = P(u, v, H); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); }
+    ctx.strokeStyle = CEL_INK; ctx.lineWidth = Math.max(2, .5 * UK); ctx.stroke();
+    ctx.strokeStyle = 'rgb(84,94,98)'; ctx.lineWidth = Math.max(1, .3 * UK); ctx.stroke();
+    // The machinery house on top, and its roof.
+    const fake = { x: b.x + ux * H, y: b.y + uy * H, fx, fy };
+    drawBoxSides(ctx, fake, ux, uy, hd * 1.1, hw * 1.05, () => 3 * UK, [96, 104, 108]);
+    const t0 = P(hd * 1.1, -hw * 1.05, H + 3 * UK), t1 = P(hd * 1.1, hw * 1.05, H + 3 * UK), t2 = P(-hd * 1.1, hw * 1.05, H + 3 * UK), t3 = P(-hd * 1.1, -hw * 1.05, H + 3 * UK);
+    ctx.beginPath(); ctx.moveTo(t0[0], t0[1]); ctx.lineTo(t1[0], t1[1]); ctx.lineTo(t2[0], t2[1]); ctx.lineTo(t3[0], t3[1]); ctx.closePath();
+    ctx.fillStyle = 'rgb(118,126,128)'; ctx.fill(); ctx.strokeStyle = CEL_INK; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.lineCap = 'round';
+  }
+  // A movable span on its deck: a bascule's leaves of steel grating meeting
+  // at a joint in the middle; a lift's span between its two trusses.
+  const GRATE_DASH = [.14 * UK, .5 * UK];
+  function drawMovableDeck(ctx, d) {
+    if (!d.mv || !d.p || d.p.length < 4) return;
+    const p = d.p, n = p.length, ax = p[0], ay = p[1], bx = p[n - 2], by = p[n - 1], L = Math.hypot(bx - ax, by - ay);
+    if (!(L > 0)) return;
+    const tx = (bx - ax) / L, ty = (by - ay) / L, nx = -ty, ny = tx, hw = d.w / 2 - .7 * UK;
+    ctx.save();
+    try {
+      ctx.lineCap = 'butt'; ctx.setLineDash(NO_DASH);
+      if (d.mv === 1) {
+        ctx.beginPath(); ctx.moveTo(ax + tx * .12 * L, ay + ty * .12 * L); ctx.lineTo(bx - tx * .12 * L, by - ty * .12 * L);
+        ctx.strokeStyle = 'rgba(70,80,92,.5)'; ctx.lineWidth = hw * 2; ctx.stroke();
+        ctx.setLineDash(GRATE_DASH); ctx.strokeStyle = 'rgba(30,34,40,.45)'; ctx.stroke(); ctx.setLineDash(NO_DASH);
+        const mx = (ax + bx) / 2, my = (ay + by) / 2;
+        ctx.beginPath(); ctx.moveTo(mx - nx * hw, my - ny * hw); ctx.lineTo(mx + nx * hw, my + ny * hw);
+        ctx.strokeStyle = 'rgb(24,26,30)'; ctx.lineWidth = .3 * UK; ctx.stroke();
+      } else {
+        ctx.beginPath();
+        for (const s of [-1, 1]) { ctx.moveTo(ax + nx * s * hw, ay + ny * s * hw); ctx.lineTo(bx + nx * s * hw, by + ny * s * hw); }
+        ctx.strokeStyle = 'rgb(46,52,56)'; ctx.lineWidth = .6 * UK; ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+        ctx.setLineDash([.3 * UK, 2.6 * UK]); ctx.strokeStyle = 'rgba(46,52,56,.8)'; ctx.lineWidth = hw * 2; ctx.stroke();
+      }
+    } finally { ctx.setLineDash(NO_DASH); ctx.restore(); }
+  }
+
   // Their shadows: the outline of each, carried along the sun by its height.
   const hullPts = [];
   function pieceShadows(ctx, ox, oy) {
@@ -2481,6 +2580,10 @@ const CityDistrict = (() => {
       } else if (b.kind === 2) {
         for (let k = 0; k < 12; k++) { const a = k / 12 * TAU, c = Math.cos(a) * b.hw, s2 = Math.sin(a) * b.hw; add(c, s2, 0); add(c, s2, .6 * UK); }
         add(0, 0, 3.8 * UK);
+      } else if (b.kind === 3 || b.kind === 4) {
+        const zt = b.kind === 3 ? 6.2 * UK : 25 * UK;
+        for (const u of [-b.hd, b.hd]) for (const v of [-b.hw, b.hw]) { add(u, v, 0); add(u, v, zt); }
+        if (b.kind === 3) add(0, 0, 8.6 * UK);
       } else for (const u of [-b.hd, b.hd]) for (const v of [-b.hw, b.hw]) { add(u, v, 0); add(u, v, u < 0 ? 1.35 * UK : .55 * UK); }
       const h = convexHull(hullPts);
       ctx.beginPath();
