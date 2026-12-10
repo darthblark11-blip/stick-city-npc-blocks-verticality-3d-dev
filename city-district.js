@@ -2861,7 +2861,12 @@ const CityDistrict = (() => {
         frameAtCum(J.p, J.cum, c.s, FR2);
         const dot = FR2[2] * d * hx + FR2[3] * d * hy;
         if (dot < -.6) continue;
-        const w = 1 + 2 * Math.max(0, dot);
+        let w = 1 + 2 * Math.max(0, dot);
+        // Fleeing: whichever way leads away from the gunfire.
+        if (car.panic && car.panic.until > (typeof millis === 'function' ? +millis() || 0 : 0)) {
+          const ax = car.ev.x - car.panic.x, ay = car.ev.y - car.panic.y, am = Math.hypot(ax, ay) || 1;
+          w *= .2 + 4 * Math.max(0, (FR2[2] * d * ax + FR2[3] * d * ay) / am);
+        }
         opts.push([c.j, c.s, d, w]); total += w;
       }
     }
@@ -2896,6 +2901,27 @@ const CityDistrict = (() => {
     setLane(car, R);
     return true;
   }
+  // A gunshot (cityNoise: every round fired, as the pedestrians hear it) within
+  // earshot -- half again a pedestrian's, 50 m at least -- and the driver
+  // panics for twelve seconds: flat out and away. Facing the shooting on a
+  // two-way street, it turns about.
+  function hear(car, noise, now) {
+    const ev = car.ev, fc = typeof frameCount === 'number' ? frameCount : 0;
+    for (let i = noise.length - 1; i >= 0; i--) {
+      const n = noise[i];
+      if (fc - n.t > 18 || n.t <= (car.heard === undefined ? -1 : car.heard)) continue;
+      const d = Math.hypot(ev.x - n.x, ev.y - n.y);
+      if (d > Math.max(1000, (n.r || 620) * 1.6)) continue;
+      car.heard = n.t;
+      const fresh = !(car.panic && now < car.panic.until);
+      car.panic = { x: n.x, y: n.y, until: now + 12000 };
+      const R = tr.roads[car.ri];
+      if (fresh && !ev.loose && !R.ow && d < 900 && (n.x - ev.x) * Math.sin(ev.angle) - (n.y - ev.y) * Math.cos(ev.angle) > 0) {
+        car.dir = -car.dir; setLane(car, R); car.v *= .3; car.stopBar = null;
+      }
+      return;
+    }
+  }
   function signalFlashing() {
     const cal = typeof worldCalendar === 'function' ? worldCalendar() : null;
     return !!cal && cal.hour >= 1 && cal.hour < 5;
@@ -2907,7 +2933,9 @@ const CityDistrict = (() => {
     // Back on its wheels: onto the street it was knocked about on, or gone.
     if (car.wasLoose) { car.wasLoose = false; if (!rejoin(car)) return false; }
     const R = tr.roads[car.ri];
-    let target = R.vmax;
+    // Gunfire heard (hear): flat out and away from it, stopping for nothing.
+    const panic = !!(car.panic && now < car.panic.until);
+    let target = panic ? R.vmax * 1.7 : R.vmax;
     // The next stop line on this side of the street.
     let bar = null, bd = Infinity;
     for (const b of R.bars) {
@@ -2915,7 +2943,7 @@ const CityDistrict = (() => {
       const d = (b.s - car.s) * car.dir;
       if (d > -K && d < bd && d < 40 * K) { bd = d; bar = b; }
     }
-    if (bar) {
+    if (bar && !panic) {
       const dist = bd - 2.6 * K;
       let stop = false, sign = bar.kind === 1 || bar.kind === 3;
       if (bar.kind === 0 && bar.sj >= 0) {
@@ -2936,20 +2964,20 @@ const CityDistrict = (() => {
     // The car ahead in its lane, and anybody in the road.
     const hx = Math.sin(ev.angle), hy = -Math.cos(ev.angle);
     const others = typeof activeParkingCars !== 'undefined' && activeParkingCars ? activeParkingCars : [];
-    for (let q = 0; q < others.length; q++) {
+    if (!panic) for (let q = 0; q < others.length; q++) {
       const o = others[q];
       if (!o || o === ev || !(o.hp > 0)) continue;
       const dx = o.x - ev.x, dy = o.y - ev.y, ahead = dx * hx + dy * hy;
       if (ahead <= 0 || ahead > 24 * K || Math.abs(dx * hy - dy * hx) > 1.8 * K) continue;
       target = Math.min(target, Math.sqrt(2 * 5 * K * Math.max(0, ahead - 6.5 * K)));
     }
-    for (const a of actors) {
+    if (!panic) for (const a of actors) {
       const dx = a.x - ev.x, dy = a.y - ev.y, ahead = dx * hx + dy * hy;
       if (ahead <= 0 || ahead > 12 * K || Math.abs(dx * hy - dy * hx) > 2.4 * K) continue;
       target = Math.min(target, Math.sqrt(2 * 7 * K * Math.max(0, ahead - 4.2 * K)));
     }
     const v0 = car.v;
-    car.v = car.v < target ? Math.min(target, car.v + 2.6 * K * dt) : Math.max(target, car.v - 9 * K * dt);
+    car.v = car.v < target ? Math.min(target, car.v + (panic ? 4.5 : 2.6) * K * dt) : Math.max(target, car.v - 9 * K * dt);
     ev.braking = car.v < v0 - 1e-6 || car.v < .3 * K;
     ev.speed = car.v; ev.vx = hx * car.v; ev.vy = hy * car.v; ev.angVel = 0;
     car.stuck = car.v < .3 * K ? car.stuck + dt : 0;
@@ -2963,8 +2991,25 @@ const CityDistrict = (() => {
       const hit = LeonEV.resolveVehicleActorHit(ev, a);
       if (!hit) continue;
       a.x += hit.pushX; a.y += hit.pushY;
-      if (a !== player && hit.severity === 'NUDGE' && !(a._carHitCooldown > 0) && typeof startVehicleNudgeFall === 'function') startVehicleNudgeFall(a, hit, ev);
-      car.v *= .4;
+      if (a !== player && !(a._carHitCooldown > 0)) {
+        // A fleeing driver runs straight through: a hard enough hit is a kill.
+        if (hit.severity === 'LETHAL' && typeof spawnRoadkillCorpse === 'function') { spawnRoadkillCorpse(a, hit, ev); a._carHitCooldown = 60; }
+        else if (hit.severity === 'NUDGE' && typeof startVehicleNudgeFall === 'function') startVehicleNudgeFall(a, hit, ev);
+      }
+      car.v *= panic ? .85 : .4;
+    }
+    // Fleeing, it stops for no car either: it hits it, and both go spinning
+    // (LeonEV.resolveContact) on their tyres.
+    if (panic && LeonEV.obbVsObb && LeonEV.resolveContact) for (let q = 0; q < others.length; q++) {
+      const o = others[q];
+      if (!o || o === ev || !(o.hp > 0) || Math.abs(o.x - ev.x) > 100 || Math.abs(o.y - ev.y) > 100) continue;
+      const oa = Number.isFinite(o.visAngle) ? o.visAngle : (o.angle || 0);
+      const c = LeonEV.obbVsObb(ev.x, ev.y, ev.angle, LeonEV.CAR_HW, LeonEV.CAR_HL, o.x, o.y, oa, LeonEV.CAR_HW, LeonEV.CAR_HL);
+      if (!c) continue;
+      c.obj = o;
+      LeonEV.resolveContact(ev, c);
+      ev.loose = true; ev._rest = 0; car.wasLoose = true;
+      return true;
     }
     // Onto its lane, smoothly: across a junction it swings round the corner.
     if (car.merge > 0) car.merge -= dt;
@@ -2986,8 +3031,10 @@ const CityDistrict = (() => {
     if (typeof enemiesList !== 'undefined' && enemiesList) for (const e of enemiesList) if (e && !e.dead && Math.abs(e.x - px) < 2600 && Math.abs(e.y - py) < 2600) actors.push(e);
     if (typeof allies !== 'undefined' && allies) for (const a of allies) if (a && !a.dead) actors.push(a);
     const lists = carLists();
+    const noise = typeof cityNoise !== 'undefined' && cityNoise ? cityNoise : null;
     for (let i = tr.cars.length - 1; i >= 0; i--) {
       const c = tr.cars[i];
+      if (noise && noise.length) hear(c, noise, now);
       // Driven off by the player, or swept away with its world: not traffic now.
       if (player.drivingCar === c.ev || (lists[1] && lists[1].indexOf(c.ev) < 0)) { tr.cars.splice(i, 1); continue; }
       if (!(c.ev.hp > 0) || Math.hypot(c.ev.x - px, c.ev.y - py) > 2600 || c.stuck > 25) { dropCar(i); continue; }

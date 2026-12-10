@@ -448,6 +448,25 @@ test('light traffic: a few EVs drive the streets, keep to one-ways, and wait at 
   assert.equal(run.red.state, 0, JSON.stringify(run));
   assert.ok(run.red.speed < 0.3 * K && run.red.nose < 0.5 * K && run.red.nose > -5 * K, JSON.stringify(run));
   assert.ok(run.passed, JSON.stringify(run));
+  // The same car, the same red light -- but a shot fired 30 m behind it: the
+  // driver panics, and runs the red light flat out, away from the gunfire.
+  const g = start('?city=joliet&traffic=1');
+  g.at(bx - ux * 400 - uy * 2400, by - uy * 400 + ux * 2400);
+  const flee = JSON.parse(g.r(`(() => { let t = 0; globalThis.millis = () => t * 1000; worldCalendar = () => ({ hour: 14 });
+    let t0 = 0;
+    for (let s = .25; s < 40; s += .25) { t = s - .25; const was = CityDistrict.signalState(${f[3]}, ${f[4]}); t = s;
+      if (CityDistrict.signalState(${f[3]}, ${f[4]}) === 0 && was !== 0) { t0 = s; break; } }
+    t = t0;
+    const ev = CityDistrict.trafficSpawn(${bx - ux * 20 * K}, ${by - uy * 20 * K}, ${ux}, ${uy});
+    const nose = () => ((ev.x + Math.sin(ev.angle) * 45 - ${bx}) * ${ux} + (ev.y - Math.cos(ev.angle) * 45 - ${by}) * ${uy});
+    civilianNoise(${bx - ux * 50 * K}, ${by - uy * 50 * K}, 620, player);
+    let fastest = 0, passedAt = -1;
+    for (let k = 0; k < 360; k++) { t += 1 / 60; CityDistrict.trafficTick(1 / 60); fastest = Math.max(fastest, ev.speed || 0);
+      if (passedAt < 0 && nose() > 4 * ${K}) passedAt = k; }
+    return JSON.stringify({ state: CityDistrict.signalState(${f[3]}, ${f[4]}), passedAt, fastest }); })()`));
+  assert.equal(flee.state, 0, 'still red');
+  assert.ok(flee.passedAt > 0, 'ran the red light: ' + JSON.stringify(flee));
+  assert.ok(flee.fastest > 12 * K, 'flat out: ' + JSON.stringify(flee));
   // Each car has somebody at the wheel; after dark its headlights are the
   // player's flashlight beam (the four nearest), and by day there are none.
   const lights = JSON.parse(r(`(() => {
