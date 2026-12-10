@@ -510,7 +510,7 @@ test("a drive-by shows the player's own figure leaning out of the window, and th
   assert.equal(out.left, 'left'); assert.equal(out.right, 'right');
 });
 
-test('cars collide by their true outline, bounce and shove, and knock lamps and signs over', () => {
+test('cars collide by their true outline, knock each other loose to spin out, and knock lamps and signs over', () => {
   const files = FILES.slice(0, FILES.indexOf('city-district.js')).concat(['leon-ev.js', 'city-district.js', 'game.js']);
   const h = load({ seed: 5, search: '?city=joliet&traffic=0', files, globals: { __cityAsset: A } });
   const r = (c) => h.run(c);
@@ -549,17 +549,32 @@ test('cars collide by their true outline, bounce and shove, and knock lamps and 
     chunkMgr.chunks.clear(); goTo(${lamp.x}, ${lamp.y} + 100);
     const again = activeBuildings.find((b) => b.isStreetLight && Math.hypot(b.x - ${lamp.x}, b.y - ${lamp.y}) < 3);
     res.stayedDown = !!(again && again.fallen);
-    // A parked car rammed is shoved aside, and the rammer bounces off it.
+    // A parked car struck on its tail from the side is knocked loose: it
+    // slides and spins round on its tyres -- never jumping -- and comes to
+    // rest; the rammer, hit back as hard, spins out.
     goTo(${A.spawn.x}, ${A.spawn.y} + 40);
-    const parked = ev(${A.spawn.x} + 150, ${A.spawn.y} + 40, 0, true), ram = ev(${A.spawn.x} - 100, ${A.spawn.y} + 40, Math.PI / 2, false);
-    const px0 = parked.x, impact = drive(ram, 120);
-    res.ram = { shoved: parked.x - px0, impact, speed: Math.hypot(ram.vx, ram.vy) };
+    for (const list of [authoredCars, parkingCars, activeParkingCars]) list.length = 0;
+    const parked = ev(${A.spawn.x} + 150, ${A.spawn.y} + 10, 0, true), ram = ev(${A.spawn.x} - 160, ${A.spawn.y} + 40, Math.PI / 2, false);
+    const a0 = parked.angle;
+    let maxStep = 0, lx = parked.x, ly = parked.y, impact = 0, spun = 0, rest = -1;
+    for (let f = 0; f < 420; f++) {
+      frameCount++;
+      LeonEV.driveVehicleTank(ram, f < 60 ? 1 : 0, f < 60 ? 0 : .6, 0, 1 / 60, leonEVCanMoveAt);
+      impact = Math.max(impact, ram._impact || 0); ram._impact = 0; spun = Math.max(spun, ram._spin || 0);
+      stepLooseEVs();
+      maxStep = Math.max(maxStep, Math.hypot(parked.x - lx, parked.y - ly)); lx = parked.x; ly = parked.y;
+      if (rest < 0 && f > 70 && !parked.loose) rest = f;
+    }
+    res.ram = { maxStep, turned: Math.abs(parked.angle - a0), moved: Math.hypot(parked.x - (${A.spawn.x} + 150), parked.y - (${A.spawn.y} + 10)), rest, impact, spun };
     return JSON.stringify(res); })()`));
   assert.equal(out.inside, true);
   assert.equal(out.corner, false);
   for (const k of ['lamp', 'sign']) assert.deepEqual(out[k], { found: true, fallen: true, clear: true, passed: true }, k);
   assert.ok(out.stayedDown);
-  assert.ok(out.ram.shoved > 20 && out.ram.impact > 100 && out.ram.speed < 120, JSON.stringify(out.ram));
+  assert.ok(out.ram.maxStep < 10, `jumped ${out.ram.maxStep} in a frame`);
+  assert.ok(out.ram.turned > .5 && out.ram.moved > 20, JSON.stringify(out.ram));
+  assert.ok(out.ram.rest > 0, 'came to rest');
+  assert.ok(out.ram.impact > 100 && out.ram.spun > 0, JSON.stringify(out.ram));
 });
 
 test('parked Leon EVs are drawn once a frame, in the depth pass, never again on top of it', () => {

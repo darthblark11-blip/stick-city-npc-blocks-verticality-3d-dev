@@ -74,8 +74,11 @@ Traffic: a few Leon EVs drive the streets around you, five at most (`?traffic=N`
 - They're ordinary Leon EVs in the game's car lists, so they draw, throw shadows (and headlight cones), block like parked cars, and can be driven off.
 - A parked or moving car blocks along its own length, its outline turned with it.
 - The EV you drive collides by its true outline, a rotated box tested exactly against the solids and other cars.
-  - It bounces off a wall: the speed into it turns back with a little restitution, the speed along it scrapes off, and a glancing blow spins it. A hard knock shakes the screen.
-  - A car it rams is shoved aside, and a traffic car stalls for a moment.
+  - A blow is an impulse where the bodies meet, so speed and spin change together. A car is a rigid box balanced on two axles, front and back.
+  - A car struck is knocked loose and moves on its own tyres. Each axle grips sideways until the force passes the tyres' friction, then slides.
+  - Hit on the tail from the side, a car fishtails or spins out round its front axle and scrubs to a stop, smoothly, never jumping.
+  - Your own car, hit hard enough to turn it, spins out for a moment before the wheel is yours again. A hard knock shakes the screen.
+  - A traffic car knocked loose picks up its street again once it stops, easing back into its lane.
   - A traffic car that can't stop for someone bumps them aside, and knocks anyone but you off their feet at a fair clip.
 - Lamp posts, signal poles and stop and yield signs hit by a car at speed fall over the way it was going. A fallen lamp lies with its lantern broken, and a fallen signal lies with its heads dark.
   - Once down, they're no longer solid, lit or shadowed, and they stay down while you're in Joliet.

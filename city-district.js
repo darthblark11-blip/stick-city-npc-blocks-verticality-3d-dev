@@ -2877,12 +2877,36 @@ const CityDistrict = (() => {
     setLane(car, J);
     return true;
   }
+  // A car come to rest after a knock picks up its street again where it lies:
+  // the nearest point of the street it was on, the way it now faces (never
+  // the wrong way down a one-way), easing back into its lane. Too far off it,
+  // or facing back down a one-way, it is left where it lies.
+  function rejoin(car) {
+    const R = tr.roads[car.ri], ev = car.ev, K = UK;
+    let best = null;
+    for (let k = 0; k + 3 < R.p.length; k += 2) {
+      const ax = R.p[k], ay = R.p[k + 1], dx = R.p[k + 2] - ax, dy = R.p[k + 3] - ay, l2 = dx * dx + dy * dy, l = Math.sqrt(l2) || 1;
+      const t = l2 > 0 ? Math.max(0, Math.min(1, ((ev.x - ax) * dx + (ev.y - ay) * dy) / l2)) : 0, d = Math.hypot(ax + dx * t - ev.x, ay + dy * t - ev.y);
+      if (!best || d < best.d) best = { s: R.cum[k >> 1] + t * l, d, tx: dx / l, ty: dy / l };
+    }
+    if (!best || best.d > R.w / 2 + 4 * K) return false;
+    const dir = Math.sin(ev.angle) * best.tx - Math.cos(ev.angle) * best.ty >= 0 ? 1 : -1;
+    if (R.ow && dir !== R.ow) return false;
+    car.s = best.s; car.dir = dir; car.v = 0; car.stopBar = null; car.merge = 1.5;
+    setLane(car, R);
+    return true;
+  }
   function signalFlashing() {
     const cal = typeof worldCalendar === 'function' ? worldCalendar() : null;
     return !!cal && cal.hour >= 1 && cal.hour < 5;
   }
   function driveCar(car, dt, now, actors) {
-    const R = tr.roads[car.ri], ev = car.ev, K = UK;
+    const ev = car.ev, K = UK;
+    // Knocked loose by a blow (LeonEV.resolveContact): its tyres have it.
+    if (ev.loose) { car.wasLoose = true; car.v = 0; return true; }
+    // Back on its wheels: onto the street it was knocked about on, or gone.
+    if (car.wasLoose) { car.wasLoose = false; if (!rejoin(car)) return false; }
+    const R = tr.roads[car.ri];
     let target = R.vmax;
     // The next stop line on this side of the street.
     let bar = null, bd = Infinity;
@@ -2911,9 +2935,11 @@ const CityDistrict = (() => {
     }
     // The car ahead in its lane, and anybody in the road.
     const hx = Math.sin(ev.angle), hy = -Math.cos(ev.angle);
-    for (const o of tr.cars) {
-      if (o === car) continue;
-      const dx = o.ev.x - ev.x, dy = o.ev.y - ev.y, ahead = dx * hx + dy * hy;
+    const others = typeof activeParkingCars !== 'undefined' && activeParkingCars ? activeParkingCars : [];
+    for (let q = 0; q < others.length; q++) {
+      const o = others[q];
+      if (!o || o === ev || !(o.hp > 0)) continue;
+      const dx = o.x - ev.x, dy = o.y - ev.y, ahead = dx * hx + dy * hy;
       if (ahead <= 0 || ahead > 24 * K || Math.abs(dx * hy - dy * hx) > 1.8 * K) continue;
       target = Math.min(target, Math.sqrt(2 * 5 * K * Math.max(0, ahead - 6.5 * K)));
     }
@@ -2922,17 +2948,13 @@ const CityDistrict = (() => {
       if (ahead <= 0 || ahead > 12 * K || Math.abs(dx * hy - dy * hx) > 2.4 * K) continue;
       target = Math.min(target, Math.sqrt(2 * 7 * K * Math.max(0, ahead - 4.2 * K)));
     }
-    // Shoved aside by a blow (LeonEV.shove): stalled where it was knocked to.
-    const stunned = ev._stunUntil && now < ev._stunUntil;
-    if (stunned) target = 0;
     const v0 = car.v;
     car.v = car.v < target ? Math.min(target, car.v + 2.6 * K * dt) : Math.max(target, car.v - 9 * K * dt);
     ev.braking = car.v < v0 - 1e-6 || car.v < .3 * K;
-    ev.speed = car.v;
+    ev.speed = car.v; ev.vx = hx * car.v; ev.vy = hy * car.v; ev.angVel = 0;
     car.stuck = car.v < .3 * K ? car.stuck + dt : 0;
     car.s += car.dir * car.v * dt;
     if ((car.s < 0 || car.s > R.L) && !nextStreet(car, R)) return false;
-    if (stunned) return true;
     // A body it could not stop for is bumped aside -- and someone other than
     // the player knocked off their feet if it was going at a fair clip.
     if (car.v > 1.2 * K && LeonEV.resolveVehicleActorHit) for (const a of actors) {
@@ -2945,7 +2967,8 @@ const CityDistrict = (() => {
       car.v *= .4;
     }
     // Onto its lane, smoothly: across a junction it swings round the corner.
-    const t = laneTarget(car, tr.roads[car.ri]), k = Math.min(1, dt * 12);
+    if (car.merge > 0) car.merge -= dt;
+    const t = laneTarget(car, tr.roads[car.ri]), k = Math.min(1, dt * (car.merge > 0 ? 2.5 : 12));
     const nx = ev.x + (t[0] - ev.x) * k, ny = ev.y + (t[1] - ev.y) * k, mx = nx - ev.x, my = ny - ev.y;
     if (mx * mx + my * my > .25) ev.angle = Math.atan2(mx, -my);
     ev.x = nx; ev.y = ny;

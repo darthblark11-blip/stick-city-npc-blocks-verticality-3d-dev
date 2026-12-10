@@ -11680,6 +11680,7 @@ viewBottom = camY + height / zoom + shakePad;
      if (!isWin && doTick) {
        if (player.drivingCar) updatePlayerDrivingEV();
        else player.updatePlayer();
+       stepLooseEVs();
      }
      if (player.hp > 0 && !player.dead && !player.drivingCar) actorShow(player);
    } else if (!isWin && !isDead) {
@@ -43015,9 +43016,10 @@ function exitLeonEV() {
 // Whether the EV fits at (nx, ny) at its own heading, by its true outline -- a
 // rotated box (LeonEV.obbVsAabb / obbVsObb) -- against the solids and the
 // other cars round it. Where it does not, selfCar._contact is the deepest
-// overlap's push, for the bounce in LeonEV.stepVehicle. A lamp standard or a
-// street sign struck at speed goes over (knockOverPole) instead of stopping
-// the car, and a car struck hard is shoved aside.
+// overlap's push and what it hit, for the blow LeonEV.resolveContact deals
+// both (a car struck is knocked loose to slide on its tyres). A lamp standard
+// or a street sign struck at speed goes over (knockOverPole) instead of
+// stopping the car.
 const _evSeen = new Set();
 function evSolidsNear(x, y, reach, fn) {
   if (!colGrid) { for (let i = 0; i < activeBuildings.length; i++) fn(activeBuildings[i]); return; }
@@ -43053,17 +43055,24 @@ function leonEVCanMoveAt(nx, ny, selfCar) {
       const ca = Number.isFinite(c.visAngle) ? c.visAngle : (Number.isFinite(c.angle) ? c.angle : 0);
       const hit = LeonEV.obbVsObb(nx, ny, a, HW, HL, c.x, c.y, ca, HW, HL);
       if (!hit) continue;
-      // Knocked aside by a hard enough blow, once a frame.
-      const closing = -((selfCar.vx || 0) * hit.nx + (selfCar.vy || 0) * hit.ny);
-      if (closing > 70 && c._shovedFrame !== frameCount && typeof LeonEV.shove === 'function') {
-        c._shovedFrame = frameCount;
-        LeonEV.shove(c, -hit.nx, -hit.ny, Math.min(70, hit.depth + closing * .1), (hit.nx * Math.cos(a) + hit.ny * Math.sin(a)) * Math.min(.5, closing / 900));
-      }
       if (!deep || hit.depth > deep.depth) { hit.obj = c; deep = hit; }
     }
   }
   if (deep) { selfCar._contact = deep; return false; }
   return true;
+}
+
+// Cars knocked loose by a blow slide and spin on their tyres -- front and back
+// axles each gripping until they let go -- until they come to rest
+// (LeonEV.stepLoose). The player's own car is stepped by its drive.
+function stepLooseEVs() {
+  if (typeof LeonEV === 'undefined' || !LeonEV.stepLoose || !activeParkingCars) return;
+  const dt = Math.min(.05, Math.max(0, (typeof deltaTime === 'number' ? deltaTime : 16.7) / 1000));
+  for (let i = 0; i < activeParkingCars.length; i++) {
+    const c = activeParkingCars[i];
+    if (!c || !c.loose || (player && player.drivingCar === c)) continue;
+    LeonEV.stepLoose(c, dt, leonEVCanMoveAt);
+  }
 }
 
 // A lamp standard or a street sign struck by a car goes over the way the car

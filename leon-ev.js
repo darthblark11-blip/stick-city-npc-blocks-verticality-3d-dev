@@ -716,17 +716,143 @@
     }
     return { nx: ox * ca - oy * sa, ny: ox * sa + oy * ca, depth };
   }
-  // Knocked aside by a blow: the car is pushed dist along (nx, ny) and turned a
-  // little, and a traffic car stalls for a moment before it drives on.
-  function shove(car, nx, ny, dist, spin) {
-    if (!car || !(dist > 0)) return;
-    car.x += nx * dist; car.y += ny * dist;
-    if (spin) { car.angle = wrapAngle((car.angle || 0) + spin); if (Number.isFinite(car.visAngle)) car.visAngle = wrapAngle(car.visAngle + spin * .6); }
-    car._stunUntil = (typeof millis === 'function' ? +millis() || 0 : 0) + 1500;
+  // ---- Rigid-body knocks: two axles, an impulse where the blow lands ----------------------
+  // A car is a rigid box of mass MASS and moment INERTIA, balanced on two axles
+  // AXLE before and behind its middle. A blow is an impulse at the point of
+  // contact (resolveContact): it changes the car's speed and its spin at once,
+  // as a struck body does -- a side blow to the tail swings the tail round the
+  // front axle. On its tyres (stepLoose) each axle grips sideways in
+  // proportion to its slip until the force passes the tyres' friction, and
+  // then slides: so a car knocked loose fishtails, spins out and scrubs to a
+  // stop, smoothly, frame by frame. Nothing is ever moved by a jump.
+  const MASS = 1, INERTIA = MASS * (2 * CAR_HW * 2 * CAR_HW + 2 * CAR_HL * 2 * CAR_HL) / 12, AXLE = 30;
+  const G = 196;   // 9.8 m/s/s at 20 units a metre
+  const angleOf = (c) => Number.isFinite(c.angle) ? c.angle : (Number.isFinite(c.visAngle) ? c.visAngle : Math.PI * .5);
+  // The corner of a car's box furthest along (dx, dy).
+  function supportPoint(x, y, a, hw, hl, dx, dy) {
+    const ca = Math.cos(a), sa = Math.sin(a), u = (ca * dx + sa * dy) >= 0 ? 1 : -1, v = (-sa * dx + ca * dy) >= 0 ? 1 : -1;
+    return [x + ca * hw * u - sa * hl * v, y + sa * hw * u + ca * hl * v];
+  }
+  function pointInObb(px, py, x, y, a, hw, hl) {
+    const ca = Math.cos(a), sa = Math.sin(a), dx = px - x, dy = py - y;
+    return Math.abs(dx * ca + dy * sa) <= hw + .5 && Math.abs(-dx * sa + dy * ca) <= hl + .5;
+  }
+  const isCarObj = (o) => !!o && (o.isLeonEV || o.isCar || o.isParkingCar) && Number.isFinite(o.x) && !(o.w > 0 && o.h > 0 && !o.isLeonEV);
+  // The blow: c is the push out of the overlap (c.nx, c.ny toward car), c.obj
+  // what was struck -- another car (it takes the opposite impulse and is
+  // knocked loose) or a solid box (immovable). Restitution and contact
+  // friction both apply. The impact speed back, for the shake.
+  function resolveContact(car, c) {
+    const o = c && c.obj;
+    if (!o) return 0;
+    const a = angleOf(car), other = isCarObj(o) && o !== car ? o : null;
+    const cA = supportPoint(car.x, car.y, a, CAR_HW, CAR_HL, -c.nx, -c.ny);
+    let cB, inA, inB;
+    if (other) {
+      const ao = angleOf(other);
+      cB = supportPoint(other.x, other.y, ao, CAR_HW, CAR_HL, c.nx, c.ny);
+      inB = pointInObb(cA[0], cA[1], other.x, other.y, ao, CAR_HW, CAR_HL);
+    } else {
+      const hw = (o.w || 0) / 2, hh = (o.h || 0) / 2;
+      cB = [o.x + (c.nx > .3 ? hw : c.nx < -.3 ? -hw : 0), o.y + (c.ny > .3 ? hh : c.ny < -.3 ? -hh : 0)];
+      inB = Math.abs(cA[0] - o.x) <= hw + .5 && Math.abs(cA[1] - o.y) <= hh + .5;
+    }
+    inA = pointInObb(cB[0], cB[1], car.x, car.y, a, CAR_HW, CAR_HL);
+    const px = inB && !inA ? cA[0] : inA && !inB ? cB[0] : (cA[0] + cB[0]) / 2;
+    const py = inB && !inA ? cA[1] : inA && !inB ? cB[1] : (cA[1] + cB[1]) / 2;
+    const wA = car.angVel || 0, wB = other ? other.angVel || 0 : 0;
+    const rAx = px - car.x, rAy = py - car.y, rBx = other ? px - other.x : 0, rBy = other ? py - other.y : 0;
+    const rvx = (car.vx || 0) - wA * rAy - (other ? (other.vx || 0) - wB * rBy : 0);
+    const rvy = (car.vy || 0) + wA * rAx - (other ? (other.vy || 0) + wB * rBx : 0);
+    const vn = rvx * c.nx + rvy * c.ny;
+    if (vn >= 0) return 0;
+    const invB = other ? 1 / MASS : 0, invIB = other ? 1 / INERTIA : 0;
+    const rAn = rAx * c.ny - rAy * c.nx, rBn = rBx * c.ny - rBy * c.nx;
+    const j = -(1 + (other ? .25 : .2)) * vn / (1 / MASS + invB + rAn * rAn / INERTIA + rBn * rBn * invIB);
+    const tx = -c.ny, ty = c.nx, vt = rvx * tx + rvy * ty, rAt = rAx * ty - rAy * tx, rBt = rBx * ty - rBy * tx;
+    const jt = Math.max(-.45 * j, Math.min(.45 * j, -vt / (1 / MASS + invB + rAt * rAt / INERTIA + rBt * rBt * invIB)));
+    const Jx = c.nx * j + tx * jt, Jy = c.ny * j + ty * jt;
+    car.vx = (car.vx || 0) + Jx / MASS; car.vy = (car.vy || 0) + Jy / MASS;
+    car.angVel = wA + (rAx * Jy - rAy * Jx) / INERTIA;
+    spinOut(car, car.angVel - wA, -vn);
+    if (other) {
+      other.vx = (other.vx || 0) - Jx * invB; other.vy = (other.vy || 0) - Jy * invB;
+      other.angVel = wB - (rBx * Jy - rBy * Jx) * invIB;
+      if (other.driver) spinOut(other, other.angVel - wB, -vn);
+      else { other.loose = true; other._rest = 0; }
+    }
+    return -vn;
+  }
+  // A driven car hit hard enough to turn it is the tyres', not the wheel's,
+  // for a moment: it slides on until the driver has it back.
+  function spinOut(car, dw, impact) {
+    if (!car.driver) return;
+    const k = Math.min(1.3, Math.abs(dw) * .45 + Math.max(0, impact - 160) / 500);
+    if (k > .15) car._spin = Math.max(car._spin || 0, k);
+  }
+  // On its tyres alone: four substeps of the two-axle grip and slide, each
+  // move tested against the world (canMoveAt, as the drive uses it) and every
+  // contact resolved as a blow. roll: the wheels roll free (a spinning driven
+  // car), else the brakes hold them (a car knocked loose). It comes to rest
+  // when it has nearly stopped.
+  function stepLoose(car, dtSec, canMoveAt, roll) {
+    if (!car || !(car.hp > 0)) return;
+    const dt = Math.min(0.05, Math.max(0, dtSec || 0));
+    if (!(dt > 0)) return;
+    const n = 4, h = dt / n, N = MASS * G / 2, muLong = roll ? .1 : .65;
+    let impact = 0;
+    if (!Number.isFinite(car.angVel)) car.angVel = 0;
+    for (let k = 0; k < n; k++) {
+      const a = angleOf(car), fx = Math.sin(a), fy = -Math.cos(a), rx = Math.cos(a), ry = Math.sin(a);
+      let Fx = 0, Fy = 0, T = 0;
+      for (let s = -1; s <= 1; s += 2) {
+        const ox = -fx * s * AXLE, oy = -fy * s * AXLE;
+        const vpx = (car.vx || 0) - car.angVel * oy, vpy = (car.vy || 0) + car.angVel * ox;
+        const vLat = vpx * rx + vpy * ry, vLong = vpx * fx + vpy * fy;
+        const fl = Math.max(-.9 * N, Math.min(.9 * N, -vLat * 20 * MASS)), fo = Math.max(-muLong * N, Math.min(muLong * N, -vLong * 12 * MASS));
+        const wx = rx * fl + fx * fo, wy = ry * fl + fy * fo;
+        Fx += wx; Fy += wy; T += ox * wy - oy * wx;
+      }
+      car.vx = (car.vx || 0) + Fx / MASS * h; car.vy = (car.vy || 0) + Fy / MASS * h; car.angVel += T / INERTIA * h;
+      const nx = car.x + car.vx * h, ny = car.y + car.vy * h, na = wrapAngle(a + car.angVel * h);
+      car.angle = na; car._contact = null;
+      if (typeof canMoveAt !== 'function' || canMoveAt(nx, ny, car)) { car.x = nx; car.y = ny; continue; }
+      const hit = car._contact;
+      car.angle = a; car._contact = null;
+      const clear = canMoveAt(car.x, car.y, car), now = car._contact;
+      // Already pressed into something: any move that eases the overlap is
+      // allowed, so a car pinned against another works itself free.
+      if (!clear && now && hit && hit.depth < now.depth - 1e-3) { car.x = nx; car.y = ny; car.angle = na; continue; }
+      if (hit) impact = Math.max(impact, resolveContact(car, hit));
+      else { car.vx *= -.2; car.vy *= -.2; car.angVel *= -.2; }
+      if (!clear && now) {
+        // Out of the overlap a little a step, and no further into it.
+        const e = Math.min(2, now.depth * .5 + .3), vn = car.vx * now.nx + car.vy * now.ny;
+        car.x += now.nx * e; car.y += now.ny * e;
+        if (vn < 0) { car.vx -= vn * now.nx; car.vy -= vn * now.ny; }
+      }
+    }
+    const d = wrapAngle(car.angle - (Number.isFinite(car.visAngle) ? car.visAngle : car.angle));
+    car.visAngle = wrapAngle((Number.isFinite(car.visAngle) ? car.visAngle : car.angle) + d * Math.min(1, dt * 25));
+    car.speed = car.vx * Math.sin(car.angle) - car.vy * Math.cos(car.angle);
+    car.braking = !roll;
+    car._impact = Math.max(car._impact || 0, impact);
+    if (Math.hypot(car.vx, car.vy) < 4 && Math.abs(car.angVel) < .06) {
+      car._rest = (car._rest || 0) + dt;
+      if (car._rest > .25) { car.vx = car.vy = 0; car.angVel = 0; car.speed = 0; car.loose = false; car._rest = 0; }
+    } else car._rest = 0;
   }
 
   function stepVehicle(car, dtSec, canMoveAt) {
     if (!car || car.hp <= 0) return;
+    // Spun out by a blow: the tyres have it, wheels rolling, until it is the driver's again.
+    if (car._spin > 0) {
+      car._spin = Math.max(0, car._spin - Math.min(0.05, Math.max(0, dtSec || 0)));
+      stepLoose(car, dtSec, canMoveAt, true);
+      car.loose = false;
+      car.steerSmooth = 0;
+      return;
+    }
     const curVx = Number.isFinite(car.vx) ? car.vx : 0;
     const curVy = Number.isFinite(car.vy) ? car.vy : 0;
     if (car.parked && Math.abs(car.speed || 0) < 0.01 && Math.hypot(curVx, curVy) < 0.05) return;
@@ -824,18 +950,14 @@
       if (canMoveAt(nx, ny, car)) {
         car.x = nx; car.y = ny;
       } else if (car._contact) {
-        const c = car._contact, vn = vx * c.nx + vy * c.ny;
-        if (vn < 0) {
-          const tx = -c.ny, ty = c.nx, vt = vx * tx + vy * ty, e = 0.3;
-          vx = c.nx * -vn * e + tx * vt * 0.8;
-          vy = c.ny * -vn * e + ty * vt * 0.8;
-          // Spin: how far off the line through the car's middle the blow lands.
-          const lnx = c.nx * rx + c.ny * ry;
-          car.angVel = (car.angVel || 0) - lnx * Math.sign(newFwd || 1) * Math.min(2.4, -vn / 160);
-          car._impact = Math.max(car._impact || 0, -vn);
-        }
-        // Already overlapping where it stands: out along the normal.
-        if (!canMoveAt(car.x, car.y, car) && car._contact) { car.x += car._contact.nx * Math.min(8, car._contact.depth + .5); car.y += car._contact.ny * Math.min(8, car._contact.depth + .5); }
+        // A blow where the bodies meet: speed and spin change together, and a
+        // car struck is knocked loose to slide on its own tyres.
+        const c = car._contact;
+        car.vx = vx; car.vy = vy;
+        car._impact = Math.max(car._impact || 0, resolveContact(car, c));
+        vx = car.vx; vy = car.vy;
+        // Pressed into something where it stands: eased out, a little a frame.
+        if (!canMoveAt(car.x, car.y, car) && car._contact) { const e2 = Math.min(3, car._contact.depth * .5); car.x += car._contact.nx * e2; car.y += car._contact.ny * e2; }
         newFwd = vx * fx + vy * fy;
       } else if (canMoveAt(nx, car.y, car)) {
         car.x = nx; vx *= 0.78; vy *= 0.25; newFwd *= 0.76;
@@ -1497,7 +1619,11 @@
     obbVsAabb,
     obbVsObb,
     obbVsCircle,
-    shove,
+    MASS,
+    INERTIA,
+    AXLE,
+    resolveContact,
+    stepLoose,
     stepVehicle,
     paletteFor,
     depthKey,
