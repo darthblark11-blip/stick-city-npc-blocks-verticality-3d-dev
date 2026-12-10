@@ -470,6 +470,46 @@ test('light traffic: a few EVs drive the streets, keep to one-ways, and wait at 
   }
 });
 
+test("a drive-by shows the player's own figure leaning out of the window, and the shot leaves its gun", () => {
+  const files = FILES.slice(0, FILES.indexOf('city-district.js')).concat(['leon-ev.js', 'city-district.js', 'game.js']);
+  const h = load({ seed: 5, search: '?city=joliet&traffic=0', files, globals: { __cityAsset: A } });
+  const r = (c) => h.run(c);
+  r(`CityDistrict.load(__cityAsset); player = new Character(0, 0, true, 'PLAYER'); player.isPlayer = true; isStoryMode = true; startAtLevel(1);
+     width = 411; height = 891; zoom = 0.65; started = true; doTick = true; frameCount = 1; 'ok'`);
+  const out = JSON.parse(r(`(() => {
+    const x = ${A.spawn.x}, y = ${A.spawn.y} + 60;
+    const car = LeonEV.createVehicle({ x, y, angle: 0, colorIndex: 2, parked: true, isParkingCar: true });
+    authoredCars.push(car); parkingCars.push(car); activeParkingCars.push(car);
+    player.x = x; player.y = y; enterLeonEV(car);
+    const before = JSON.stringify([player.x, player.y, player.cover, player.stance, player.aimAngle]);
+    let shows = 0, seen = null;
+    const show = player.show;
+    player.show = function () { shows++; seen = { x: this.x, y: this.y, crouch: actorStancePose(this).crouch, lean: coverRenderActive(this) }; };
+    const res = {};
+    try {
+      // No drive-by: no figure, and the driver sits at the wheel under the glass.
+      LeonEV.draw(car, window); res.idle = shows;
+      // Aiming west out of the driver's window of a car heading north.
+      car._driverDriveBy = { active: true, aimAngle: Math.PI, muzzleFlash: 0, cooldown: 0 };
+      LeonEV.draw(car, window); res.aiming = shows; res.seen = seen;
+      res.muzzle = driveByMuzzle(car);
+      // Aiming east, across the car: out of the right-hand window.
+      car._driverDriveBy.aimAngle = 0;
+      res.right = driveBySeat(car, 0, {}).win; res.left = driveBySeat(car, Math.PI, {}).win;
+    } finally { player.show = show; }
+    res.restored = JSON.stringify([player.x, player.y, player.cover, player.stance, player.aimAngle]) === before;
+    res.car = [car.x, car.y];
+    return JSON.stringify(res); })()`));
+  assert.equal(out.idle, 0);
+  assert.equal(out.aiming, 1);
+  assert.ok(out.seen.crouch > 0.9 && out.seen.lean, JSON.stringify(out.seen));
+  assert.ok(out.seen.x < out.car[0], 'seated on the left of a car heading north');
+  assert.ok(out.restored, 'the player is put back after the draw');
+  // The shot leaves the gun out to the west of the car, not from its middle.
+  assert.ok(out.muzzle && out.muzzle.x < out.car[0] - 20 && Math.abs(out.muzzle.y - out.car[1]) < 60, JSON.stringify(out));
+  assert.equal(out.left, 'left'); assert.equal(out.right, 'right');
+});
+
 test('parked Leon EVs are drawn once a frame, in the depth pass, never again on top of it', () => {
   const files = FILES.slice(0, FILES.indexOf('city-district.js')).concat(['leon-ev.js', 'city-district.js', 'game.js']);
   const h = load({ seed: 5, search: '?city=joliet', files, globals: { __cityAsset: A } });

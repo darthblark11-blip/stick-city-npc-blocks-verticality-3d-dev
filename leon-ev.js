@@ -1030,6 +1030,11 @@
     // the glass over them is see-through.
     const crew = !useLod && (car.isTraffic ? !car.parked : !!car.driver && !(car._driverDriveBy && car._driverDriveBy.active));
     let crewDrawn = !crew;
+    // A drive-by: the game puts the player's own figure in the cabin at the
+    // same point (drawDriveByFigure) and names the window it leans out of,
+    // which stays open.
+    const dbo = car._driverDriveBy, wantFig = !!(dbo && dbo.active) && typeof drawDriveByFigure === 'function';
+    let figDrawn = !wantFig, openWin = null;
     const P3 = (lx, ly, lz) => {
       const z = Math.max(0, lz + suspZ + lx * roll + ly * pitch);
       return [car.x + lx * ca - ly * sa + ux * z, car.y + lx * sa + ly * ca + uy * z];
@@ -1039,6 +1044,12 @@
       const pts = f.pts;
       const n = f.n;
       if (!crewDrawn && f.layer >= 4) { crewDrawn = true; drawCrew(car, ctx, P3); }
+      if (!figDrawn && f.layer >= 4) {
+        figDrawn = true;
+        ctx.save();
+        try { openWin = drawDriveByFigure(car) || null; } finally { ctx.restore(); }
+      }
+      if (openWin && f.mat === MAT_GLASS && f.win === openWin) continue;
       const sprung = f.mat !== MAT_WHEEL && f.mat !== MAT_RIM;
       for (let i = 0; i < n; i++) {
         const lx = pts[i * 3], ly = pts[i * 3 + 1];
@@ -1164,7 +1175,9 @@
     };
 
     const db = car._driverDriveBy;
-    if (db && db.active) {
+    // The game drew the player's own figure leaning out (drawDriveByFigure,
+    // above); this flat silhouette stands in where it cannot.
+    if (db && db.active && !openWin) {
       const pose = resolveDriverDriveByPose(car, db.aimAngle);
       const pHead = proj(pose.head);
       const pWheel = proj(pose.wheel);

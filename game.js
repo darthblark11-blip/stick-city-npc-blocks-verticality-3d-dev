@@ -42913,6 +42913,63 @@ function enterLeonEV(car) {
   return true;
 }
 
+// The player in a drive-by: their own figure in the cover lean -- the car door
+// for the wall, the upper body out over the sill toward the aim. LeonEV.drawOne
+// calls this in the cabin, before the glass and the roof go on, so the car
+// hides the seated body and only what leans out of the window shows; the
+// window it names ('left' or 'right') is left open. The seat, the lean and the
+// aim are the player's for this one draw only; everything is put back after.
+// False when the car is not the player's in a drive-by.
+const _dbCover = { active: true, attached: true, kind: 'HIGH', blend: 1, peek: 1, pop: 1, validPeek: true, aiming: true,
+  openAim: true, offsetX: 0, offsetY: 0, upper: { x: 0, y: 0 }, bodyAngle: 0, aimTurn: 0, nx: 0, ny: 0, tx: 0, ty: 0 };
+const DRIVE_BY_LEAN = 14;
+// Seated: the crouch's bent joints keep the figure down in the car.
+const _dbStance = { from: 1, to: 1, value: 1, elapsedMs: 0, durationMs: 0, cooldownMs: 0, proneHeading: 0, proneAimBlend: 0 };
+function driveBySeat(car, aimAngle, out) {
+  const a = Number.isFinite(car.visAngle) ? car.visAngle : (car.angle || 0), ca = Math.cos(a), sa = Math.sin(a);
+  const fx = sa, fy = -ca, lx = -ca, ly = -sa;
+  // Out of the driver's window (on the left) unless the aim is well across to the right.
+  const side = Math.cos(aimAngle) * lx + Math.sin(aimAngle) * ly >= -0.25 ? 1 : -1;
+  out.fx = fx; out.fy = fy; out.ox = lx * side; out.oy = ly * side; out.win = side > 0 ? 'left' : 'right';
+  out.x = car.x + lx * 8.2 * side - fx * 2; out.y = car.y + ly * 8.2 * side - fy * 2;
+  return out;
+}
+const _dbSeat = {};
+// The player for the length of fn() as the drive-by poses them: in the seat,
+// crouched, leaning out of the window toward the aim. Everything is put back
+// after, so nothing else ever sees it. fn's value, or false when the car is
+// not the player's in a drive-by.
+function withDriveByPose(car, fn) {
+  const db = car && car._driverDriveBy;
+  if (!player || player.drivingCar !== car || !db || !db.active || !(player.hp > 0)) return false;
+  const s = driveBySeat(car, db.aimAngle, _dbSeat);
+  const keep = { x: player.x, y: player.y, cover: player.cover, aimAngle: player.aimAngle, isMoving: player.isMoving, mf: player.muzzleFlash,
+    stance: player.stance };
+  _dbStance.proneHeading = db.aimAngle;
+  _dbCover.bodyAngle = Math.atan2(s.fy, s.fx); _dbCover.aimTurn = 0;
+  _dbCover.nx = s.ox; _dbCover.ny = s.oy; _dbCover.tx = s.fx; _dbCover.ty = s.fy;
+  _dbCover.offsetX = _dbCover.upper.x = s.ox * DRIVE_BY_LEAN; _dbCover.offsetY = _dbCover.upper.y = s.oy * DRIVE_BY_LEAN;
+  player.x = s.x; player.y = s.y; player.cover = _dbCover; player.aimAngle = db.aimAngle; player.isMoving = false; player.stance = _dbStance;
+  player.muzzleFlash = db.muzzleFlash || 0;
+  try { return fn(s); }
+  finally {
+    player.x = keep.x; player.y = keep.y; player.cover = keep.cover; player.aimAngle = keep.aimAngle;
+    player.isMoving = keep.isMoving; player.muzzleFlash = keep.mf; player.stance = keep.stance;
+  }
+}
+function drawDriveByFigure(car) {
+  if (!player || typeof player.show !== 'function') return false;
+  return withDriveByPose(car, (s) => { player.show(); return s.win; });
+}
+// Where the posed figure's gun muzzle is, for the shot to leave from it.
+function driveByMuzzle(car) {
+  return withDriveByPose(car, () => {
+    const m = coverWeaponMuzzles(player)[0] || [31, 8], a = player.aimAngle || 0, ca = Math.cos(a), sa = Math.sin(a);
+    const p = stanceMuzzleWorld(player, player.x + ca * m[0] - sa * m[1], player.y + sa * m[0] + ca * m[1]);
+    return { x: p.x, y: p.y };
+  });
+}
+
 function exitLeonEV() {
   if (!player || !player.drivingCar) return false;
   const car = player.drivingCar;
@@ -43093,7 +43150,9 @@ function updatePlayerDrivingEV() {
     db.cooldown = rate;
     db.muzzleFlash = 4;
     if (typeof spawnBullet === 'function') {
-      const b = spawnBullet(pose.muzzleWorldX, pose.muzzleWorldY, dbAimAngle, true, 'BODY', w, player, false);
+      // From the gun the figure leaning out of the window holds.
+      const muz = driveByMuzzle(car) || { x: pose.muzzleWorldX, y: pose.muzzleWorldY };
+      const b = spawnBullet(muz.x, muz.y, dbAimAngle, true, 'BODY', w, player, false);
       if (b) b._fromCar = car;
     }
     if (typeof sfx === 'object' && sfx && typeof sfx.shoot === 'function') sfx.shoot(w);
