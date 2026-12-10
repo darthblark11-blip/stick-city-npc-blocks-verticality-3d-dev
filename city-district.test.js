@@ -510,6 +510,58 @@ test("a drive-by shows the player's own figure leaning out of the window, and th
   assert.equal(out.left, 'left'); assert.equal(out.right, 'right');
 });
 
+test('cars collide by their true outline, bounce and shove, and knock lamps and signs over', () => {
+  const files = FILES.slice(0, FILES.indexOf('city-district.js')).concat(['leon-ev.js', 'city-district.js', 'game.js']);
+  const h = load({ seed: 5, search: '?city=joliet&traffic=0', files, globals: { __cityAsset: A } });
+  const r = (c) => h.run(c);
+  r(`CityDistrict.load(__cityAsset); player = new Character(0, 0, true, 'PLAYER'); player.isPlayer = true; isStoryMode = true; startAtLevel(1);
+     width = 411; height = 891; zoom = 0.65; started = true; doTick = true; frameCount = 1; 'ok'`);
+  const lampK = A.propKinds.indexOf('lamp');
+  const lamp = A.props.find((p) => p.k === lampK && Math.hypot(p.x - A.spawn.x, p.y - A.spawn.y) < 2500);
+  const sign = A.furniture.find((f) => f[0] === 1 && Math.hypot(f[1] - A.spawn.x, f[2] - A.spawn.y) < 4000);
+  const out = JSON.parse(r(`(() => {
+    const goTo = (x, y) => { player.x = x; player.y = y; camX = x - width / 2 / zoom; camY = y - height / 2 / zoom;
+      viewLeft = camX; viewRight = camX + width / zoom; viewTop = camY; viewBottom = camY + height / zoom;
+      chunkMgr.update(x, y); lastActiveUpdate = -999; updateActiveWorld(); invalidateColIndex(); buildColIndex(); };
+    const ev = (x, y, a, parked) => { const c = LeonEV.createVehicle({ x, y, angle: a, colorIndex: 1, parked, isParkingCar: true });
+      authoredCars.push(c); parkingCars.push(c); activeParkingCars.push(c); if (!parked) { c.driver = player; c.parked = false; } return c; };
+    const drive = (c, frames) => { let k = 0; for (let f = 0; f < frames; f++) { LeonEV.driveVehicleTank(c, 1, 0, 0, 1 / 60, leonEVCanMoveAt); k = Math.max(k, c._impact || 0); c._impact = 0; } return k; };
+    const res = {};
+    // The true outline: a car turned 45 degrees blocks a body by its sides,
+    // not by the square that would box it.
+    const x0 = ${A.spawn.x} + 600, y0 = ${A.spawn.y} + 300;
+    goTo(x0, y0);
+    const tilted = ev(x0, y0, Math.PI / 4, true);
+    const probe = (lx, ly) => { const a = Math.PI / 4, ca = Math.cos(a), sa = Math.sin(a);
+      return player.checkCol(x0 + lx * ca - ly * sa, y0 + lx * sa + ly * ca); };
+    res.inside = probe(25 + 10, 0);           // 10 past the side: within the body's 15
+    res.corner = player.checkCol(x0 + 50, y0 - 50);   // inside the boxing square, well off the car
+    parkingCars.splice(parkingCars.indexOf(tilted), 1); activeParkingCars.splice(activeParkingCars.indexOf(tilted), 1);
+    // A lamp and a stop sign driven into at speed go over, stop blocking,
+    // and stay down when their chunk comes back.
+    for (const [tx, ty, key] of [[${lamp.x}, ${lamp.y}, 'lamp'], [${sign[1]}, ${sign[2]}, 'sign']]) {
+      goTo(tx - 220, ty - 40); chunkMgr.update(tx, ty); lastActiveUpdate = -999; updateActiveWorld(); invalidateColIndex(); buildColIndex();
+      const target = activeBuildings.find((b) => Math.hypot(b.x - tx, b.y - ty) < 3 && (b.isStreetLight || b.pole));
+      const c = ev(tx - 220, ty - 40, Math.atan2(220, -40), false);
+      drive(c, 150);
+      res[key] = { found: !!target, fallen: !!(target && target.fallen), clear: !player.checkCol(tx, ty), passed: Math.hypot(c.vx, c.vy) > 200 };
+    }
+    chunkMgr.chunks.clear(); goTo(${lamp.x}, ${lamp.y} + 100);
+    const again = activeBuildings.find((b) => b.isStreetLight && Math.hypot(b.x - ${lamp.x}, b.y - ${lamp.y}) < 3);
+    res.stayedDown = !!(again && again.fallen);
+    // A parked car rammed is shoved aside, and the rammer bounces off it.
+    goTo(${A.spawn.x}, ${A.spawn.y} + 40);
+    const parked = ev(${A.spawn.x} + 150, ${A.spawn.y} + 40, 0, true), ram = ev(${A.spawn.x} - 100, ${A.spawn.y} + 40, Math.PI / 2, false);
+    const px0 = parked.x, impact = drive(ram, 120);
+    res.ram = { shoved: parked.x - px0, impact, speed: Math.hypot(ram.vx, ram.vy) };
+    return JSON.stringify(res); })()`));
+  assert.equal(out.inside, true);
+  assert.equal(out.corner, false);
+  for (const k of ['lamp', 'sign']) assert.deepEqual(out[k], { found: true, fallen: true, clear: true, passed: true }, k);
+  assert.ok(out.stayedDown);
+  assert.ok(out.ram.shoved > 20 && out.ram.impact > 100 && out.ram.speed < 120, JSON.stringify(out.ram));
+});
+
 test('parked Leon EVs are drawn once a frame, in the depth pass, never again on top of it', () => {
   const files = FILES.slice(0, FILES.indexOf('city-district.js')).concat(['leon-ev.js', 'city-district.js', 'game.js']);
   const h = load({ seed: 5, search: '?city=joliet', files, globals: { __cityAsset: A } });

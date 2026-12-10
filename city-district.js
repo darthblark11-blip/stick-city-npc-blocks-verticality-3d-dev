@@ -435,8 +435,11 @@ const CityDistrict = (() => {
           : { x: p.x, y: p.y, w: 90, h: 50, isCar: true, isParkingCar: true, isLeonEV: true, model: 'LEON_EV_1',
               colorIndex: colorIdx, col: CAR_COLS[colorIdx].slice(), angle: p.a || 0, hp: 100, maxHp: 100, parked: true });
       }
-      else if (kind === 'lamp') solid.push({ x: p.x, y: p.y, w: 16, h: 16, isStreetLight: true, lampStyle: p.t | 0,
-        lampAngle: Number.isFinite(p.a) ? p.a : null });
+      else if (kind === 'lamp') {
+        const down = fallenProps.get(id);
+        solid.push({ x: p.x, y: p.y, w: 16, h: 16, isStreetLight: true, lampStyle: p.t | 0, propId: id,
+          lampAngle: Number.isFinite(p.a) ? p.a : null, fallen: down || null, noClip: !!down });
+      }
       // Street and park trees grow with the city, short of real size: a real
       // crown would bury the street under it at this camera.
       else if (kind === 'tree') decor.push({ t: 'TREE', x: p.x, y: p.y, s: (0.9 + 0.35 * r) * Math.max(1, Math.min(2.2, SK * 0.6)),
@@ -450,7 +453,8 @@ const CityDistrict = (() => {
     if (c.f && furn) for (const id of c.f) {
       const f = furn[id];
       if (f.kind === 3) continue;
-      solid.push({ x: f.x, y: f.y, w: f.kind === 0 ? 10 : 6, h: f.kind === 0 ? 10 : 6, cityPiece: true });
+      solid.push({ x: f.x, y: f.y, w: f.kind === 0 ? 10 : 6, h: f.kind === 0 ? 10 : 6, cityPiece: true, pole: true, furnId: id,
+        fallen: f.fallen || null, noClip: !!f.fallen });
     }
     // A band shell's stage and a park's sign are solid where they stand.
     if (c.k && pieces) for (const id of c.k) {
@@ -2140,6 +2144,7 @@ const CityDistrict = (() => {
     }
   }
   function drawFurniture(ctx, f) {
+    if (f.fallen) { drawFallenFurniture(ctx, f); stats.furniture++; return; }
     // A post leans like a lamp: enough to stand up, capped before it falls over.
     massLean(f.x, f.y, 1, lean);
     const sig = f.kind === 0, H = (sig ? 7 : 2.6) * UK, cap = sig ? 22 : 13;
@@ -2199,6 +2204,52 @@ const CityDistrict = (() => {
     } else {
       ctx.strokeStyle = 'rgb(204,30,36)'; ctx.lineWidth = .09 * UK; ctx.stroke();
     }
+  }
+  // Knocked over by a car (knockOverPole in game.js): the post swings down to
+  // lie along the ground the way it was struck, over half a second. A
+  // signal's mast lies beside it with its heads dark; a sign's plate lies
+  // face up at the end of its post.
+  function drawFallenFurniture(ctx, f) {
+    const fl = f.fallen, sig = f.kind === 0, H = (sig ? 7 : 2.6) * UK;
+    const t = Math.min(1, Math.max(0, ((typeof millis === 'function' ? +millis() || 0 : 0) - fl.t0) / 450)), e = t * t;
+    massLean(f.x, f.y, 1, lean);
+    let ox = lean[0] * LEAN_K * H, oy = lean[1] * LEAN_K * H;
+    const cap = sig ? 22 : 13, m = Math.hypot(ox, oy);
+    if (m > cap) { ox *= cap / m; oy *= cap / m; }
+    const tx = f.x + ox + (fl.dx * H - ox) * e, ty = f.y + oy + (fl.dy * H - oy) * e;
+    ctx.save();
+    try {
+      ctx.globalAlpha = 1; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.fillStyle = 'rgb(46,48,52)'; ctx.beginPath(); ctx.arc(f.x, f.y, (sig ? .42 : .2) * UK, 0, TAU); ctx.fill();
+      ctx.strokeStyle = 'rgb(56,58,64)'; ctx.lineWidth = (sig ? .34 : .14) * UK;
+      ctx.beginPath(); ctx.moveTo(f.x, f.y); ctx.lineTo(tx, ty); ctx.stroke();
+      if (sig) {
+        // The mast across the post's end, and its heads, dark.
+        const mx = -fl.dy, my = fl.dx, ml = f.ml * (.4 + .6 * e) || 3 * UK;
+        ctx.strokeStyle = CEL_INK; ctx.lineWidth = .3 * UK; ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(tx + mx * ml, ty + my * ml); ctx.stroke();
+        ctx.fillStyle = 'rgb(26,28,32)';
+        for (let k = 0; k < Math.max(1, f.heads); k++) {
+          const q = (.4 + .5 * (k + .5) / Math.max(1, f.heads)) * ml;
+          ctx.beginPath(); ctx.arc(tx + mx * q, ty + my * q, .4 * UK, 0, TAU); ctx.fill();
+        }
+      } else {
+        const r = .46 * UK;
+        ctx.beginPath();
+        if (f.kind === 1) for (let k = 0; k < 8; k++) { const a = (k + .5) * Math.PI / 4; ctx.lineTo(tx + Math.cos(a) * r, ty + Math.sin(a) * r); }
+        else { ctx.moveTo(tx - r, ty - r * .62); ctx.lineTo(tx + r, ty - r * .62); ctx.lineTo(tx, ty + r * .95); }
+        ctx.closePath(); ctx.fillStyle = f.kind === 1 ? 'rgb(204,30,36)' : 'rgb(246,244,238)'; ctx.fill();
+        ctx.strokeStyle = CEL_INK; ctx.lineWidth = .1 * UK; ctx.stroke();
+      }
+    } finally { ctx.restore(); }
+  }
+  // The district's own lamps and posts stay down once knocked down, for as long
+  // as the district is loaded: a lamp by its prop, a post on its furniture.
+  const fallenProps = new Map();
+  function poleKnocked(b) {
+    if (!b || !b.fallen) return;
+    const done = { dx: b.fallen.dx, dy: b.fallen.dy, t0: b.fallen.t0 };
+    if (b.propId !== undefined) fallenProps.set(b.propId, done);
+    if (b.furnId !== undefined && furn && furn[b.furnId]) furn[b.furnId].fallen = done;
   }
   // The stop lines, for the furniture within reach of [L, R] x [T, B].
   function drawStopBars(ctx, L, T, R, B) {
@@ -2871,6 +2922,9 @@ const CityDistrict = (() => {
       if (ahead <= 0 || ahead > 12 * K || Math.abs(dx * hy - dy * hx) > 2.4 * K) continue;
       target = Math.min(target, Math.sqrt(2 * 7 * K * Math.max(0, ahead - 4.2 * K)));
     }
+    // Shoved aside by a blow (LeonEV.shove): stalled where it was knocked to.
+    const stunned = ev._stunUntil && now < ev._stunUntil;
+    if (stunned) target = 0;
     const v0 = car.v;
     car.v = car.v < target ? Math.min(target, car.v + 2.6 * K * dt) : Math.max(target, car.v - 9 * K * dt);
     ev.braking = car.v < v0 - 1e-6 || car.v < .3 * K;
@@ -2878,6 +2932,18 @@ const CityDistrict = (() => {
     car.stuck = car.v < .3 * K ? car.stuck + dt : 0;
     car.s += car.dir * car.v * dt;
     if ((car.s < 0 || car.s > R.L) && !nextStreet(car, R)) return false;
+    if (stunned) return true;
+    // A body it could not stop for is bumped aside -- and someone other than
+    // the player knocked off their feet if it was going at a fair clip.
+    if (car.v > 1.2 * K && LeonEV.resolveVehicleActorHit) for (const a of actors) {
+      if (Math.abs(a.x - ev.x) > 70 || Math.abs(a.y - ev.y) > 70) continue;
+      ev.vx = hx * car.v; ev.vy = hy * car.v;
+      const hit = LeonEV.resolveVehicleActorHit(ev, a);
+      if (!hit) continue;
+      a.x += hit.pushX; a.y += hit.pushY;
+      if (a !== player && hit.severity === 'NUDGE' && !(a._carHitCooldown > 0) && typeof startVehicleNudgeFall === 'function') startVehicleNudgeFall(a, hit, ev);
+      car.v *= .4;
+    }
     // Onto its lane, smoothly: across a junction it swings round the corner.
     const t = laneTarget(car, tr.roads[car.ri]), k = Math.min(1, dt * 12);
     const nx = ev.x + (t[0] - ev.x) * k, ny = ev.y + (t[1] - ev.y) * k, mx = nx - ev.x, my = ny - ev.y;
@@ -3713,7 +3779,7 @@ const CityDistrict = (() => {
   function resetStats() { stats.frame = -1; frameStats(); }
 
   return { preload, load, request, setEnabled, ready, ownsChunk, chunkContent, paintGround, drawGroundLive, groundLiveCovers, groundAudit, paintWater, collectMasses, draw, castShadows, signalState,
-    trafficTick, trafficCars, trafficSpawn,
+    trafficTick, trafficCars, trafficSpawn, poleKnocked,
     paintHeight, spawn, bounds, govPerimeters, civilianSpawnPoints, gangSpawnPoints, diagnostics, resetStats, get flag() { return FLAG; }, get loaded() { return !!A; },
     get loading() { return loading; }, get failed() { return failed; }, get shells() { return shells; } };
 })();

@@ -666,6 +666,65 @@
   // Floaty, weighty EV kinematics: persistent 2D velocity with lateral drift slip,
   // damped angular momentum, gentle coasting glide, and smooth suspension roll/pitch.
   // Zero-cost no-op for parked stationary cars.
+  // ---- Precise outlines: a car is its own rotated box --------------------------------------
+  // Car-local space: +x across to the right, +y back to the rear (the front
+  // bumper is -y), half width 25 and half length 45 -- the same box the bullet
+  // and run-over tests use. Each test gives the push out of the overlap:
+  // { nx, ny } a unit normal pointing away from the other shape toward the car
+  // (or the circle), and depth, how far along it the two overlap; null when
+  // they do not touch.
+  const CAR_HW = 25, CAR_HL = 45;
+  function obbVsAabb(x, y, a, hw, hl, bx, by, bhw, bhh) {
+    const ca = Math.cos(a), sa = Math.sin(a), dx = x - bx, dy = y - by;
+    let best = Infinity, bnx = 0, bny = 0;
+    for (let k = 0; k < 4; k++) {
+      const ax = k === 0 ? 1 : k === 1 ? 0 : k === 2 ? ca : -sa, ay = k === 0 ? 0 : k === 1 ? 1 : k === 2 ? sa : ca;
+      const rCar = hw * Math.abs(ca * ax + sa * ay) + hl * Math.abs(-sa * ax + ca * ay);
+      const rBox = bhw * Math.abs(ax) + bhh * Math.abs(ay);
+      const d = dx * ax + dy * ay, overlap = rCar + rBox - Math.abs(d);
+      if (overlap <= 0) return null;
+      if (overlap < best) { best = overlap; const s = d >= 0 ? 1 : -1; bnx = ax * s; bny = ay * s; }
+    }
+    return { nx: bnx, ny: bny, depth: best };
+  }
+  function obbVsObb(x, y, a, hw, hl, x2, y2, a2, hw2, hl2) {
+    const c1 = Math.cos(a), s1 = Math.sin(a), c2 = Math.cos(a2), s2 = Math.sin(a2), dx = x - x2, dy = y - y2;
+    const axes = [c1, s1, -s1, c1, c2, s2, -s2, c2];
+    let best = Infinity, bnx = 0, bny = 0;
+    for (let k = 0; k < 8; k += 2) {
+      const ax = axes[k], ay = axes[k + 1];
+      const r1 = hw * Math.abs(c1 * ax + s1 * ay) + hl * Math.abs(-s1 * ax + c1 * ay);
+      const r2 = hw2 * Math.abs(c2 * ax + s2 * ay) + hl2 * Math.abs(-s2 * ax + c2 * ay);
+      const d = dx * ax + dy * ay, overlap = r1 + r2 - Math.abs(d);
+      if (overlap <= 0) return null;
+      if (overlap < best) { best = overlap; const s = d >= 0 ? 1 : -1; bnx = ax * s; bny = ay * s; }
+    }
+    return { nx: bnx, ny: bny, depth: best };
+  }
+  // A circle (a body at px, py of radius r) against a car's box: the normal
+  // points from the car out to the circle.
+  function obbVsCircle(x, y, a, hw, hl, px, py, r) {
+    const ca = Math.cos(a), sa = Math.sin(a), dx = px - x, dy = py - y;
+    const lx = dx * ca + dy * sa, ly = -dx * sa + dy * ca;
+    const qx = Math.max(-hw, Math.min(hw, lx)), qy = Math.max(-hl, Math.min(hl, ly));
+    let ox = lx - qx, oy = ly - qy, d = Math.hypot(ox, oy), depth;
+    if (d > 1e-6) { if (d >= r) return null; ox /= d; oy /= d; depth = r - d; }
+    else {
+      // The centre is inside the box: out by the nearest side.
+      const px2 = hw - Math.abs(lx), py2 = hl - Math.abs(ly);
+      if (px2 < py2) { ox = lx >= 0 ? 1 : -1; oy = 0; depth = px2 + r; } else { ox = 0; oy = ly >= 0 ? 1 : -1; depth = py2 + r; }
+    }
+    return { nx: ox * ca - oy * sa, ny: ox * sa + oy * ca, depth };
+  }
+  // Knocked aside by a blow: the car is pushed dist along (nx, ny) and turned a
+  // little, and a traffic car stalls for a moment before it drives on.
+  function shove(car, nx, ny, dist, spin) {
+    if (!car || !(dist > 0)) return;
+    car.x += nx * dist; car.y += ny * dist;
+    if (spin) { car.angle = wrapAngle((car.angle || 0) + spin); if (Number.isFinite(car.visAngle)) car.visAngle = wrapAngle(car.visAngle + spin * .6); }
+    car._stunUntil = (typeof millis === 'function' ? +millis() || 0 : 0) + 1500;
+  }
+
   function stepVehicle(car, dtSec, canMoveAt) {
     if (!car || car.hp <= 0) return;
     const curVx = Number.isFinite(car.vx) ? car.vx : 0;
@@ -754,9 +813,30 @@
     const dx = vx * dt, dy = vy * dt;
 
     if (typeof canMoveAt === 'function') {
+      // The game's test says whether the car fits at its next spot. Where it
+      // does not, it says what it hit (car._contact: the push out of the
+      // overlap) and the car bounces: the speed into the contact turned back
+      // with a little restitution, the speed along it scrubbed, and a glancing
+      // blow off a corner spins it. car._impact is how hard (the game shakes
+      // the screen by it). A pole it bowled over (car._softHit) costs speed.
       const nx = car.x + dx, ny = car.y + dy;
+      car._contact = null; car._softHit = 1;
       if (canMoveAt(nx, ny, car)) {
         car.x = nx; car.y = ny;
+      } else if (car._contact) {
+        const c = car._contact, vn = vx * c.nx + vy * c.ny;
+        if (vn < 0) {
+          const tx = -c.ny, ty = c.nx, vt = vx * tx + vy * ty, e = 0.3;
+          vx = c.nx * -vn * e + tx * vt * 0.8;
+          vy = c.ny * -vn * e + ty * vt * 0.8;
+          // Spin: how far off the line through the car's middle the blow lands.
+          const lnx = c.nx * rx + c.ny * ry;
+          car.angVel = (car.angVel || 0) - lnx * Math.sign(newFwd || 1) * Math.min(2.4, -vn / 160);
+          car._impact = Math.max(car._impact || 0, -vn);
+        }
+        // Already overlapping where it stands: out along the normal.
+        if (!canMoveAt(car.x, car.y, car) && car._contact) { car.x += car._contact.nx * Math.min(8, car._contact.depth + .5); car.y += car._contact.ny * Math.min(8, car._contact.depth + .5); }
+        newFwd = vx * fx + vy * fy;
       } else if (canMoveAt(nx, car.y, car)) {
         car.x = nx; vx *= 0.78; vy *= 0.25; newFwd *= 0.76;
       } else if (canMoveAt(car.x, ny, car)) {
@@ -764,6 +844,7 @@
       } else {
         vx *= -0.22; vy *= -0.22; newFwd *= -0.22;
       }
+      if (car._softHit < 1) { vx *= car._softHit; vy *= car._softHit; newFwd *= car._softHit; }
     } else {
       car.x += dx;
       car.y += dy;
@@ -1411,6 +1492,12 @@
     resolveDriverDriveByPose,
     resolvePassengerDriveByPose,
     resolveVehicleActorHit,
+    CAR_HW,
+    CAR_HL,
+    obbVsAabb,
+    obbVsObb,
+    obbVsCircle,
+    shove,
     stepVehicle,
     paletteFor,
     depthKey,

@@ -73,6 +73,12 @@ Traffic: a few Leon EVs drive the streets around you, five at most (`?traffic=N`
 - They stop at red lights, wait a moment at stop signs (and at flashing reds after 1 am), slow at yields, and brake for the car ahead and for anybody in the road.
 - They're ordinary Leon EVs in the game's car lists, so they draw, throw shadows (and headlight cones), block like parked cars, and can be driven off.
 - A parked or moving car blocks along its own length, its outline turned with it.
+- The EV you drive collides by its true outline, a rotated box tested exactly against the solids and other cars.
+  - It bounces off a wall: the speed into it turns back with a little restitution, the speed along it scrapes off, and a glancing blow spins it. A hard knock shakes the screen.
+  - A car it rams is shoved aside, and a traffic car stalls for a moment.
+  - A traffic car that can't stop for someone bumps them aside, and knocks anyone but you off their feet at a fair clip.
+- Lamp posts, signal poles and stop and yield signs hit by a car at speed fall over the way it was going. A fallen lamp lies with its lantern broken, and a fallen signal lies with its heads dark.
+  - Once down, they're no longer solid, lit or shadowed, and they stay down while you're in Joliet.
 
 Traffic control and street lighting (`tools/city/junctions.js`, which future maps can reuse):
 - **Junctions** are found where the streets meet in the map. Each one is controlled the way the map says: its traffic signals (including signalled crossings), stop signs and give-way signs.

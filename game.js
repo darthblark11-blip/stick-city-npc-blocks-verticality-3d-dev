@@ -3450,7 +3450,7 @@ function getBuildingCollisions() {
     if (typeof inView === 'function' && !inView(b.x, b.y, max(b.w, b.h) + 150)) continue;
     let bRad = max(b.w, b.h);
     if (dist(px, py, b.x, b.y) < bRad * 1.5) {
-      if (b.isStreetLight) { fillCurrentCollisionEllipse(b.x, b.y, b.w); } 
+      if (b.isStreetLight && !b.fallen) { fillCurrentCollisionEllipse(b.x, b.y, b.w); } 
       else if (b.isHouse) { fillCurrentCollision(b.x - b.w / 2 - 10, b.y - b.h / 2 - 10, b.w + 20, b.h + 20); } 
       else if (b.isDumpster || b.isHouseWall) { fillCurrentCollision(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h, b.angle || 0); } 
       else if (b.isMall) { fillCurrentCollision(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h); }
@@ -6403,6 +6403,7 @@ function drawBuildingShadows() {
     if (b.isBiomeProp || b.isTreeTrunk) continue;
     if ((currentLevel === 1 || currentLevel === 2) && b.isGrassLot) continue;
     if (b.isCropField) continue; // Don't shadow the ground
+    if (b.fallen) continue; // A knocked-over lamp lies on the ground.
     if (b.isUBarrier) { drawSandbagBarrierShadow(window, b); continue; }
 
     let shadowAlpha = (currentLevel === 1 || currentLevel === 3) ? 45 : 150;
@@ -8997,6 +8998,7 @@ function drawBuildings(list, i0, i1) {
         if (b.hp < b.maxHp) { fill(0, 150); rect(-40, -TW - 24, 80, 6); fill(255, 50, 50); rect(-40, -TW - 24, 80 * max(0, b.hp / b.maxHp), 6); }
         pop(); } else { fill(20); noStroke(); rect(b.x - b.w/2, b.y - b.h/2, b.w, b.h); fill(10); ellipse(b.x, b.y, b.w*0.8, b.h*0.8); stroke(40); strokeWeight(4); line(b.x - 20, b.y - 20, b.x + 30, b.y + 10); line(b.x + 10, b.y - 30, b.x - 20, b.y + 20); if (frameCount % 5 === 0) emit(b.x + random(-20, 20), b.y + random(-20, 20), 1, color(100), "SMOKE"); } continue; }
     if (b.isStreetLight) {
+        if (b.fallen) { drawFallenStreetLight(b, _lgLx, _lgLy); continue; }
         // A lamp standard, and the COLUMN is the whole read. At this camera a
         // post has no height except the distance between the ground it stands
         // on and the head that has been thrown off it -- draw both at the same
@@ -18084,7 +18086,7 @@ function legacyDrawGround(skipBase) {
         // leak out of this loop.
         ctx.save();
         for (let b of buildings) {
-            if (b.isStreetLight && typeof inView === 'function' && inView(b.x, b.y, 400)) {
+            if (b.isStreetLight && !b.fallen && typeof inView === 'function' && inView(b.x, b.y, 400)) {
                 let grad = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, 250);
                 grad.addColorStop(0, 'rgba(255, 200, 100, 0.5)');
                 grad.addColorStop(0.3, 'rgba(255, 200, 100, 0.2)');
@@ -30826,6 +30828,7 @@ this.skeletonTimer = 0;
             continue;
         }
         if (b.isCropField || b.isMarket) continue;
+        if (b.fallen) continue;
         if (lvl4 && b.isPalm) continue;
         if (lvl6 && (b.isAlienPlant || b.isEnergyPole)) continue;
         if (lvl12 && b.isGrassLot) continue;
@@ -30848,10 +30851,14 @@ this.skeletonTimer = 0;
         crowdNearbyCars(nx, ny, r, _crowdColCars);
     for (let ci = 0; ci < nearCars.length; ci++) {
         const c = nearCars[ci];
-        // The car's outline turned with it (its length runs along (sin a, -cos a)),
-        // boxed: a car parked or driving across the screen blocks across it.
-        const ca = Math.abs(Math.cos(c.angle || 0)), sa = Math.abs(Math.sin(c.angle || 0)), hx = 25 * ca + 45 * sa, hy = 25 * sa + 45 * ca;
-        if (nx + r > c.x - hx && nx - r < c.x + hx && ny + r > c.y - hy && ny - r < c.y + hy) return true;
+        // The car's true outline, turned with it (its length runs along
+        // (sin a, -cos a)): the nearest point of its box to the body.
+        const dx = nx - c.x, dy = ny - c.y;
+        if (dx > 52 + r || dx < -52 - r || dy > 52 + r || dy < -52 - r) continue;
+        const ang = Number.isFinite(c.visAngle) ? c.visAngle : (c.angle || 0), ca = Math.cos(ang), sa = Math.sin(ang);
+        const lx = dx * ca + dy * sa, ly = -dx * sa + dy * ca;
+        const qx = lx > 25 ? 25 : lx < -25 ? -25 : lx, qy = ly > 45 ? 45 : ly < -45 ? -45 : ly;
+        if ((lx - qx) * (lx - qx) + (ly - qy) * (ly - qy) < r * r) return true;
     }
     
     const bR = r + 12, bR2 = bR * bR;
@@ -43005,39 +43012,100 @@ function exitLeonEV() {
   return true;
 }
 
-function leonEVCanMoveAt(nx, ny, selfCar) {
-  const a = Number.isFinite(selfCar.angle) ? selfCar.angle : 0;
-  const fx = Math.sin(a), fy = -Math.cos(a);
-  const rx = Math.cos(a), ry = Math.sin(a);
-  const probes = [
-    [nx + fx * 34 + rx * 16, ny + fy * 34 + ry * 16],
-    [nx + fx * 34 - rx * 16, ny + fy * 34 - ry * 16],
-    [nx - fx * 34 + rx * 16, ny - fy * 34 + ry * 16],
-    [nx - fx * 34 - rx * 16, ny - fy * 34 - ry * 16],
-  ];
-  const near = typeof colNear === 'function' ? colNear(nx, ny) : activeBuildings;
-  if (near && near.length) {
-    for (let i = 0; i < near.length; i++) {
-      const b = near[i];
-      if (!b || b.noClip || (b.hp !== undefined && b.hp <= 0 && !b.isGovFortress)) continue;
-      if (b.isGrassLot || b.isParkingLot || b.isCropField || b.isDeck || b.isRoad || b.isMarket) continue;
-      const hw = (b.w || 0) * 0.5, hh = (b.h || 0) * 0.5;
-      if (!(hw > 0 && hh > 0)) continue;
-      for (let p = 0; p < 4; p++) {
-        if (Math.abs(probes[p][0] - b.x) < hw + 8 && Math.abs(probes[p][1] - b.y) < hh + 8) return false;
-      }
+// Whether the EV fits at (nx, ny) at its own heading, by its true outline -- a
+// rotated box (LeonEV.obbVsAabb / obbVsObb) -- against the solids and the
+// other cars round it. Where it does not, selfCar._contact is the deepest
+// overlap's push, for the bounce in LeonEV.stepVehicle. A lamp standard or a
+// street sign struck at speed goes over (knockOverPole) instead of stopping
+// the car, and a car struck hard is shoved aside.
+const _evSeen = new Set();
+function evSolidsNear(x, y, reach, fn) {
+  if (!colGrid) { for (let i = 0; i < activeBuildings.length; i++) fn(activeBuildings[i]); return; }
+  _evSeen.clear();
+  for (let i = Math.floor((x - reach) / COL_CELL); i <= Math.floor((x + reach) / COL_CELL); i++)
+    for (let j = Math.floor((y - reach) / COL_CELL); j <= Math.floor((y + reach) / COL_CELL); j++) {
+      const a = colGrid.get(cellKey(i, j));
+      if (a) for (let k = 0; k < a.length; k++) if (!_evSeen.has(a[k])) { _evSeen.add(a[k]); fn(a[k]); }
     }
-  }
+  for (let k = 0; k < colBig.length; k++) if (!_evSeen.has(colBig[k])) { _evSeen.add(colBig[k]); fn(colBig[k]); }
+}
+function evPole(b) { return !!(b && (b.isStreetLight || b.pole)); }
+function leonEVCanMoveAt(nx, ny, selfCar) {
+  const a = Number.isFinite(selfCar.angle) ? selfCar.angle : 0, HW = LeonEV.CAR_HW || 25, HL = LeonEV.CAR_HL || 45;
+  const speed = Math.hypot(selfCar.vx || 0, selfCar.vy || 0);
+  let deep = null;
+  evSolidsNear(nx, ny, HL + 12, (b) => {
+    if (!b || b.noClip || b.fallen || (b.hp !== undefined && b.hp <= 0 && !b.isGovFortress)) return;
+    if (b.isGrassLot || b.isParkingLot || b.isCropField || b.isDeck || b.isRoad || b.isMarket) return;
+    const hw = (b.w || 0) * 0.5, hh = (b.h || 0) * 0.5;
+    if (!(hw > 0 && hh > 0)) return;
+    const hit = LeonEV.obbVsAabb(nx, ny, a, HW, HL, b.x, b.y, hw, hh);
+    if (!hit) return;
+    if (evPole(b) && speed > 60) { knockOverPole(b, selfCar); selfCar._softHit = Math.min(selfCar._softHit || 1, .8); return; }
+    if (!deep || hit.depth > deep.depth) { hit.obj = b; deep = hit; }
+  });
   const cars = (activeParkingCars && activeParkingCars.length) ? activeParkingCars : parkingCars;
   if (cars && cars.length) {
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i];
       if (!c || c === selfCar || c.hp <= 0) continue;
-      const dx = nx - c.x, dy = ny - c.y;
-      if (dx * dx + dy * dy < 58 * 58) return false;
+      if (Math.abs(nx - c.x) > 2 * HL + 4 || Math.abs(ny - c.y) > 2 * HL + 4) continue;
+      const ca = Number.isFinite(c.visAngle) ? c.visAngle : (Number.isFinite(c.angle) ? c.angle : 0);
+      const hit = LeonEV.obbVsObb(nx, ny, a, HW, HL, c.x, c.y, ca, HW, HL);
+      if (!hit) continue;
+      // Knocked aside by a hard enough blow, once a frame.
+      const closing = -((selfCar.vx || 0) * hit.nx + (selfCar.vy || 0) * hit.ny);
+      if (closing > 70 && c._shovedFrame !== frameCount && typeof LeonEV.shove === 'function') {
+        c._shovedFrame = frameCount;
+        LeonEV.shove(c, -hit.nx, -hit.ny, Math.min(70, hit.depth + closing * .1), (hit.nx * Math.cos(a) + hit.ny * Math.sin(a)) * Math.min(.5, closing / 900));
+      }
+      if (!deep || hit.depth > deep.depth) { hit.obj = c; deep = hit; }
     }
   }
+  if (deep) { selfCar._contact = deep; return false; }
   return true;
+}
+
+// A lamp standard or a street sign struck by a car goes over the way the car
+// was going: it falls for half a second, lies where it fell, stops being solid
+// and stops shining. The district keeps the ones it owns down
+// (CityDistrict.poleKnocked).
+function knockOverPole(b, car) {
+  if (!b || b.fallen) return;
+  const vx = car ? car.vx || 0 : 0, vy = car ? car.vy || 0 : 0, m = Math.hypot(vx, vy) || 1;
+  b.fallen = { dx: vx / m, dy: vy / m, t0: typeof millis === 'function' ? millis() : 0 };
+  b.noClip = true;
+  if (typeof CityDistrict !== 'undefined' && CityDistrict && CityDistrict.poleKnocked) CityDistrict.poleKnocked(b);
+  screenShake = Math.max(screenShake || 0, 3);
+  if (typeof sfx === 'object' && sfx && typeof sfx.hitArmor === 'function') sfx.hitArmor();
+}
+// A lamp standard knocked over: the column swings from where the lean holds
+// its head down to lying along the ground the way it was struck; on the
+// ground, its lantern lies broken. (lx, ly) is the lean drawBuildings put on.
+function drawFallenStreetLight(b, lx, ly) {
+  const f = b.fallen, t = Math.min(1, Math.max(0, ((typeof millis === 'function' ? millis() : 0) - f.t0) / 450)), e = t * t;
+  const L = STREET_LAMP_RISE * 1.6, bx = -lx, by = -ly, gx = bx + f.dx * L, gy = by + f.dy * L;
+  const hx = gx * e, hy = gy * e;
+  push(); translate(b.x, b.y);
+  noStroke(); fill(44, 46, 50); ellipse(bx, by, b.w, b.h * .8);
+  stroke(40, 42, 46); strokeWeight(5.5); line(bx, by, hx, hy);
+  stroke(96, 100, 108); strokeWeight(1.6); line(bx, by, hx, hy);
+  noStroke(); fill(30, 32, 36); ellipse(hx, hy, 15, 11);
+  if (t >= 1) {
+    fill(206, 222, 232, 170);
+    for (let k = 0; k < 5; k++) ellipse(hx + ((b.x * 7 + k * 13) % 17) - 8, hy + ((b.y * 3 + k * 11) % 13) - 6, 2.2, 2.2);
+  }
+  pop();
+}
+
+// A hard knock in the EV: the screen shakes with it, and a crash sounds.
+function leonEVImpactFeedback(car) {
+  const k = car && car._impact || 0;
+  if (k > 70) {
+    screenShake = Math.max(screenShake || 0, Math.min(10, k / 45));
+    if (k > 140 && typeof sfx === 'object' && sfx && typeof sfx.hitArmor === 'function') sfx.hitArmor();
+  }
+  if (car) car._impact = 0;
 }
 
 function leonEVExitPromptAlpha() {
@@ -43105,8 +43173,10 @@ function updatePlayerDrivingEV() {
   const prevSpeed = Math.abs(car.speed || 0);
   if (typeof LeonEV.driveVehicleTank === 'function') {
     LeonEV.driveVehicleTank(car, throttle01, brakeRev01, steerX, dtSec, leonEVCanMoveAt);
+    leonEVImpactFeedback(car);
   } else {
     LeonEV.driveVehicleFromInput(car, steerX, -throttle01, brakeRev01 > 0.35, dtSec, leonEVCanMoveAt);
+    leonEVImpactFeedback(car);
   }
   if (prevSpeed > 220 && Math.abs(car.speed || 0) < prevSpeed * 0.45) {
     screenShake = Math.max(screenShake || 0, 5);
@@ -64124,6 +64194,7 @@ function drawBiomeShadows() {
     // box landed on top of the water rather than under it.
     if (b.isPond || b.isWater) continue;
     if (b.isGrassLot) continue;
+    if (b.fallen) continue;
     if (b.isCropField || b.isParkingLot) continue;
     if (b.isUBarrier) { drawSandbagBarrierShadow(window, b); continue; }
 
@@ -70251,7 +70322,7 @@ function sceneEmitters() {
 
   for (const b of activeBuildings) {
     if (b.isStreetLight) {
-      if (!inView(b.x, b.y, pad)) continue;
+      if (b.fallen || !inView(b.x, b.y, pad)) continue;
       const dx = b.x - px0, dy = b.y - py0;
       // x/y is where the light lands -- the post's own ground position, which
       // is where a source 46 units up puts its pool. fx/fy is where the LAMP
@@ -72149,6 +72220,7 @@ function glRigPaintHeightInto(g, k, wet, mL, mT) {
       continue;
     }
     if (b.isStreetLight) {
+      if (b.fallen) continue;
       glRigMat(g, 46 + (b.isCivic || BIOME_ACTIVE && (currentBiome === 1 || currentBiome === 2 || currentBiome === 3) ? groundElev(b.x, b.y) : 0), 0.35, 0);
       g.rect(b.x - 4, b.y - 4, 8, 8);
       continue;
