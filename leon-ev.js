@@ -220,8 +220,11 @@
   const _visDepth = new Float64Array(MAX_FACES);
 
   // Parking lot density scrubbing configuration (used by city-district.js & game.js).
-  const PARKING_KEEP_RATE = 0.32;
-  const PARKING_MIN_SPACING = 115;
+  // Thinned on the user's word (2026-12-09): a full 3D EV costs ~370 canvas
+  // calls, so a city of them stays sparse -- one spot in ten, 12 m apart
+  // (Joliet keeps ~200 of its 2,756 mapped spots, down from ~720).
+  const PARKING_KEEP_RATE = 0.1;
+  const PARKING_MIN_SPACING = 240;
   const PARKING_DECK_MAX_CARS = 5;
 
   // ---- Breakable Windows, Bullet-Hole Decals & Shatter FX ---------------------------------
