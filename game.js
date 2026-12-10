@@ -70250,6 +70250,9 @@ function sceneEmitters() {
 
   // A body-mounted beam at night, with priority over flashes and fixed lamps.
   gatherPlayerFlashlight(out, flashlight);
+  // Cars on the move throw the same beam from their noses (leon-ev.js).
+  if (typeof LeonEV !== 'undefined' && LeonEV.gatherHeadlights)
+    LeonEV.gatherHeadlights(out, activeParkingCars, flashlight || sceneLightDaylight() < .45, px0, py0);
 
   // GUN FLASHES.
   //

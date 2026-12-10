@@ -857,8 +857,9 @@
       ctx.closePath();
       ctx.fill();
 
-      // Active driving headlight beam cone on pavement (bright at dusk/night, subtle by day)
-      if (!c.parked || c.lights === 'DRIVE') {
+      // Headlights at night are the light rig's (gatherHeadlights); without the
+      // rig, a painted cone on the pavement stands in for them.
+      if ((!c.parked || c.lights === 'DRIVE') && night && !(typeof glRigActive === 'function' && glRigActive())) {
         const fx = Math.sin(a), fy = -Math.cos(a);
         const rx = ca, ry = sa;
         const bx = c.x + fx * 44, by = c.y + fy * 44;
@@ -875,6 +876,81 @@
       }
     }
     ctx.restore();
+  }
+
+  // ---- Who rides in it: a driver at the wheel (and now and then a passenger),
+  // seen through the glass of a car on the move. ----------------------------------------
+  const SKINS = [[241, 200, 166], [214, 160, 118], [168, 112, 74], [118, 78, 52], [86, 58, 40]];
+  const HAIRS = [[24, 20, 18], [70, 44, 26], [150, 110, 60], [204, 172, 112], [132, 132, 136]];
+  const SHIRTS = [[38, 64, 120], [150, 40, 46], [44, 110, 70], [210, 200, 186], [60, 60, 66], [176, 120, 40], [96, 60, 130]];
+  const DEFAULT_CREW = { s: 1, h: 0, t: 4, p: false };
+  // A look for a car's crew from any random source: skin, hair, shirt, passenger.
+  function crewLook(rnd) {
+    const pick = (n) => Math.floor(rnd() * n) % n;
+    return { s: pick(SKINS.length), h: pick(HAIRS.length), t: pick(SHIRTS.length), p: rnd() < 0.3,
+      ps: pick(SKINS.length), ph: pick(HAIRS.length), pt: pick(SHIRTS.length) };
+  }
+  const rgbOf = (c, k) => 'rgb(' + Math.min(255, c[0] * k | 0) + ',' + Math.min(255, c[1] * k | 0) + ',' + Math.min(255, c[2] * k | 0) + ')';
+  // The cabin in shadow under the glass, then each of them: shoulders, the
+  // driver's arms out to the wheel, a head and its hair -- in car-local 3D
+  // through P(x, y, z).
+  function drawCrew(car, ctx, P) {
+    const look = car.crew || DEFAULT_CREW;
+    const poly = (pts, z, fill) => {
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i++) { const q = P(pts[i][0], pts[i][1], z); if (i) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); }
+      ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+    };
+    poly([[-16.5, -11], [16.5, -11], [16.5, 22], [-16.5, 22]], 24, 'rgb(22,24,30)');
+    poly([[-16, -13], [16, -13], [16, -8.5], [-16, -8.5]], 27, 'rgb(42,44,50)');
+    for (const sx of [-8.2, 8.2]) poly([[sx - 5.5, 3], [sx + 5.5, 3], [sx + 5.5, 13], [sx - 5.5, 13]], 26.5, 'rgb(48,50,58)');
+    const seat = (x, skin, hair, shirt, driver) => {
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      if (driver) {
+        // The wheel, then the arms reaching it.
+        const w = P(x, -7.4, 29.2);
+        ctx.strokeStyle = 'rgb(18,18,22)'; ctx.lineWidth = 1.7; ctx.beginPath(); ctx.ellipse(w[0], w[1], 4.3, 3.4, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = rgbOf(shirt, .86); ctx.lineWidth = 2.8; ctx.beginPath();
+        for (const s of [-1, 1]) { const a = P(x + s * 4.8, 6.2, 29.4), b = P(x + s * 3.4, -6.4, 29); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); }
+        ctx.stroke();
+        ctx.fillStyle = rgbOf(skin, 1);
+        for (const s of [-1, 1]) { const b = P(x + s * 3.4, -6.6, 29); ctx.beginPath(); ctx.arc(b[0], b[1], 1.5, 0, Math.PI * 2); ctx.fill(); }
+      }
+      poly([[x - 6.4, 4.4], [x + 6.4, 4.4], [x + 5.6, 9.6], [x - 5.6, 9.6]], 30.5, rgbOf(shirt, 1));
+      const h = P(x, 6.2, 36.6), hr = P(x, 7.4, 37.6);
+      ctx.fillStyle = rgbOf(skin, 1); ctx.beginPath(); ctx.arc(h[0], h[1], 4.3, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(14,16,24,.75)'; ctx.lineWidth = .8; ctx.stroke();
+      ctx.fillStyle = rgbOf(hair, 1); ctx.beginPath(); ctx.arc(hr[0], hr[1], 3.9, 0, Math.PI * 2); ctx.fill();
+    };
+    seat(-8.2, SKINS[look.s], HAIRS[look.h], SHIRTS[look.t], true);
+    if (look.p) seat(8.2, SKINS[look.ps], HAIRS[look.ph], SHIRTS[look.pt], false);
+  }
+
+  // ---- Headlights: the player's own flashlight beam, out of each car on the move --------
+  // The same emitter the carried flashlight is (sceneEmitters in game.js): a
+  // cone of warm white light from the nose, with the volumetric air beam and
+  // the marched shadows. On when the flashlight would be; the four nearest
+  // cars at most, so the street lamps keep their places in the light list.
+  const _hlCand = [];
+  function gatherHeadlights(out, cars, on, px, py) {
+    if (!on || !cars || !cars.length) return;
+    _hlCand.length = 0;
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i];
+      if (!c || !(c.hp > 0) || (c.parked && c.lights !== 'DRIVE')) continue;
+      if (typeof inView === 'function' && !inView(c.x, c.y, 700)) continue;
+      _hlCand.push(c);
+    }
+    if (!_hlCand.length) return;
+    const R = typeof TORCH_R === 'number' ? TORCH_R : 540, HALF = typeof TORCH_OUTER === 'number' ? TORCH_OUTER : .56;
+    const INNER = typeof TORCH_INNER === 'number' ? TORCH_INNER : .16;
+    _hlCand.sort((a, b) => ((a.x - px) ** 2 + (a.y - py) ** 2) - ((b.x - px) ** 2 + (b.y - py) ** 2));
+    for (let i = 0; i < _hlCand.length && i < 4; i++) {
+      const c = _hlCand[i], a = Number.isFinite(c.visAngle) ? c.visAngle : (Number.isFinite(c.angle) ? c.angle : Math.PI / 2);
+      const fx = Math.sin(a), fy = -Math.cos(a), x = c.x + fx * 46, y = c.y + fy * 46, dx = x - px, dy = y - py;
+      out.push({ x, y, z: 18, r: R, rMin: 24, soft: .018, p: 1.12, c: [1.0, .97, .90], aim: Math.atan2(fy, fx), half: HALF, inner: INNER,
+        spill: .3, spillR: 40, fix: 'FLASHLIGHT', d2: dx * dx + dy * dy, playerFlashlight: true, carHeadlight: true });
+    }
   }
 
   function drawOne(car, ctx, dx, dy, daylight, useLod) {
@@ -949,11 +1025,20 @@
       _visDepth[j + 1] = dep;
     }
 
-    // Pass 2: Shade and paint sorted 3D faces
+    // Pass 2: Shade and paint sorted 3D faces. A car on the move shows who
+    // is in it: the crew goes down under the greenhouse (layer 4 and up), and
+    // the glass over them is see-through.
+    const crew = !useLod && (car.isTraffic ? !car.parked : !!car.driver && !(car._driverDriveBy && car._driverDriveBy.active));
+    let crewDrawn = !crew;
+    const P3 = (lx, ly, lz) => {
+      const z = Math.max(0, lz + suspZ + lx * roll + ly * pitch);
+      return [car.x + lx * ca - ly * sa + ux * z, car.y + lx * sa + ly * ca + uy * z];
+    };
     for (let vi = 0; vi < visCount; vi++) {
       const f = faces[_visIdx[vi]];
       const pts = f.pts;
       const n = f.n;
+      if (!crewDrawn && f.layer >= 4) { crewDrawn = true; drawCrew(car, ctx, P3); }
       const sprung = f.mat !== MAT_WHEEL && f.mat !== MAT_RIM;
       for (let i = 0; i < n; i++) {
         const lx = pts[i * 3], ly = pts[i * 3 + 1];
@@ -1020,11 +1105,14 @@
       ctx.moveTo(_px[0], _py[0]);
       for (let i = 1; i < n; i++) ctx.lineTo(_px[i], _py[i]);
       ctx.closePath();
+      const seeThrough = crew && mat === MAT_GLASS;
+      if (seeThrough) ctx.globalAlpha = 0.34;
       ctx.fill();
 
       if (!useLod && (mat === MAT_BODY || mat === MAT_GLASS || mat === MAT_RIM)) {
         ctx.stroke();
       }
+      if (seeThrough) ctx.globalAlpha = 1;
 
       // Per-window spiderweb bullet decals (before shatter) or jagged glass remnants (after shatter)
       if (!useLod && mat === MAT_GLASS && f.win && car.windows && car.windows[f.win] && n >= 4) {
@@ -1314,6 +1402,8 @@
     paletteFor,
     depthKey,
     drawShadows,
+    gatherHeadlights,
+    crewLook,
     draw,
     drawBatch,
     paintHeightBatch,

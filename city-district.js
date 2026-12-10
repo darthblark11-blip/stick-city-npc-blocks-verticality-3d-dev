@@ -2766,6 +2766,7 @@ const CityDistrict = (() => {
     const a = Math.atan2(t[2], -t[3]);
     const ev = LeonEV.createVehicle({ x: t[0], y: t[1], angle: a, colorIndex: colour, parked: false, isParkingCar: true });
     ev.isTraffic = true; ev.lights = 'DRIVE'; ev.visAngle = a;
+    if (LeonEV.crewLook) ev.crew = LeonEV.crewLook(Math.random);
     car.ev = ev;
     tr.cars.push(car);
     for (const list of carLists()) if (list && list.indexOf(ev) < 0) list.push(ev);
@@ -2878,7 +2879,7 @@ const CityDistrict = (() => {
     car.s += car.dir * car.v * dt;
     if ((car.s < 0 || car.s > R.L) && !nextStreet(car, R)) return false;
     // Onto its lane, smoothly: across a junction it swings round the corner.
-    const t = laneTarget(car, tr.roads[car.ri]), k = Math.min(1, dt * 7);
+    const t = laneTarget(car, tr.roads[car.ri]), k = Math.min(1, dt * 12);
     const nx = ev.x + (t[0] - ev.x) * k, ny = ev.y + (t[1] - ev.y) * k, mx = nx - ev.x, my = ny - ev.y;
     if (mx * mx + my * my > .25) ev.angle = Math.atan2(mx, -my);
     ev.x = nx; ev.y = ny;

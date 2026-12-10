@@ -448,6 +448,26 @@ test('light traffic: a few EVs drive the streets, keep to one-ways, and wait at 
   assert.equal(run.red.state, 0, JSON.stringify(run));
   assert.ok(run.red.speed < 0.3 * K && run.red.nose < 0.5 * K && run.red.nose > -5 * K, JSON.stringify(run));
   assert.ok(run.passed, JSON.stringify(run));
+  // Each car has somebody at the wheel; after dark its headlights are the
+  // player's flashlight beam (the four nearest), and by day there are none.
+  const lights = JSON.parse(r(`(() => {
+    const cs = CityDistrict.trafficCars(), d0 = sceneLightDaylight;
+    const one = (dl) => { sceneLightDaylight = () => dl; _emitFrame = -1; frameCount++;
+      return sceneEmitters().filter((L) => L.carHeadlight).map((L) => [L.fix, !!L.playerFlashlight, L.half, L.aim, L.x, L.y]); };
+    try {
+      const night = one(.1), day = one(1);
+      return JSON.stringify({ crews: cs.every((c) => c.crew && typeof c.crew.s === 'number'), night, day, cars: cs.map((c) => [c.x, c.y, c.visAngle]) });
+    } finally { sceneLightDaylight = d0; } })()`));
+  assert.ok(lights.crews);
+  assert.equal(lights.day.length, 0);
+  assert.ok(lights.night.length >= 1 && lights.night.length <= 4, JSON.stringify(lights.night));
+  for (const L of lights.night) {
+    assert.equal(L[0], 'FLASHLIGHT'); assert.equal(L[1], true);
+    // Out of a car's nose, along its heading.
+    const c = lights.cars.find((q) => Math.hypot(q[0] + Math.sin(q[2]) * 46 - L[4], q[1] - Math.cos(q[2]) * 46 - L[5]) < 1);
+    assert.ok(c, JSON.stringify(L));
+    assert.ok(Math.abs(Math.cos(L[3]) - Math.sin(c[2])) < 1e-6 && Math.abs(Math.sin(L[3]) + Math.cos(c[2])) < 1e-6);
+  }
 });
 
 test('parked Leon EVs are drawn once a frame, in the depth pass, never again on top of it', () => {
