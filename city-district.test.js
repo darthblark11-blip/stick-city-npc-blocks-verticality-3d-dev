@@ -384,6 +384,72 @@ test('the Gothic limestone landmarks wear battlements and lancets', () => {
   assert.ok(got && got.gothic, JSON.stringify(got));
 });
 
+test('light traffic: a few EVs drive the streets, keep to one-ways, and wait at a red light', () => {
+  const K = A.units.unitsPerRealMeter, files = FILES.slice(0, FILES.indexOf('city-district.js')).concat(['leon-ev.js', 'city-district.js', 'game.js']);
+  const lineD = (p, x, y) => { let d = Infinity; for (let i = 0; i + 3 < p.length; i += 2) d = Math.min(d, segDist(x, y, p[i], p[i + 1], p[i + 2], p[i + 3])); return d; };
+  const DRIVE = new Set(['primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'living_street', 'link']);
+  const streets = A.roads.filter((r) => DRIVE.has(A.roadClasses[r.c]) && !((r.ly | 0) < 0));
+  const start = (search) => {
+    const h = load({ seed: 5, search, files, globals: { __cityAsset: A } });
+    const r = (c) => h.run(c);
+    r(`CityDistrict.load(__cityAsset); player = new Character(0, 0, true, 'PLAYER'); player.isPlayer = true; isStoryMode = true; startAtLevel(1);
+       width = 411; height = 891; zoom = 0.65; started = true; doTick = true; frameCount = 1; 'ok'`);
+    const at = (x, y) => r(`player.x = ${x}; player.y = ${y}; camX = ${x} - width / 2 / zoom; camY = ${y} - height / 2 / zoom;
+      viewLeft = camX; viewRight = camX + width / zoom; viewTop = camY; viewBottom = camY + height / zoom;
+      chunkMgr.update(${x}, ${y}); lastActiveUpdate = -999; updateActiveWorld(); 'ok'`);
+    return { r, at };
+  };
+  // Ten seconds downtown: up to five cars, every one on a street, in the game's
+  // car lists, moving, and the right way down a one-way.
+  const { r, at } = start('?city=joliet');
+  at(A.spawn.x, A.spawn.y);
+  const sim = JSON.parse(r(`(() => { let t = 0; globalThis.millis = () => t * 1000; worldCalendar = () => ({ hour: 14 });
+    const seen = new Map(); let most = 0;
+    for (let f = 0; f < 600; f++) {
+      t += 1 / 60; CityDistrict.trafficTick(1 / 60);
+      const cs = CityDistrict.trafficCars(); most = Math.max(most, cs.length);
+      for (const c of cs) { const m = seen.get(c) || { d: 0, x: c.x, y: c.y }; m.d += Math.hypot(c.x - m.x, c.y - m.y); m.x = c.x; m.y = c.y; seen.set(c, m); }
+    }
+    const cs = CityDistrict.trafficCars();
+    return JSON.stringify({ most, moved: [...seen.values()].map((m) => m.d), cars: cs.map((c) => [c.x, c.y, c.angle]),
+      listed: cs.every((c) => parkingCars.includes(c) && authoredCars.includes(c)) }); })()`));
+  assert.ok(sim.most >= 3 && sim.most <= 5, JSON.stringify(sim.most));
+  assert.ok(sim.listed);
+  assert.ok(sim.moved.filter((d) => d > 20 * K).length >= 3, JSON.stringify(sim.moved));
+  for (const [x, y, a] of sim.cars) {
+    const r0 = streets.reduce((m, s) => { const d = lineD(s.p, x, y) - s.w / 2; return d < m.d ? { d, s } : m; }, { d: Infinity, s: null });
+    assert.ok(r0.d < 1.5 * K, `a car off the street at ${x},${y}`);
+    if (r0.s.ow) {
+      // Its heading along the street's own direction.
+      const p = r0.s.p; let bi = 0, bd = Infinity;
+      for (let i = 0; i + 3 < p.length; i += 2) { const d = segDist(x, y, p[i], p[i + 1], p[i + 2], p[i + 3]); if (d < bd) { bd = d; bi = i; } }
+      const tx = p[bi + 2] - p[bi], ty = p[bi + 3] - p[bi + 1];
+      assert.ok((Math.sin(a) * tx - Math.cos(a) * ty) * r0.s.ow > 0, `a car the wrong way down a one-way at ${x},${y}`);
+    }
+  }
+  // A car 20 m back from a signal, as its light turns red: it waits behind the
+  // line, and goes on the green.
+  const q = start('?city=joliet&traffic=1');
+  const f = A.furniture.find((g) => g[0] === 0 && (g[10] !== g[12] || g[11] !== g[13]) && g[14] === 2);
+  const bx = (f[10] + f[12]) / 2, by = (f[11] + f[13]) / 2, ux = -f[8] / 1000, uy = -f[9] / 1000;
+  q.at(bx - ux * 400 - uy * 2400, by - uy * 400 + ux * 2400);
+  const run = JSON.parse(q.r(`(() => { let t = 0; globalThis.millis = () => t * 1000; worldCalendar = () => ({ hour: 14 });
+    let t0 = 0;
+    for (let s = .25; s < 40; s += .25) { t = s - .25; const was = CityDistrict.signalState(${f[3]}, ${f[4]}); t = s;
+      if (CityDistrict.signalState(${f[3]}, ${f[4]}) === 0 && was !== 0) { t0 = s; break; } }
+    t = t0;
+    const ev = CityDistrict.trafficSpawn(${bx - ux * 20 * K}, ${by - uy * 20 * K}, ${ux}, ${uy});
+    const nose = () => ((ev.x + Math.sin(ev.angle) * 45 - ${bx}) * ${ux} + (ev.y - Math.cos(ev.angle) * 45 - ${by}) * ${uy});
+    for (let k = 0; k < 600; k++) { t += 1 / 60; CityDistrict.trafficTick(1 / 60); }
+    const red = { state: CityDistrict.signalState(${f[3]}, ${f[4]}), nose: nose(), speed: ev.speed };
+    let passed = false;
+    for (let k = 0; k < 1500 && !passed; k++) { t += 1 / 60; CityDistrict.trafficTick(1 / 60); passed = nose() > 4 * ${K}; }
+    return JSON.stringify({ red, passed }); })()`));
+  assert.equal(run.red.state, 0, JSON.stringify(run));
+  assert.ok(run.red.speed < 0.3 * K && run.red.nose < 0.5 * K && run.red.nose > -5 * K, JSON.stringify(run));
+  assert.ok(run.passed, JSON.stringify(run));
+});
+
 test('parked Leon EVs are drawn once a frame, in the depth pass, never again on top of it', () => {
   const files = FILES.slice(0, FILES.indexOf('city-district.js')).concat(['leon-ev.js', 'city-district.js', 'game.js']);
   const h = load({ seed: 5, search: '?city=joliet', files, globals: { __cityAsset: A } });

@@ -30848,7 +30848,10 @@ this.skeletonTimer = 0;
         crowdNearbyCars(nx, ny, r, _crowdColCars);
     for (let ci = 0; ci < nearCars.length; ci++) {
         const c = nearCars[ci];
-        if (nx + r > c.x - 25 && nx - r < c.x + 25 && ny + r > c.y - 45 && ny - r < c.y + 45) return true;
+        // The car's outline turned with it (its length runs along (sin a, -cos a)),
+        // boxed: a car parked or driving across the screen blocks across it.
+        const ca = Math.abs(Math.cos(c.angle || 0)), sa = Math.abs(Math.sin(c.angle || 0)), hx = 25 * ca + 45 * sa, hy = 25 * sa + 45 * ca;
+        if (nx + r > c.x - hx && nx - r < c.x + hx && ny + r > c.y - hy && ny - r < c.y + hy) return true;
     }
     
     const bR = r + 12, bR2 = bR * bR;

@@ -67,6 +67,13 @@ Landmarks:
   - Their walls carry stained-glass lancets.
   - The tower clears the ridge, and the roofs and spire throw their shadows.
 
+Traffic: a few Leon EVs drive the streets around you, five at most (`?traffic=N` to change it, `?traffic=0` for none).
+- They spawn out of sight 45–90 m away and are dropped past 130 m.
+- Each keeps to its lane on the right (any lane of a one-way) and, where its street ends, takes another, going straight on more often than not and never the wrong way down a one-way.
+- They stop at red lights, wait a moment at stop signs (and at flashing reds after 1 am), slow at yields, and brake for the car ahead and for anybody in the road.
+- They're ordinary Leon EVs in the game's car lists, so they draw, throw shadows (and headlight cones), block like parked cars, and can be driven off.
+- A parked or moving car blocks along its own length, its outline turned with it.
+
 Traffic control and street lighting (`tools/city/junctions.js`, which future maps can reuse):
 - **Junctions** are found where the streets meet in the map. Each one is controlled the way the map says: its traffic signals (including signalled crossings), stop signs and give-way signs.
   - Elsewhere the usual American rules apply. A street meeting a bigger one stops for it, two residential streets crossing stop all ways, and the stem of a residential T stops.

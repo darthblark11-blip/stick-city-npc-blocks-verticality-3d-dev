@@ -2643,6 +2643,270 @@ const CityDistrict = (() => {
     drawWalks(ctx, glQ, glQ.length, F.plaza);
   }
 
+  // ---- Traffic: a few Leon EVs driving the district's streets ---------------------------
+  // Light traffic round the player: up to TRAFFIC_N cars (?traffic=N, 0 for
+  // none), spawned on the streets out of sight 45-90 m away and dropped past
+  // 130 m. Each keeps to its lane on the right, picks a way on where its street
+  // ends (straight on the likelier), stops at a red light, waits at a stop
+  // sign, slows at a yield, and brakes for the car ahead and for anybody in
+  // the road. They are ordinary Leon EVs in the game's car lists (authoredCars,
+  // so a chunk rebuild keeps them, parkingCars and activeParkingCars), so they
+  // draw, throw shadows and block like the parked ones -- and can be driven off.
+  const TRAFFIC_N = (() => {
+    const m = /[?&]traffic=(\d+)/.exec((typeof location !== 'undefined' && location && location.search) || '');
+    return m ? Math.min(20, +m[1]) : 5;
+  })();
+  const DRIVE = new Set(['primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'living_street', 'link', 'trunk', 'motorway']);
+  // Top speeds, real metres a second.
+  const VMAX = { motorway: 13, trunk: 12, primary: 11, secondary: 11, tertiary: 9.5, link: 8, unclassified: 8, residential: 7.5, living_street: 5 };
+  let tr = null, trafficFrame = -1;
+  const FR = [0, 0, 0, 0], FR2 = [0, 0, 0, 0];
+  // The point at arc length s and the unit way along the line there.
+  function frameAtCum(p, cum, s, out) {
+    const n = cum.length;
+    s = Math.max(0, Math.min(cum[n - 1], s));
+    let lo = 0, hi = n - 2;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (cum[mid] <= s) lo = mid; else hi = mid - 1; }
+    const ax = p[lo * 2], ay = p[lo * 2 + 1], bx = p[lo * 2 + 2], by = p[lo * 2 + 3], l = cum[lo + 1] - cum[lo] || 1, t = (s - cum[lo]) / l;
+    out[0] = ax + (bx - ax) * t; out[1] = ay + (by - ay) * t; out[2] = (bx - ax) / l; out[3] = (by - ay) / l;
+    return out;
+  }
+  function prepTraffic() {
+    const roads = [], K = UK, CELL = 30 * K, segs = new Map();
+    for (let i = 0; i < A.roads.length; i++) {
+      const r = A.roads[i], cls = A.roadClasses[r.c];
+      if (!DRIVE.has(cls) || (r.ly | 0) < 0 || r.p.length < 4) continue;
+      const cum = cumLengths(r.p), L = cum[cum.length - 1];
+      if (!(L > 2 * K)) continue;
+      roads.push({ id: i, p: r.p, cum, L, w: r.w, ow: r.ow | 0, cls, ends: [[], []], bars: [], vmax: (VMAX[cls] || 8) * K });
+    }
+    roads.forEach((R, ri) => {
+      for (let k = 0; k + 3 < R.p.length; k += 2) {
+        const i0 = Math.floor(Math.min(R.p[k], R.p[k + 2]) / CELL), i1 = Math.floor(Math.max(R.p[k], R.p[k + 2]) / CELL);
+        const j0 = Math.floor(Math.min(R.p[k + 1], R.p[k + 3]) / CELL), j1 = Math.floor(Math.max(R.p[k + 1], R.p[k + 3]) / CELL);
+        for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) { const key = i + ',' + j; let b = segs.get(key); if (!b) segs.set(key, (b = [])); b.push(ri, k); }
+      }
+    });
+    // Each segment near (x, y) as fn(road, segment start, t, distance, length).
+    const near = (x, y, rad, fn) => {
+      const i0 = Math.floor((x - rad) / CELL), i1 = Math.floor((x + rad) / CELL), j0 = Math.floor((y - rad) / CELL), j1 = Math.floor((y + rad) / CELL);
+      for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+        const b = segs.get(i + ',' + j);
+        if (b) for (let q = 0; q < b.length; q += 2) {
+          const R = roads[b[q]], k = b[q + 1], ax = R.p[k], ay = R.p[k + 1], dx = R.p[k + 2] - ax, dy = R.p[k + 3] - ay, l2 = dx * dx + dy * dy;
+          const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)) : 0;
+          fn(b[q], k, t, Math.hypot(ax + dx * t - x, ay + dy * t - y), Math.sqrt(l2));
+        }
+      }
+    };
+    // Where each street ends: the streets within 2.5 m of that end, and where on them.
+    roads.forEach((R, ri) => {
+      for (let e = 0; e < 2; e++) {
+        const ex = e ? R.p[R.p.length - 2] : R.p[0], ey = e ? R.p[R.p.length - 1] : R.p[1], best = new Map();
+        near(ex, ey, 2.5 * K, (rj, k, t, d, l) => {
+          if (rj === ri || d > 2.5 * K) return;
+          const o = best.get(rj), s = roads[rj].cum[k >> 1] + t * l;
+          if (!o || d < o.d) best.set(rj, { j: rj, s, d });
+        });
+        R.ends[e] = [...best.values()];
+      }
+    });
+    // The stop lines: on the street each crosses, for the traffic coming in
+    // against its facing.
+    for (const f of A.furniture || []) {
+      if (f[10] === f[12] && f[11] === f[13]) continue;
+      const mx = (f[10] + f[12]) / 2, my = (f[11] + f[13]) / 2;
+      let b = null;
+      near(mx, my, 10 * K, (rj, k, t, d, l) => {
+        const R = roads[rj];
+        if (d > R.w / 2 + K || (b && d >= b.d)) return;
+        b = { rj, s: R.cum[k >> 1] + t * l, d, tx: (R.p[k + 2] - R.p[k]) / (l || 1), ty: (R.p[k + 3] - R.p[k + 1]) / (l || 1) };
+      });
+      if (b) roads[b.rj].bars.push({ s: b.s, dir: -(f[8] * b.tx + f[9] * b.ty) >= 0 ? 1 : -1, kind: f[0], sj: f[3], ph: f[4] });
+    }
+    // Where a car may start: every 30 m along every street.
+    const samples = [];
+    roads.forEach((R, ri) => { for (let s = 10 * K; s < R.L - 10 * K; s += 30 * K) samples.push(ri, s); });
+    tr = { roads, samples: Float64Array.from(samples), cars: [] };
+  }
+  const carLists = () => [typeof authoredCars !== 'undefined' ? authoredCars : null, typeof parkingCars !== 'undefined' ? parkingCars : null,
+    typeof activeParkingCars !== 'undefined' ? activeParkingCars : null];
+  // Its lane: right of the centre line on a two-way street, any lane of a one-way.
+  function setLane(car, R) {
+    if (!R.ow) { car.lat = R.w / 4; return; }
+    const lanes = Math.max(1, Math.round(R.w / (3.4 * UK)));
+    car.lat = -R.w / 2 + (Math.floor(Math.random() * lanes) + .5) * R.w / lanes;
+  }
+  // Where on its lane a car is, and the way it heads: [x, y, hx, hy].
+  const LT = [0, 0, 0, 0];
+  function laneTarget(car, R) {
+    frameAtCum(R.p, R.cum, car.s, FR);
+    const off = R.ow ? car.lat : car.lat * car.dir;
+    LT[0] = FR[0] - FR[3] * off; LT[1] = FR[1] + FR[2] * off; LT[2] = FR[2] * car.dir; LT[3] = FR[3] * car.dir;
+    return LT;
+  }
+  function spawnCar(px, py) {
+    const S = tr.samples, n = S.length / 2, K = UK;
+    if (!n) return false;
+    for (let attempt = 0; attempt < 14; attempt++) {
+      const q = Math.floor(Math.random() * n), ri = S[q * 2], R = tr.roads[ri];
+      const car = { ri, s: S[q * 2 + 1], dir: R.ow || (Math.random() < .5 ? 1 : -1), v: R.vmax * .7, lat: 0, stopBar: null, stopUntil: 0, stuck: 0, ev: null };
+      setLane(car, R);
+      const t = laneTarget(car, R), d = Math.hypot(t[0] - px, t[1] - py);
+      if (d < 900 || d > 1800) continue;
+      if (t[0] > viewLeft - 150 && t[0] < viewRight + 150 && t[1] > viewTop - 150 && t[1] < viewBottom + 150) continue;
+      if (tr.cars.some((c) => Math.hypot(c.ev.x - t[0], c.ev.y - t[1]) < 20 * K)) continue;
+      putCar(car, t, Math.floor(Math.random() * (LeonEV.PALETTES ? LeonEV.PALETTES.length : 8)));
+      return true;
+    }
+    return false;
+  }
+  // The car's EV at its lane point t, into the game's car lists.
+  function putCar(car, t, colour) {
+    const a = Math.atan2(t[2], -t[3]);
+    const ev = LeonEV.createVehicle({ x: t[0], y: t[1], angle: a, colorIndex: colour, parked: false, isParkingCar: true });
+    ev.isTraffic = true; ev.lights = 'DRIVE'; ev.visAngle = a;
+    car.ev = ev;
+    tr.cars.push(car);
+    for (const list of carLists()) if (list && list.indexOf(ev) < 0) list.push(ev);
+    return ev;
+  }
+  // A car put down at rest on the street nearest (x, y), heading (hx, hy) along
+  // it -- for tests and debugging.
+  function trafficSpawn(x, y, hx, hy) {
+    if (!A || typeof LeonEV === 'undefined' || !LeonEV.createVehicle) return null;
+    if (!tr) prepTraffic();
+    let best = null;
+    tr.roads.forEach((R, ri) => {
+      for (let k = 0; k + 3 < R.p.length; k += 2) {
+        const ax = R.p[k], ay = R.p[k + 1], dx = R.p[k + 2] - ax, dy = R.p[k + 3] - ay, l2 = dx * dx + dy * dy, l = Math.sqrt(l2) || 1;
+        const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)) : 0, d = Math.hypot(ax + dx * t - x, ay + dy * t - y);
+        if (!best || d < best.d) best = { ri, s: R.cum[k >> 1] + t * l, d, tx: dx / l, ty: dy / l };
+      }
+    });
+    if (!best) return null;
+    const R = tr.roads[best.ri], car = { ri: best.ri, s: best.s, dir: best.tx * hx + best.ty * hy >= 0 ? 1 : -1, v: 0, lat: 0, stopBar: null, stopUntil: 0, stuck: 0, ev: null };
+    setLane(car, R);
+    return putCar(car, laneTarget(car, R), 0);
+  }
+  function dropCar(i) {
+    const c = tr.cars[i];
+    tr.cars.splice(i, 1);
+    for (const list of carLists()) if (list) { const k = list.indexOf(c.ev); if (k >= 0) list.splice(k, 1); }
+  }
+  // On past a street's end: the streets met there, those it may enter (one-ways
+  // in their own direction, never back the way it came), straight on twice as
+  // likely; a dead end turns it round, or drops it on a one-way.
+  function nextStreet(car, R) {
+    const e = car.s > R.L ? 1 : 0, over = e ? car.s - R.L : -car.s, K = UK;
+    frameAtCum(R.p, R.cum, e ? R.L : 0, FR);
+    const hx = FR[2] * car.dir, hy = FR[3] * car.dir, opts = [];
+    let total = 0;
+    for (const c of R.ends[e]) {
+      const J = tr.roads[c.j], dirs = c.s < K ? [1] : c.s > J.L - K ? [-1] : [1, -1];
+      for (const d of dirs) {
+        if (J.ow && d !== J.ow) continue;
+        frameAtCum(J.p, J.cum, c.s, FR2);
+        const dot = FR2[2] * d * hx + FR2[3] * d * hy;
+        if (dot < -.6) continue;
+        const w = 1 + 2 * Math.max(0, dot);
+        opts.push([c.j, c.s, d, w]); total += w;
+      }
+    }
+    if (!opts.length) {
+      if (R.ow) return false;
+      car.dir = -car.dir; car.s = e ? R.L : 0; setLane(car, R);
+      return true;
+    }
+    let u = Math.random() * total, o = opts[0];
+    for (const q of opts) { u -= q[3]; if (u <= 0) { o = q; break; } }
+    const J = tr.roads[o[0]];
+    car.ri = o[0]; car.dir = o[2]; car.s = Math.max(0, Math.min(J.L, o[1] + o[2] * over)); car.stopBar = null;
+    setLane(car, J);
+    return true;
+  }
+  function signalFlashing() {
+    const cal = typeof worldCalendar === 'function' ? worldCalendar() : null;
+    return !!cal && cal.hour >= 1 && cal.hour < 5;
+  }
+  function driveCar(car, dt, now, actors) {
+    const R = tr.roads[car.ri], ev = car.ev, K = UK;
+    let target = R.vmax;
+    // The next stop line on this side of the street.
+    let bar = null, bd = Infinity;
+    for (const b of R.bars) {
+      if (b.dir !== car.dir) continue;
+      const d = (b.s - car.s) * car.dir;
+      if (d > -K && d < bd && d < 40 * K) { bd = d; bar = b; }
+    }
+    if (bar) {
+      const dist = bd - 2.6 * K;
+      let stop = false, sign = bar.kind === 1 || bar.kind === 3;
+      if (bar.kind === 0 && bar.sj >= 0) {
+        if (signalFlashing()) sign = bar.ph === 1;
+        else { const st = signalState(bar.sj, bar.ph); stop = st === 0 || (st === 1 && dist > 4 * K); }
+      }
+      if (sign && car.stopBar !== bar) {
+        // A stop sign: right down to a halt at the line, a moment, then on.
+        stop = true;
+        if (car.v < .5 * K && dist < 2.5 * K) {
+          if (!car.stopUntil) car.stopUntil = now + 1100;
+          else if (now >= car.stopUntil) { car.stopBar = bar; car.stopUntil = 0; stop = false; }
+        }
+      }
+      if (bar.kind === 2 && dist < 15 * K) target = Math.min(target, .45 * R.vmax);
+      if (stop) target = Math.min(target, Math.sqrt(2 * 5 * K * Math.max(0, dist)));
+    }
+    // The car ahead in its lane, and anybody in the road.
+    const hx = Math.sin(ev.angle), hy = -Math.cos(ev.angle);
+    for (const o of tr.cars) {
+      if (o === car) continue;
+      const dx = o.ev.x - ev.x, dy = o.ev.y - ev.y, ahead = dx * hx + dy * hy;
+      if (ahead <= 0 || ahead > 24 * K || Math.abs(dx * hy - dy * hx) > 1.8 * K) continue;
+      target = Math.min(target, Math.sqrt(2 * 5 * K * Math.max(0, ahead - 6.5 * K)));
+    }
+    for (const a of actors) {
+      const dx = a.x - ev.x, dy = a.y - ev.y, ahead = dx * hx + dy * hy;
+      if (ahead <= 0 || ahead > 12 * K || Math.abs(dx * hy - dy * hx) > 2.4 * K) continue;
+      target = Math.min(target, Math.sqrt(2 * 7 * K * Math.max(0, ahead - 4.2 * K)));
+    }
+    const v0 = car.v;
+    car.v = car.v < target ? Math.min(target, car.v + 2.6 * K * dt) : Math.max(target, car.v - 9 * K * dt);
+    ev.braking = car.v < v0 - 1e-6 || car.v < .3 * K;
+    ev.speed = car.v;
+    car.stuck = car.v < .3 * K ? car.stuck + dt : 0;
+    car.s += car.dir * car.v * dt;
+    if ((car.s < 0 || car.s > R.L) && !nextStreet(car, R)) return false;
+    // Onto its lane, smoothly: across a junction it swings round the corner.
+    const t = laneTarget(car, tr.roads[car.ri]), k = Math.min(1, dt * 7);
+    const nx = ev.x + (t[0] - ev.x) * k, ny = ev.y + (t[1] - ev.y) * k, mx = nx - ev.x, my = ny - ev.y;
+    if (mx * mx + my * my > .25) ev.angle = Math.atan2(mx, -my);
+    ev.x = nx; ev.y = ny;
+    let da = ev.angle - ev.visAngle;
+    while (da > Math.PI) da -= TAU;
+    while (da < -Math.PI) da += TAU;
+    ev.visAngle += da * Math.min(1, dt * 10);
+    return true;
+  }
+  function trafficTick(dt) {
+    if (!TRAFFIC_N || !A || typeof LeonEV === 'undefined' || !LeonEV.createVehicle || typeof player === 'undefined' || !player) return;
+    if (!tr) prepTraffic();
+    const now = typeof millis === 'function' ? +millis() || 0 : 0, px = player.x, py = player.y;
+    const actors = [player];
+    if (typeof enemiesList !== 'undefined' && enemiesList) for (const e of enemiesList) if (e && !e.dead && Math.abs(e.x - px) < 2600 && Math.abs(e.y - py) < 2600) actors.push(e);
+    if (typeof allies !== 'undefined' && allies) for (const a of allies) if (a && !a.dead) actors.push(a);
+    const lists = carLists();
+    for (let i = tr.cars.length - 1; i >= 0; i--) {
+      const c = tr.cars[i];
+      // Driven off by the player, or swept away with its world: not traffic now.
+      if (player.drivingCar === c.ev || (lists[1] && lists[1].indexOf(c.ev) < 0)) { tr.cars.splice(i, 1); continue; }
+      if (!(c.ev.hp > 0) || Math.hypot(c.ev.x - px, c.ev.y - py) > 2600 || c.stuck > 25) { dropCar(i); continue; }
+      if (!driveCar(c, dt, now, actors)) dropCar(i);
+    }
+    if (tr.cars.length < TRAFFIC_N) spawnCar(px, py);
+  }
+  function trafficCars() { return tr ? tr.cars.map((c) => c.ev) : []; }
+
   // ---- Shells in the depth pass ------------------------------------------------------
   // Every shell whose footprint or leaned roof reaches the view, keyed for the
   // sort the way CityBuildings3D.depth() keys its blocks.
@@ -2680,6 +2944,12 @@ const CityDistrict = (() => {
   function collectMasses(masses, roofs, split) {
     if (!ready()) return;
     frameStats();
+    // The traffic moves once a frame, while the game runs, before anything is drawn.
+    if (trafficFrame !== frameCount) {
+      trafficFrame = frameCount;
+      if ((typeof doTick === 'undefined' || doTick) && !(typeof isPaused !== 'undefined' && isPaused))
+        trafficTick(Math.min(.05, Math.max(0, (typeof deltaTime === 'number' ? deltaTime : 16.7) / 1000)));
+    }
     const n = queryRect(viewLeft - LEAN_REACH, viewRight + LEAN_REACH, viewTop - LEAN_REACH, viewBottom + LEAN_REACH);
     for (let k = 0; k < n; k++) {
       const b = shells[visList[k]];
@@ -3442,6 +3712,7 @@ const CityDistrict = (() => {
   function resetStats() { stats.frame = -1; frameStats(); }
 
   return { preload, load, request, setEnabled, ready, ownsChunk, chunkContent, paintGround, drawGroundLive, groundLiveCovers, groundAudit, paintWater, collectMasses, draw, castShadows, signalState,
+    trafficTick, trafficCars, trafficSpawn,
     paintHeight, spawn, bounds, govPerimeters, civilianSpawnPoints, gangSpawnPoints, diagnostics, resetStats, get flag() { return FLAG; }, get loaded() { return !!A; },
     get loading() { return loading; }, get failed() { return failed; }, get shells() { return shells; } };
 })();
