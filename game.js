@@ -38169,6 +38169,38 @@ function emitSwordHitBlood(x,y,vx,vy,owner,bloodColor=null,armor=false,attackAng
     pop.fxMaterial=armor||machine?'ARMOR':'FLESH';pop.sz*=armor||machine?1.2:1;
     particles.push(pop);return true;
 }
+// A car crash in the comic style the weapons' hits are drawn in: the gold
+// starburst where the bodies meet, sized by the blow, and struck-metal flecks
+// -- most thrown on along the scrape, a third back off the struck face. A touch
+// with little in it throws nothing. Same deterministic hashes and the same
+// per-frame budget as the other comic hits. LeonEV.resolveContact calls it at
+// the point of contact; a pole knocked over calls it at its foot.
+function emitCarCrashSparks(x, y, nx, ny, impact, slide) {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !(impact > 25 || Math.abs(slide || 0) > 60)) return false;
+  if (_comicHitFrame !== frameCount) { _comicHitFrame = frameCount; _comicHitsThisFrame = 0; }
+  if (_comicHitsThisFrame >= COMIC_HITS_PER_FRAME || particles.length >= COMIC_HIT_LIMIT) return false;
+  _comicHitsThisFrame++;
+  const serial = ++_comicHitSerial, tx = -ny, ty = nx, along = (slide || 0) >= 0 ? 1 : -1;
+  const force = Math.min(1.6, Math.max(0, impact) / 220);
+  const n = Math.max(0, Math.min(COMIC_HIT_LIMIT - particles.length - 2, Math.round(3 + force * 9 + Math.min(4, Math.abs(slide || 0) / 80))));
+  const spark = color(SPARK_COL[0], SPARK_COL[1], SPARK_COL[2]);
+  for (let i = 0; i < n; i++) {
+    const h = comicHitHash(serial * 31 + i), j = comicHitHash(serial * 17 + i * 7 + 3);
+    const back = i % 3 === 0, dx = back ? nx : tx * along, dy = back ? ny : ty * along;
+    const a = Math.atan2(dy, dx) + (h - .5) * 1.1, speed = 3 + j * (4 + force * 5);
+    // Made as a contact spray (no global random draws), then a fleck.
+    const p = newParticle(x, y, spark, 'HIT_BLOOD', 0, 0, null);
+    p.t = 'FLECK'; p.sz = 1.4 + h * 1.8; p.l = 7 + Math.floor(j * 11);
+    p.vx = Math.cos(a) * speed; p.vy = Math.sin(a) * speed;
+    particles.push(p);
+  }
+  if (impact > 90 && particles.length < COMIC_HIT_LIMIT) {
+    const pop = newParticle(x, y, spark, 'COMIC_IMPACT', nx, ny, null);
+    pop.fxMaterial = 'ARMOR'; pop.sz *= Math.max(.8, Math.min(1.7, .6 + force * .7));
+    particles.push(pop);
+  }
+  return true;
+}
 // The particle objects are pooled, but fill(r,g,b,a) and stroke(r,g,b,a)
 // still construct a p5.Color and its channel arrays every time they draw.
 // Particle opacity advances through a small set of integer values. Reuse
@@ -43085,6 +43117,7 @@ function knockOverPole(b, car) {
   b.fallen = { dx: vx / m, dy: vy / m, t0: typeof millis === 'function' ? millis() : 0 };
   b.noClip = true;
   if (typeof CityDistrict !== 'undefined' && CityDistrict && CityDistrict.poleKnocked) CityDistrict.poleKnocked(b);
+  emitCarCrashSparks(b.x, b.y, -vx / m, -vy / m, m * .6, 0);
   screenShake = Math.max(screenShake || 0, 3);
   if (typeof sfx === 'object' && sfx && typeof sfx.hitArmor === 'function') sfx.hitArmor();
 }

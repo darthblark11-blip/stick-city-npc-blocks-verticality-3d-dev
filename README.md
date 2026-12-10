@@ -78,6 +78,7 @@ Traffic: a few Leon EVs drive the streets around you, five at most (`?traffic=N`
   - A car struck is knocked loose and moves on its own tyres. Each axle grips sideways until the force passes the tyres' friction, then slides.
   - Hit on the tail from the side, a car fishtails or spins out round its front axle and scrubs to a stop, smoothly, never jumping.
   - Your own car, hit hard enough to turn it, spins out for a moment before the wheel is yours again. A hard knock shakes the screen.
+  - A crash throws sparks where the metal meets, in the style of the weapons' hits: the gold comic starburst, sized by the blow, and struck-metal flecks along the scrape. A knocked-over lamp or sign sparks at its foot.
   - A traffic car knocked loose picks up its street again once it stops, easing back into its lane.
   - A traffic car that can't stop for someone bumps them aside, and knocks anyone but you off their feet at a fair clip.
 - Lamp posts, signal poles and stop and yield signs hit by a car at speed fall over the way it was going. A fallen lamp lies with its lantern broken, and a fallen signal lies with its heads dark.

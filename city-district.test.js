@@ -556,6 +556,7 @@ test('cars collide by their true outline, knock each other loose to spin out, an
     for (const list of [authoredCars, parkingCars, activeParkingCars]) list.length = 0;
     const parked = ev(${A.spawn.x} + 150, ${A.spawn.y} + 10, 0, true), ram = ev(${A.spawn.x} - 160, ${A.spawn.y} + 40, Math.PI / 2, false);
     const a0 = parked.angle;
+    particles.length = 0;
     let maxStep = 0, lx = parked.x, ly = parked.y, impact = 0, spun = 0, rest = -1;
     for (let f = 0; f < 420; f++) {
       frameCount++;
@@ -565,7 +566,9 @@ test('cars collide by their true outline, knock each other loose to spin out, an
       maxStep = Math.max(maxStep, Math.hypot(parked.x - lx, parked.y - ly)); lx = parked.x; ly = parked.y;
       if (rest < 0 && f > 70 && !parked.loose) rest = f;
     }
-    res.ram = { maxStep, turned: Math.abs(parked.angle - a0), moved: Math.hypot(parked.x - (${A.spawn.x} + 150), parked.y - (${A.spawn.y} + 10)), rest, impact, spun };
+    res.ram = { maxStep, turned: Math.abs(parked.angle - a0), moved: Math.hypot(parked.x - (${A.spawn.x} + 150), parked.y - (${A.spawn.y} + 10)), rest, impact, spun,
+      // Sparks where they met: struck-metal flecks and the comic starburst.
+      flecks: particles.filter((q) => q.t === 'FLECK').length, pops: particles.filter((q) => q.t === 'COMIC_IMPACT' && q.fxMaterial === 'ARMOR').length };
     return JSON.stringify(res); })()`));
   assert.equal(out.inside, true);
   assert.equal(out.corner, false);
@@ -575,6 +578,7 @@ test('cars collide by their true outline, knock each other loose to spin out, an
   assert.ok(out.ram.turned > .5 && out.ram.moved > 20, JSON.stringify(out.ram));
   assert.ok(out.ram.rest > 0, 'came to rest');
   assert.ok(out.ram.impact > 100 && out.ram.spun > 0, JSON.stringify(out.ram));
+  assert.ok(out.ram.flecks >= 5 && out.ram.pops >= 1, JSON.stringify(out.ram));
 });
 
 test('parked Leon EVs are drawn once a frame, in the depth pass, never again on top of it', () => {

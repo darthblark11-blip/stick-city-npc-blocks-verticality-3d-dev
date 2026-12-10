@@ -775,6 +775,8 @@
     car.vx = (car.vx || 0) + Jx / MASS; car.vy = (car.vy || 0) + Jy / MASS;
     car.angVel = wA + (rAx * Jy - rAy * Jx) / INERTIA;
     spinOut(car, car.angVel - wA, -vn);
+    // Sparks where the metal met, in the game's comic hit style.
+    if (typeof emitCarCrashSparks === 'function') emitCarCrashSparks(px, py, c.nx, c.ny, -vn, vt);
     if (other) {
       other.vx = (other.vx || 0) - Jx * invB; other.vy = (other.vy || 0) - Jy * invB;
       other.angVel = wB - (rBx * Jy - rBy * Jx) * invIB;
