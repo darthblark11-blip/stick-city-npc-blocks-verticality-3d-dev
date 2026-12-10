@@ -54,10 +54,16 @@ test('LeonEV draws full 3D fastback EVs across 360° rotations, headlight cones,
     x: idx * 140, y: 200, angle: (idx * Math.PI) / 4, colorIndex: idx, parked: idx > 0,
   }));
 
+  // By day every car throws its sun shadow and its contact shadow (2 fills
+  // each): headlights are the flashlight's beam, off while the sun is up.
+  const dayCtx = makeMockCtx();
+  LeonEV.drawShadows(cars, { drawingContext: dayCtx });
+  assert.equal(dayCtx.counts.fills, cars.length * 2);
+  // At night with no light rig, car 0 (on the move) paints its beam on the road.
   const ctx = makeMockCtx();
   const g = { drawingContext: ctx };
-  LeonEV.drawShadows(cars, g);
-  // Car 0 is active (not parked) -> draws sun + AO + headlight beam (3 fills); others draw sun + AO (2 fills each)
+  globalThis.sceneLightDaylight = () => 0.2;
+  try { LeonEV.drawShadows(cars, g); } finally { delete globalThis.sceneLightDaylight; }
   assert.equal(ctx.counts.fills, cars.length * 2 + 1);
 
   const before = ctx.counts.fills;
