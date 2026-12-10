@@ -2861,12 +2861,9 @@ const CityDistrict = (() => {
         frameAtCum(J.p, J.cum, c.s, FR2);
         const dot = FR2[2] * d * hx + FR2[3] * d * hy;
         if (dot < -.6) continue;
-        let w = 1 + 2 * Math.max(0, dot);
-        // Fleeing: whichever way leads away from the gunfire.
-        if (car.panic && car.panic.until > (typeof millis === 'function' ? +millis() || 0 : 0)) {
-          const ax = car.ev.x - car.panic.x, ay = car.ev.y - car.panic.y, am = Math.hypot(ax, ay) || 1;
-          w *= .2 + 4 * Math.max(0, (FR2[2] * d * ax + FR2[3] * d * ay) / am);
-        }
+        // Straight on twice as likely -- and fleeing, straight on nearly always.
+        const fleeing = car.panic && car.panic.until > (typeof millis === 'function' ? +millis() || 0 : 0);
+        const w = 1 + (fleeing ? 8 : 2) * Math.max(0, dot);
         opts.push([c.j, c.s, d, w]); total += w;
       }
     }
@@ -2903,8 +2900,7 @@ const CityDistrict = (() => {
   }
   // A gunshot (cityNoise: every round fired, as the pedestrians hear it) within
   // earshot -- half again a pedestrian's, 50 m at least -- and the driver
-  // panics for twelve seconds: flat out and away. Facing the shooting on a
-  // two-way street, it turns about.
+  // panics for twelve seconds: on the way it was going, flat out.
   function hear(car, noise, now) {
     const ev = car.ev, fc = typeof frameCount === 'number' ? frameCount : 0;
     for (let i = noise.length - 1; i >= 0; i--) {
@@ -2913,12 +2909,7 @@ const CityDistrict = (() => {
       const d = Math.hypot(ev.x - n.x, ev.y - n.y);
       if (d > Math.max(1000, (n.r || 620) * 1.6)) continue;
       car.heard = n.t;
-      const fresh = !(car.panic && now < car.panic.until);
       car.panic = { x: n.x, y: n.y, until: now + 12000 };
-      const R = tr.roads[car.ri];
-      if (fresh && !ev.loose && !R.ow && d < 900 && (n.x - ev.x) * Math.sin(ev.angle) - (n.y - ev.y) * Math.cos(ev.angle) > 0) {
-        car.dir = -car.dir; setLane(car, R); car.v *= .3; car.stopBar = null;
-      }
       return;
     }
   }
@@ -2933,9 +2924,10 @@ const CityDistrict = (() => {
     // Back on its wheels: onto the street it was knocked about on, or gone.
     if (car.wasLoose) { car.wasLoose = false; if (!rejoin(car)) return false; }
     const R = tr.roads[car.ri];
-    // Gunfire heard (hear): flat out and away from it, stopping for nothing.
+    // Gunfire heard (hear): straight on, flat out, stopping for nothing --
+    // 28 m/s (some 63 mph) at least, nearly three times the street's speed.
     const panic = !!(car.panic && now < car.panic.until);
-    let target = panic ? R.vmax * 1.7 : R.vmax;
+    let target = panic ? Math.max(28 * K, R.vmax * 2.8) : R.vmax;
     // The next stop line on this side of the street.
     let bar = null, bd = Infinity;
     for (const b of R.bars) {
@@ -2977,7 +2969,7 @@ const CityDistrict = (() => {
       target = Math.min(target, Math.sqrt(2 * 7 * K * Math.max(0, ahead - 4.2 * K)));
     }
     const v0 = car.v;
-    car.v = car.v < target ? Math.min(target, car.v + (panic ? 4.5 : 2.6) * K * dt) : Math.max(target, car.v - 9 * K * dt);
+    car.v = car.v < target ? Math.min(target, car.v + (panic ? 8 : 2.6) * K * dt) : Math.max(target, car.v - 9 * K * dt);
     ev.braking = car.v < v0 - 1e-6 || car.v < .3 * K;
     ev.speed = car.v; ev.vx = hx * car.v; ev.vy = hy * car.v; ev.angVel = 0;
     car.stuck = car.v < .3 * K ? car.stuck + dt : 0;

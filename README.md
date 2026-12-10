@@ -73,7 +73,7 @@ Traffic: a few Leon EVs drive the streets around you, five at most (`?traffic=N`
 - They stop at red lights, wait a moment at stop signs (and at flashing reds after 1 am), slow at yields, and brake for the car ahead and for anybody in the road.
 - They're ordinary Leon EVs in the game's car lists, so they draw, throw shadows (and headlight cones), block like parked cars, and can be driven off.
 - Gunfire scares them. A driver within earshot of a shot (the same noise the pedestrians flee, half again as far, 50 m at least) panics for twelve seconds.
-  - It drives flat out, at about 1.7 times its normal speed. Facing the shooting on a two-way street, it turns about; at a junction it takes the way leading away.
+  - It keeps going the way it was heading, flat out: 28 m/s (some 63 mph) at least, nearly three times its street's speed. At a junction it goes straight on nearly always.
   - It stops for nothing: red lights, stop signs and the car ahead are ignored. It runs people down, knocking them off their feet or killing them outright at speed, and only shoves you aside.
   - It crashes into cars in its way, and both go spinning.
 - A parked or moving car blocks along its own length, its outline turned with it.

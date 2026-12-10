@@ -449,7 +449,7 @@ test('light traffic: a few EVs drive the streets, keep to one-ways, and wait at 
   assert.ok(run.red.speed < 0.3 * K && run.red.nose < 0.5 * K && run.red.nose > -5 * K, JSON.stringify(run));
   assert.ok(run.passed, JSON.stringify(run));
   // The same car, the same red light -- but a shot fired 30 m behind it: the
-  // driver panics, and runs the red light flat out, away from the gunfire.
+  // driver panics, and runs the red light flat out.
   const g = start('?city=joliet&traffic=1');
   g.at(bx - ux * 400 - uy * 2400, by - uy * 400 + ux * 2400);
   const flee = JSON.parse(g.r(`(() => { let t = 0; globalThis.millis = () => t * 1000; worldCalendar = () => ({ hour: 14 });
@@ -466,7 +466,7 @@ test('light traffic: a few EVs drive the streets, keep to one-ways, and wait at 
     return JSON.stringify({ state: CityDistrict.signalState(${f[3]}, ${f[4]}), passedAt, fastest }); })()`));
   assert.equal(flee.state, 0, 'still red');
   assert.ok(flee.passedAt > 0, 'ran the red light: ' + JSON.stringify(flee));
-  assert.ok(flee.fastest > 12 * K, 'flat out: ' + JSON.stringify(flee));
+  assert.ok(flee.fastest > 25 * K, 'flat out: ' + JSON.stringify(flee));
   // Each car has somebody at the wheel; after dark its headlights are the
   // player's flashlight beam (the four nearest), and by day there are none.
   const lights = JSON.parse(r(`(() => {
